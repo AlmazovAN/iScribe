@@ -126,3 +126,5 @@ PIPE-12: pause is at recording boundary, not mid-window. No aging guarantee for 
 PIPE-13: final QA is structural, not proof of speech accuracy or saved browser download. Full readback overhead and integration not measured. Readback mismatch blocks queue until reload; unconfirmed pause write may leave previous disk state. Earlier stage failures use existing partial/failure path, legacy results not retrospectively certified. Real browser and hardware acceptance pending.
 
 PIPE-14: cumulative observations begin with this version, lost uncommitted events are not reconstructed, current in-memory report may exceed last checkpoint. Stage wall time and initialized backend do not establish hardware utilization. JS heap is sampled, not total RAM or GPU memory. Full-project tests, UI overhead and actual hardware measurements pending.
+
+PIPE-15 release blocker: #76 DEC-FRAME-001 remains separate and overlaps 12 files. PIPE-01 comparison does not fix strict decoding. Resolve with real reference evidence before making final PR eligible. Do not mix PCM checkpoint identities. Integrated full CI and actual hardware not tested; no claim that all authored stage tests pass.
