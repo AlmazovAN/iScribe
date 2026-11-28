@@ -146,3 +146,7 @@ PERF-MAX-01 extends the existing profiler with host dispatch and prefetch wait o
 
 ## PERF-MAX-02
 Restore bounded read-only lookahead after successful foreground decoder recovery. Keep one producer and one ASR inference; no changes to FFmpeg, model or WASM configuration.
+
+
+## PERF-MAX-03
+Max mode may trial a second bounded PCM slot when the browser memory hint is 8 to less than 16 GiB, WebGPU API exists, and three consecutive prefetch waits exceed or equal 100 ms. Three consecutive further misses lock back to one; recovery caps remain.

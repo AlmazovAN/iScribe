@@ -218,3 +218,7 @@ PERF-MAX-01: added profiler unit coverage for prefetch wait and host dispatch, i
 
 ## PERF-MAX-02
 Existing speculative decoder failure regression now requires resumed scheduling and consumption after recovery. NOT TESTED: npm gates, Playwright, hardware throughput.
+
+
+## PERF-MAX-03
+Added unit cases for expansion, rollback, lower profiles, unknown memory and recovery caps. NOT TESTED: local npm gates, Playwright, real hardware.
