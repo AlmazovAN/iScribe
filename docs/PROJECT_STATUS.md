@@ -166,3 +166,7 @@ ENGINE-02: optional encoder-only graph capture experiment via guarded build tran
 
 ### ENGINE-02 implementation
 Pinned Transformers.js 4.3.1 source audited. Maximum mode uses equivalent Float32 Whisper timestamp mask fast path; optional encoder output residency and separate graph capture experiments. Export bounded encoder/fast-path counters per successful window.
+
+
+## ENGINE-03
+Opt-in #backend-compare=1 runs the first four identical full-decoded windows on WASM then WebGPU, fresh session per backend, no transcript/checkpoint commits or speaker pass. Export benchmark.backendComparison; initialization separate, text equality only, first window cold, no automatic winner. Fast timestamp experiment disabled by default after regression. Decoder evidence optional. Local gates/hardware NOT TESTED.
