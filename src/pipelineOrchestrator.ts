@@ -3,7 +3,7 @@
 export const PIPELINE_STAGES=['preflight','decode','pcm-gate','vad','segmentation','asr','alignment','diarization','speaker-assignment','finalize','export'] as const;
 export type PipelineStage=typeof PIPELINE_STAGES[number];
 export type PipelineState='running'|'completed'|'deferred'|'skipped'|'reused'|'failed'|'cancelled'|'requested'|'manual';
-export type PipelineReason='per-window-validation'|'asr-already-committed'|'speakers-disabled'|'streaming-speakers-unavailable'|'vad-disabled'|'vad-streaming-unavailable'|'vad-unavailable'|'segmentation-plan-pinned'|'alignment-disabled'|'alignment-streaming-unavailable'|'alignment-checkpoint-unavailable'|'alignment-unavailable';
+export type PipelineReason='per-window-validation'|'asr-already-committed'|'speakers-disabled'|'streaming-speakers-unavailable'|'vad-disabled'|'vad-streaming-unavailable'|'vad-unavailable'|'segmentation-plan-pinned'|'alignment-disabled'|'alignment-streaming-unavailable'|'alignment-checkpoint-unavailable'|'alignment-unavailable'|'final-output-committed';
 export type PipelineObservation={stage:PipelineStage;state:PipelineState;reason?:PipelineReason;elapsedMs?:number};
 export type PcmGateResult={mode:'full'|'windowed';samples:number};
 export type ExportOutcome='requested'|'manual';
@@ -21,10 +21,10 @@ export type PipelineOutputs<Audio,Plan,Turns>={
  export:ExportOutcome;
 };
 type Skip=
- |{stage:'alignment';reason:'alignment-disabled'|'alignment-streaming-unavailable'|'alignment-checkpoint-unavailable'}
+ |{stage:'alignment';reason:'alignment-disabled'|'alignment-streaming-unavailable'|'alignment-checkpoint-unavailable'|'final-output-committed'}
  |{stage:'vad';reason:'vad-disabled'|'vad-streaming-unavailable'|'asr-already-committed'|'segmentation-plan-pinned'}
  |{stage:'segmentation'|'asr';reason:'asr-already-committed'}
- |{stage:'diarization'|'speaker-assignment';reason:'speakers-disabled'|'streaming-speakers-unavailable'};
+ |{stage:'diarization'|'speaker-assignment';reason:'speakers-disabled'|'streaming-speakers-unavailable'|'final-output-committed'};
 
 export class PipelineOrchestrator<Audio,Plan,Turns>{
  private cursor=0;
@@ -71,6 +71,6 @@ export class PipelineOrchestrator<Audio,Plan,Turns>{
    throw new Error('Причина пропуска не совпадает с зависимым этапом: '+spec.stage);
   this.skipped[spec.stage]=spec.reason;
   this.cursor++;
-  this.observe({stage:spec.stage,state:spec.stage==='asr'?'reused':'skipped',reason:spec.reason});
+  this.observe({stage:spec.stage,state:spec.stage==='asr'||spec.reason==='final-output-committed'?'reused':'skipped',reason:spec.reason});
  }
 }
