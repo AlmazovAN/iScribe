@@ -32,7 +32,9 @@ self.onmessage=async({data:{file,coreURL,wasmURL,wasmBlob,maxSamples,frameRecove
   fs.mkdir('/source');fs.mount(workerfs,{blobs:[{name:'input',data:file}]},'/source');
   // One extra second allows the caller to distinguish too-long audio
   // from a valid one-hour recording. Never silently truncate.
-  const args=['-hide_banner','-loglevel','error'];
+  // Count every real error, not FFmpeg's compressed repetition summaries.
+  // Suppress progress statistics: these are not decoder errors.
+  const args=['-hide_banner','-loglevel','repeat+error','-nostats'];
   if(frameRecovery!==true)args.push('-xerror');
   args.push('-threads','1','-protocol_whitelist','file','-i','/source/input','-map','0:a:0','-vn','-sn','-dn','-t',String(maxSamples/16000+1));
   // Timestamp compensation can insert/trim samples, not reconstruct speech.
