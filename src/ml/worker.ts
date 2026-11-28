@@ -1,6 +1,7 @@
 import {emptyGpuKernelSample,observeGpuKernel,type GpuKernelSample} from '../performance/gpuProfile';
 import {compressedWasmFetch,validatedModelFetch,observedWhisperHttpFetch,offlineModelFetch} from './runtimeFetch';
-import {env} from '@huggingface/transformers';
+import {env,WhisperForConditionalGeneration,WhisperTimeStampLogitsProcessor} from '@huggingface/transformers';
+import {emptyEngineMetrics,installWhisperTuning} from '../performance/engineTuning';
 import {clampWasmRequest,localWasmThreadEnvironment,resolveWasmThreads} from '../performance/wasmThreads';
 import {preloadDiarizationModels,runSpeakerPass} from '@yourdevice/engine/worker';
 import wasmUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm?url';
@@ -16,6 +17,12 @@ env.experimental_useCrossOriginStorage=false;
 // console logging, unbounded arrays or model data leave the worker.
 let gpuProfiling=false;
 let gpuSample:{id:number;value:GpuKernelSample}|null=null;
+let fastTimestamp=false;
+let tuningInstalled=false;
+function ensureTuning(){
+ if(tuningInstalled)return;
+ try{installWhisperTuning(WhisperTimeStampLogitsProcessor,WhisperForConditionalGeneration,()=>gpuSample?.value.engine??null,()=>fastTimestamp);tuningInstalled=true}catch{/* Keep the original inference route if unsupported. */}
+}
 function enableGpuProfiling(){
  if(gpuProfiling)return;
  try{
@@ -45,7 +52,11 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
  const data=event.data;
  if(data&&typeof data==='object'&&'type' in data){
   if(data.type==='iscribe:encoder-experiment'){
-   if(!threadsConfigured)(globalThis as typeof globalThis&{__iscribeEncoderGraphCapture?:boolean}).__iscribeEncoderGraphCapture=true;
+   if(!threadsConfigured){
+    const flags=globalThis as typeof globalThis&{__iscribeEncoderGraphCapture?:boolean;__iscribeEncoderGpuOutput?:boolean};
+    if('gpuOutput' in data&&data.gpuOutput===true){ensureTuning();if(tuningInstalled)flags.__iscribeEncoderGpuOutput=true}
+    else flags.__iscribeEncoderGraphCapture=true;
+   }
    return;
   }
   if(data.type==='iscribe:gpu-profile-enable'){enableGpuProfiling();return}
@@ -57,10 +68,11 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
    return;
   }
   if(data.type==='iscribe:gpu-profile-begin'&&'id' in data&&typeof data.id==='number'){
-   gpuSample=gpuProfiling?{id:data.id,value:emptyGpuKernelSample()}:null;return;
+   ensureTuning();fastTimestamp='fastTimestamp' in data&&data.fastTimestamp===true;
+   gpuSample={id:data.id,value:{...emptyGpuKernelSample(),...(tuningInstalled?{engine:emptyEngineMetrics()}:{})}};return;
   }
   if(data.type==='iscribe:gpu-profile-end'&&'id' in data&&typeof data.id==='number'){
-   const sample=gpuSample?.id===data.id?gpuSample.value:null;gpuSample=null;
+   const sample=gpuSample?.id===data.id?gpuSample.value:null;gpuSample=null;fastTimestamp=false;
    postMessage({type:'iscribe:gpu-profile-result',id:data.id,sample});return;
   }
  }
