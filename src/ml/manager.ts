@@ -258,8 +258,8 @@ export class ModelManager{
   this.busy=true;const generation=this.generation;
   this.phase('transcribing');
   this.lastGpuProfile=null;
-  const fastTimestamp=this.resourcePolicy?.effective==='max'&&!this.forceSingleWasmThread;
-  const profileId=fastTimestamp||this.gpuProfilingEnabled||this.encoderGpuOutput||this.encoderCapture?++this.gpuProfileId:null;
+  const fastTimestamp=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('timestamp-fast')==='1'&&!this.forceSingleWasmThread;
+  const profileId=this.resourcePolicy?.effective==='max'||fastTimestamp||this.gpuProfilingEnabled||this.encoderGpuOutput||this.encoderCapture?++this.gpuProfileId:null;
   try{
    if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,fastTimestamp})}catch{/* Optional telemetry. */}
    this.onProgress(language==='ru'?'Распознавание русской речи…':'Распознавание английской речи…',null);

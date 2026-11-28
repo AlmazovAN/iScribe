@@ -238,3 +238,7 @@ Added transform unit tests; local gates and hardware NOT TESTED. Compare baselin
 
 ### ENGINE-02 implementation
 Added comparison against pinned Whisper timestamp processor, mock GPU output ownership/failure cleanup, bounded per-window observations. Local CI and physical hardware NOT TESTED.
+
+
+## ENGINE-03
+Opt-in #backend-compare=1 runs the first four identical full-decoded windows on WASM then WebGPU, fresh session per backend, no transcript/checkpoint commits or speaker pass. Export benchmark.backendComparison; initialization separate, text equality only, first window cold, no automatic winner. Fast timestamp experiment disabled by default after regression. Decoder evidence optional. Local gates/hardware NOT TESTED.
