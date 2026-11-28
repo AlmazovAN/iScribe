@@ -9,6 +9,9 @@ export function patchEncoderExperiment(source){
  return source.replace(anchor,anchor+`
     if (globalThis.__iscribeEncoderGraphCapture === true && selectedDevice === 'webgpu' && fileName === 'encoder_model') {
         session_options.enableGraphCapture = true;
+    }
+    if (globalThis.__iscribeEncoderGpuOutput === true && selectedDevice === 'webgpu' && fileName === 'encoder_model' && typeof pretrained_model_name_or_path === 'string' && pretrained_model_name_or_path.includes('/whisper-')) {
+        session_options.preferredOutputLocation = { last_hidden_state: 'gpu-buffer' };
     }`);
 }
 export function encoderExperiment(){
