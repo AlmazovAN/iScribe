@@ -118,3 +118,18 @@ it('PIPE-11 saves speaker rows and word summary together and rejects rollback',a
  expect((await store.get(job.id,false))?.speakerSegments).toEqual(speakerSegments);
  await store.remove(job.id);
 });
+
+it('PIPE-12 persists pause independently of job removal and preserves revision',async()=>{
+ const db='pipe12-'+crypto.randomUUID(),store=new JobStore(db);
+ expect(await store.queueControl()).toEqual({revision:1,paused:false,serial:0});
+ expect(await store.setQueuePaused(true)).toEqual({revision:1,paused:true,serial:1});
+ const other=new JobStore(db);
+ expect(await other.queueControl()).toEqual({revision:1,paused:true,serial:1});
+ const file=new File(['a'],'pause.wav'),job=createJob(file,{model:'whisper-small',language:'ru',diarize:false});
+ await other.save({...job,stage:'queued',queueOrder:1,queuePriority:'high'},file);
+ expect((await store.get(job.id,false))?.queuePriority).toBe('high');
+ await other.remove(job.id);
+ expect(await store.queueControl()).toEqual({revision:1,paused:true,serial:1});
+ expect(await other.setQueuePaused(false)).toEqual({revision:1,paused:false,serial:2});
+ expect(await store.setQueuePaused(false)).toEqual({revision:1,paused:false,serial:2});
+});
