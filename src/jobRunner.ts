@@ -787,7 +787,7 @@ export class JobRunner{
       this.check();
       this.backendPolicy.invalidate(params.model,params.language,attemptBackend);
       if(!shouldRetryAsrWindow(error,attempt))throw error;
-      if(traceErrorKind(error)==='worker'||(typeof error==='object'&&error!==null&&'code' in error&&(error.code==='gpu-device-lost'||error.code==='webgpu-device-lost')))this.resources.restrictAfterRecovery();
+      if(resourceFailure(error)||traceErrorKind(error)==='worker'||(typeof error==='object'&&error!==null&&'code' in error&&(error.code==='gpu-device-lost'||error.code==='webgpu-device-lost')))this.resources.restrictAfterRecovery();
       const next=attempt+1,wasmOnly=preferWasmAfterFailure(attemptBackend);
       // A retry never increases compute pressure, and the rest of this run
       // stays at one WASM thread even when the user selects maximum.
