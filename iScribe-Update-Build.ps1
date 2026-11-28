@@ -528,6 +528,13 @@ function Get-SafeSha([string]$Value) {
 # arbitrary captures. Only fixed templates and constrained numeric/enum
 # captures are allowed. Unknown text is omitted, not merely masked.
 $script:SafeDiagnosticRules = @(
+        # CI-08: reconstruct a known synthetic browser test and structured
+        # decoder fields, never copy test titles, raw stderr, paths or source.
+        @{ pattern='(?i)^\s*(?:[0-9]{1,6}\)\s*)?tests[\\/]e2e[\\/]ffmpeg-core\.spec\.mjs:([0-9]{1,6}):([0-9]{1,6})\s+›\s+DEC-FRAME bounded recovery of a damaged synthetic MP3 preserves PCM duration\s*$'; template='Failed test: tests/e2e/ffmpeg-core.spec.mjs:$1:$2 / DEC-FRAME' }
+        @{ pattern='(?i)^\s*at\s+[^ \r\n].*[\\/]tests[\\/]e2e[\\/]ffmpeg-core\.spec\.mjs:([0-9]{1,6}):([0-9]{1,6})\s*$'; template='Source: tests/e2e/ffmpeg-core.spec.mjs:$1:$2' }
+        @{ pattern='^\s*[·.×F]*\s*ISCRIBE_DEC_FRAME_V1 eligible=([01]) failure=(none|unknown|runtime|asset|initialize|worker|timeout|decode|coverage|length|workerfs|probe|probe-exit|probe-json|probe-metadata|timeline|duration|window|protocol|recovery-rejected) exit=(na|-?[0-9]{1,3}) expected=([0-9]{1,8}) actual=(na|[0-9]{1,8}) finite=(na|[01]) errorLines=(na|[0-9]{1,5}) detailMask=(na|[0-9]{1,3})\s*$'; template='DEC-FRAME eligible=$1 failure=$2 exit=$3 expected=$4 actual=$5 finite=$6 errorLines=$7 detailMask=$8' }
+        @{ pattern='^\s*Error:\s*expect\(received\)\.(toMatchObject|toEqual|toBe|toBeTruthy|toBeFalsy|toContain|toHaveLength|toBeGreaterThan|toBeLessThan)\(expected\)\s*$'; template='Test assertion: $1' }
+
         @{ pattern='(?i)Cannot bind argument to parameter .Path. because it is an empty string'; template='PowerShell: Path is empty' }
         @{ pattern='(?i)\bParameterArgumentValidationErrorEmptyStringNotAllowed\b'; template='PowerShell: ParameterArgumentValidationErrorEmptyStringNotAllowed' }
         @{ pattern='(?i)^\s*At\s+[^\r\n]*[\\/]scripts[\\/]Test-CI06\.ps1:\s*([0-9]{1,6})\s+char:\s*([0-9]{1,6})'; template='Source: scripts/Test-CI06.ps1:$1:$2' }
