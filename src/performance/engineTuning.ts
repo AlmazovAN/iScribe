@@ -34,19 +34,30 @@ export function fastWhisperTimestamp(logits:Float32Array,ids:readonly (bigint|nu
  if(timestampMassWins(logits,begin))logits.fill(-Infinity,0,begin);
  return true;
 }
-export type EngineMetrics={encoderCalls:number;encoderMs:number;gpuEncoderOutputs:number;timestampFastCalls:number};
+export type EngineMetrics={encoderCalls:number;encoderMs:number;gpuEncoderOutputs:number;timestampFastCalls:number;decoderCalls?:number;decoderMs?:number;cacheGpuTensors?:number;cacheCpuTensors?:number};
 export const emptyEngineMetrics=():EngineMetrics=>({encoderCalls:0,encoderMs:0,gpuEncoderOutputs:0,timestampFastCalls:0});
 type TensorLike={location?:string;dispose?:()=>void};
 type WhisperModel=object;
 type TimestampCall=(this:TimestampRules,ids:readonly (readonly (number|bigint)[])[],logits:unknown)=>unknown;
 type ModelCall=(this:WhisperModel,...args:unknown[])=>Promise<unknown>;
+// Observe real forward results without reading tensor contents or downloading GPU buffers.
+export function observeDecoderResult(m:EngineMetrics,result:unknown,elapsed:number){
+ m.decoderCalls=(m.decoderCalls??0)+1;m.decoderMs=(m.decoderMs??0)+elapsed;
+ if(!result||typeof result!=='object')return;
+ for(const [key,value] of Object.entries(result)){
+  if(!key.startsWith('present')||!value||typeof value!=='object')continue;
+  const location=(value as TensorLike).location;
+  if(location==='gpu-buffer')m.cacheGpuTensors=(m.cacheGpuTensors??0)+1;
+  else if(location==='cpu'||location==='cpu-pinned')m.cacheCpuTensors=(m.cacheCpuTensors??0)+1;
+ }
+}
 // The real exported Whisper classes are patched once, inside the ASR Worker.
 // Only our own GPU encoder outputs are disposed, after a completed generation
 // or immediately before its next sequential encoder pass.
 export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,metrics:()=>EngineMetrics|null,fastEnabled:()=>boolean,gpuOutputEnabled:()=>boolean=()=>false){
  const timestamp=(timestampClass as {prototype:{_call:TimestampCall}}).prototype;
  const original=timestamp._call;
- const model=(modelClass as {prototype:{generate:ModelCall;_prepare_encoder_decoder_kwargs_for_generation:ModelCall}}).prototype;
+ const model=(modelClass as {prototype:{generate:ModelCall;_prepare_encoder_decoder_kwargs_for_generation:ModelCall;forward?:ModelCall}}).prototype;
  const prepare=model._prepare_encoder_decoder_kwargs_for_generation,generate=model.generate;
  if(typeof original!=='function'||typeof prepare!=='function'||typeof generate!=='function')throw new Error('Unsupported Whisper tuning hooks');
  timestamp._call=function(ids,logits){
@@ -58,6 +69,12 @@ export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,m
    }
   }
   return original.call(this,ids,logits);
+ };
+ const forward=model.forward;
+ if(typeof forward==='function')model.forward=async function(...args){
+  const m=metrics();if(!m)return forward.apply(this,args);
+  const started=performance.now();const result=await forward.apply(this,args);
+  observeDecoderResult(m,result,performance.now()-started);return result;
  };
  const owned=new WeakMap<object,TensorLike>();
  const release=(self:object)=>{

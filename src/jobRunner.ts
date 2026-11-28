@@ -1,3 +1,4 @@
+import {comparisonText,type BackendComparison,type ComparedBackend} from './performance/backendComparison';
 import {mergeGpuProfile} from './performance/gpuProfile';
 import type {TranscriptSegment} from '@yourdevice/engine';
 import {usesStreamedAudio,validateFile} from './audio';
@@ -616,6 +617,41 @@ export class JobRunner{
    }
   }
  }
+ private async compareBackends(id:string,audio:Float32Array,windows:AudioWindow[],params:JobParams){
+  const comparison:BackendComparison={status:'running',samples:[],initializationMs:{}};
+  const reference=new Map<number,string>();
+  const save=async()=>{this.bench(id,b=>({...b,backendComparison:{...comparison,samples:[...comparison.samples],initializationMs:{...comparison.initializationMs}}}));await this.persist(id)};
+  await save();
+  this.patch(id,{stage:'recognizing',status:'Сравнение WASM / WebGPU',percent:null});
+  try{
+   for(const backend of ['wasm','webgpu'] as const satisfies readonly ComparedBackend[]){
+    this.check();this.manager.releaseIdle();
+    this.set({operation:'Сравнение: подготовка '+backend.toUpperCase()});
+    const init=benchmarkNow();
+    const prepared=await this.manager.prepare(params.model,{backend});this.check();
+    if(prepared.backend!==backend)throw new Error('Не подтверждён backend сравнения.');
+    comparison.initializationMs[backend]=benchmarkNow()-init;await save();
+    for(let i=0;i<windows.length;i++){
+     this.check();const w=windows[i];
+     this.set({operation:'Сравнение '+backend.toUpperCase()+' '+(i+1)+'/4'});
+     this.patch(id,{status:'Сравнение '+backend.toUpperCase()+' '+(i+1)+'/4',backend});
+     const pcm=audio.slice(w.start,w.end),started=benchmarkNow();
+     let result:TranscriptSegment[];
+     try{result=await withActivityWatchdog(heartbeat=>{
+      this.asrHeartbeat=heartbeat;
+      return this.manager.transcribe(pcm,false,()=>{},params.language);
+     },{timeoutMs:this.asrIdleMs,pollMs:Math.min(1000,Math.max(5,this.asrIdleMs/4)),signal:this.abort!.signal,onTimeout:()=>this.manager.cancel()})}
+     finally{this.asrHeartbeat=null}
+     this.check();const ms=benchmarkNow()-started,text=comparisonText(result);
+     if(backend==='wasm')reference.set(i,text);
+     comparison.samples.push({backend,window:i+1,seconds:(w.end-w.start)/16000,ms,segments:result.length,...(backend==='webgpu'?{textMatches:text===reference.get(i)&&text.length>0}:{})});
+     await save();
+    }
+   }
+   comparison.status='complete';await save();
+  }catch(error){comparison.status='failed';await save();throw error}
+  finally{reference.clear();this.manager.releaseIdle()}
+ }
  private async executeAudio(id:string,audio:Float32Array|StreamedAudio,audioStarted:number,decodeStarted:number,file:File,session?:StreamSession){
   const streamed=!(audio instanceof Float32Array);
   this.check();
@@ -631,6 +667,12 @@ export class JobRunner{
    const windows=audioWindows(audio.length,streamed);
    // A corrupted checkpoint must never masquerade as a completed transcript.
    const initial=checkpointProgress(windows,this.job(id).nextWindow);
+   if(typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('backend-compare')==='1'){
+    if(initial.completedWindows!==0||!(audio instanceof Float32Array)||windows.length<4)throw new Error('Для сравнения добавьте новую запись с четырьмя окнами или больше, в режиме полного декодирования.');
+    await this.compareBackends(id,audio,windows.slice(0,4),params);
+    this.patch(id,{stage:'partial',status:'Сравнение WASM / WebGPU завершено. Скачайте JSON. Для обычного распознавания откройте приложение без #backend-compare=1.',percent:null,queueOrder:undefined});
+    await this.persist(id);return;
+   }
    this.manager.resourcePolicy=this.resources.policy();
    const preferred=this.backendPolicy.preferred(params.model,params.language,this.resources.selected,collectDeviceHints(),this.manager.targetWasmThreads??1);
    if(this.manager.active!==params.model||(preferred!==undefined&&this.manager.capabilities?.active!==preferred)||this.manager.needsWasmThreadRefresh?.()){

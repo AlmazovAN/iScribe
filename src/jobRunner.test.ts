@@ -740,3 +740,22 @@ it('reserves one durable full frame recovery before ASR and records recovery',as
  expect(saved.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'decoder-frame-recovered',decoderDetails:['damaged-frame']})]));
  await store.remove(job.id);
 });
+
+it('compares identical four PCM windows on both backends without committing text',async()=>{
+ const {runner,fake,decode}=setup();
+ decode.mockResolvedValue(new Float32Array(105*16000));
+ const prepare=vi.fn(async(id:string,options?:{backend:string})=>{fake.active=id;return {cached:true,backend:options?.backend??'wasm'}});
+ Object.assign(fake,{prepare,releaseIdle:()=>{fake.active=null;return true}});
+ await runner.init();await runner.add([new File(['a'],'compare.wav')],{model:'whisper-small',language:'ru',diarize:true});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ vi.stubGlobal('location',{hash:'#backend-compare=1',search:''});
+ try{
+  runner.enqueue(id);await finished(runner);
+  const j=runner.snapshot().jobs.find(j=>j.id===id)!;
+  expect(fake.transcribe).toHaveBeenCalledTimes(8);
+  expect(prepare.mock.calls.map(x=>x[1]?.backend)).toEqual(['wasm','webgpu']);
+  expect(j.benchmark?.backendComparison?.status).toBe('complete');
+  expect(j.benchmark?.backendComparison?.samples.map(s=>s.window)).toEqual([1,2,3,4,1,2,3,4]);
+  expect(j.nextWindow).toBe(0);expect(j.segments).toEqual([]);expect(j.asrComplete).toBe(false);expect(fake.diarize).not.toHaveBeenCalled();
+ }finally{vi.unstubAllGlobals()}
+});
