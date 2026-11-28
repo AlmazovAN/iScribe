@@ -25,6 +25,13 @@ export function formatTranscript(segments:readonly TranscriptSegment[],options:F
  }).filter(Boolean);
  return lines.length?lines.join('\r\n')+'\r\n':'';
 }
+// Recovery export: preserve source order if timestamp validation failed.
+// Refuse malformed text instead of silently omitting rows.
+export function formatRecoveryText(segments:readonly TranscriptSegment[]):string{
+ if(!Array.isArray(segments)||segments.some(s=>!s||typeof s.text!=='string'))throw new Error('Некорректный текст. Экспорт остановлен.');
+ const lines=segments.map(s=>s.text.replace(/\s+/g,' ').trim()).filter(Boolean);
+ return lines.length?lines.join('\r\n')+'\r\n':'';
+}
 export function transcriptBlob(text:string):Blob{return new Blob(['\ufeff',text],{type:'text/plain;charset=utf-8'})}
 export function transcriptFilename(source:string):string{
  const base=source.replace(/\.[^.]+$/,'').replace(/[<>:"/\\|?*]/g,'_').split('').map(c=>c.charCodeAt(0)<32?'_':c).join('').replace(/[. ]+$/,'').slice(0,160)||'recording';
@@ -32,5 +39,7 @@ export function transcriptFilename(source:string):string{
 }
 export function downloadTranscript(text:string,source:string):void{
  if(!text.trim())throw new Error('Текст для скачивания отсутствует.');
- const url=URL.createObjectURL(transcriptBlob(text));const link=document.createElement('a');link.href=url;link.download=transcriptFilename(source);document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+ const url=URL.createObjectURL(transcriptBlob(text));const link=document.createElement('a');
+ try{link.href=url;link.download=transcriptFilename(source);document.body.appendChild(link);link.click()}
+ finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
 }
