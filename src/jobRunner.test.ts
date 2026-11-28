@@ -1075,3 +1075,52 @@ it('PIPE-11 keeps segment assignment if the optional alignment has no accepted w
  expect(saved.stage).toBe('done');expect(saved.wordSpeakerStats).toBeUndefined();expect(saved.speakerSegments).toHaveLength(3);expect(fake.diarize).toHaveBeenCalledOnce();
  await store.remove(id);
 });
+
+it('PIPE-12 pauses after the active job, persists priority, and resumes in priority/FIFO order after reload',async()=>{
+ const {fake,download}=setup(),db='pipe12-'+crypto.randomUUID(),store=new JobStore(db);
+ const order:string[]=[];
+ const decode=vi.fn(async(file:File)=>{order.push(file.name);return new Float32Array(60*16000)});
+ const p={model:'whisper-small' as const,language:'ru' as const,diarize:false};
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download});
+ await runner.init();await runner.add(['a','b','c','d'].map(n=>new File([n],n+'.wav')),p);
+ const [a,b,c,d]=runner.snapshot().jobs.map(j=>j.id);
+ let release:((value:{start:number;end:number;text:string}[])=>void)|undefined;
+ fake.transcribe.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve}));
+ runner.enqueue(a);await vi.waitFor(()=>expect(release).toBeTypeOf('function'));
+ runner.enqueue(b);runner.enqueue(c);runner.enqueue(d);runner.setQueuePriority(c,'high');runner.setQueuePriority(d,'high');
+ runner.setQueuePriority(a,'high'); // active job cannot change priority
+ runner.pauseQueue();
+ await vi.waitFor(()=>expect(runner.snapshot().queuePausePending).toBe(false));
+ release!([{start:3,end:4,text:'текст'}]);await finished(runner);
+ expect(order).toEqual(['a.wav']);expect(runner.snapshot().queueCount).toBe(3);
+ expect((await store.get(a,false))?.stage).toBe('done');expect((await store.get(a,false))?.queuePriority).toBe('normal');
+ expect((await store.get(c,false))?.queuePriority).toBe('high');expect((await store.queueControl()).paused).toBe(true);
+ const resumed=new JobRunner({store:new JobStore(db),manager:fake as unknown as ModelManager,decode,download});
+ await resumed.init();expect(resumed.snapshot().queuePaused).toBe(true);expect(resumed.snapshot().queueCount).toBe(3);
+ resumed.enqueue(b);expect(resumed.snapshot().busy).toBe(false);
+ resumed.resumeQueue();await finished(resumed);
+ expect(order).toEqual(['a.wav','c.wav','d.wav','b.wav']);expect(fake.transcribe).toHaveBeenCalledTimes(12);
+ expect(resumed.snapshot().queueCount).toBe(0);expect((await store.queueControl()).paused).toBe(false);
+});
+it('PIPE-12 permits additions while paused, demotion and removal without dispatch',async()=>{
+ const {fake,decode,download}=setup(),store=new JobStore('pipe12-'+crypto.randomUUID());
+ const p={model:'whisper-small' as const,language:'ru' as const,diarize:false};
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download});
+ await runner.init();runner.pauseQueue();await vi.waitFor(()=>expect(runner.snapshot().queuePausePending).toBe(false));
+ await runner.add(['a','b'].map(n=>new File([n],n+'.wav')),p);const [a,b]=runner.snapshot().jobs.map(j=>j.id);
+ runner.enqueue(a);runner.enqueue(b);runner.setQueuePriority(b,'high');runner.setQueuePriority(b,'normal');runner.dequeue(a);
+ await vi.waitFor(async()=>{expect((await store.get(a,false))?.queueOrder).toBeUndefined();expect((await store.get(b,false))?.queuePriority).toBe('normal')});
+ expect(decode).not.toHaveBeenCalled();expect(runner.snapshot().queueCount).toBe(1);
+ expect(await store.audio(a)).toBeDefined();
+ runner.resumeQueue();await finished(runner);expect(decode).toHaveBeenCalledOnce();
+});
+it('PIPE-12 refuses new dispatch if durable pause/resume cannot be saved',async()=>{
+ const {fake,decode,download}=setup(),store=new JobStore('pipe12-'+crypto.randomUUID());
+ const p={model:'whisper-small' as const,language:'ru' as const,diarize:false};
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download});
+ await runner.init();runner.pauseQueue();await vi.waitFor(()=>expect(runner.snapshot().queuePausePending).toBe(false));
+ await runner.add([new File(['a'],'resume-fault.wav')],p);runner.enqueue(runner.snapshot().jobs[0].id);
+ const fail=vi.spyOn(store,'setQueuePaused').mockRejectedValue(new Error('quota'));
+ runner.resumeQueue();await finished(runner);expect(decode).not.toHaveBeenCalled();expect(runner.snapshot().queuePaused).toBe(true);expect(runner.snapshot().queueCount).toBe(1);
+ fail.mockRestore();runner.resumeQueue();await finished(runner);expect(decode).toHaveBeenCalledOnce();expect(runner.snapshot().queueCount).toBe(0);
+});
