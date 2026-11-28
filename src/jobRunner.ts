@@ -7,7 +7,7 @@ import {audioDuration} from './audioMetadata';
 import {inspectDecodedPcm,AudioValidationError,type AudioInspectionReport} from './audioValidation';
 import {JobStore} from './jobStore';
 import {orderQueue,validQueueOrder,nextQueueOrder,queuePriority,type QueuePriority} from './queueManager';
-import {inspectFinal,sameFinalOutput,safeExportVariant,FinalQualityError,type FinalQualityReport} from './finalQuality';
+import {inspectFinal,sameFinalOutput,safeExportVariant,unverifiedReadback,FinalQualityError,type FinalQualityReport} from './finalQuality';
 import {createJob,audioWindows,absoluteSegments,recoverJob,type Job,type JobParams} from './jobs';
 import {createFailureDiagnostic,consumePageExit} from './jobDiagnostics';
 import {appendTrace,pcmValidationFields,diagnosticReport,downloadDiagnosticJson,traceBackend,traceErrorKind,traceHeapBytes,type StreamStage,type TraceCode,type TracePhase,type TraceEvent} from './jobTrace';
@@ -19,7 +19,7 @@ import {initialLedger,reserveOperation,finishOperation,RecoveryExhaustedError,ty
 import {DEFAULT_ASR_IDLE_MS,DEFAULT_STREAM_OPEN_IDLE_MS,DEFAULT_STREAM_DECODE_IDLE_MS,DEFAULT_STREAM_RESAMPLE_IDLE_MS,DEFAULT_STREAM_PCM_IDLE_MS,StreamDecodeStalledError,WorkerDisposalError,withActivityWatchdog} from './ml/activityWatchdog';
 import {ModelManager,type EnginePhase,type WhisperId} from './ml/manager';
 import {alignSpeakers,alignWordSpeakers,wordSpeakerSummary} from './ml/speakers';
-import {downloadTranscript,formatTranscript} from './formatTranscript';
+import {downloadTranscript,formatTranscript,formatRecoveryText} from './formatTranscript';
 import {addBenchmarkTiming,benchmarkNow,emptyBenchmark,recordWindowCommit,sampleMainThreadHeap,type JobBenchmark} from './benchmark';
 import {addPerfTiming,collectDeviceHints,emptyPerformanceProfile,observeBackend,type PerfTimingKey} from './performance/profiler';
 import {BackendPolicy,resourceFailure} from './performance/backendPolicy';
@@ -899,7 +899,8 @@ export class JobRunner{
       JSON.stringify(disk.alignmentCheckpoint)!==JSON.stringify(memory.alignmentCheckpoint))throw new Error('Final output mismatch');
    }catch(error){
     this.check();
-    this.traceEvent(id,'final-readback-error','checkpoint',{errorKind:'storage'});
+    this.patch(id,{finalQuality:unverifiedReadback(report)});
+    this.traceEvent(id,'final-readback-error','checkpoint',{errorKind:'storage',finalQuality:unverifiedReadback(report)});
     throw Object.assign(new Error('Не удалось подтвердить сохранённый итоговый результат. Не очищайте данные браузера.'),{code:'final-readback-failed',cause:error});
    }
    this.traceEvent(id,'job-complete','job',{committedWindows:memory.nextWindow});
@@ -1329,8 +1330,11 @@ export class JobRunner{
   finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
  }
  export(id:string,variant:'plain'|'time'|'speakers'){
-  const job=this.job(id);const segments:TranscriptSegment[]=variant==='speakers'?(job.speakerSegments??job.volatileSegments??job.segments):(job.volatileSegments??job.segments);
-  const text=formatTranscript(segments,{timestamps:variant!=='plain',diarize:variant==='speakers'});
+  const job=this.job(id);
+  if(variant==='speakers'&&(!job.speakerSegments||job.finalQuality?.issues.some(x=>x==='speaker-text-mismatch'||x==='invalid-speaker-rows')))throw new Error('Проверенный результат со спикерами отсутствует. Скачайте обычный TXT.');
+  const segments:TranscriptSegment[]=variant==='speakers'?job.speakerSegments!:(job.volatileSegments??job.segments);
+  const rescue=variant==='plain'&&job.finalQuality?.status==='blocked'&&job.finalQuality.issues.includes('invalid-asr-rows');
+  const text=rescue?formatRecoveryText(segments):formatTranscript(segments,{timestamps:variant!=='plain',diarize:variant==='speakers'});
   if(!text.trim())throw new Error('Текст для скачивания отсутствует.');
   const suffix=variant==='plain'?'text':variant==='time'?'time':'time_speakers';
   const partial=!job.asrComplete||job.finalQuality?.status==='blocked'||(variant==='speakers'&&job.stage!=='done');
