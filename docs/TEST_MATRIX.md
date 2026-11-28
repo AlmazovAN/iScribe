@@ -214,3 +214,7 @@ DEC frame recovery candidate: actual full-route failure classified damaged-frame
 
 ## PERF-MAX-01
 PERF-MAX-01: added profiler unit coverage for prefetch wait and host dispatch, including null GPU metrics. NOT TESTED: local npm gates, Playwright and hardware baseline.
+
+
+## PERF-MAX-02
+Existing speculative decoder failure regression now requires resumed scheduling and consumption after recovery. NOT TESTED: npm gates, Playwright, hardware throughput.
