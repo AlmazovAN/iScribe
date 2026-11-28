@@ -6,6 +6,7 @@ import type {StreamedAudio} from './streamedAudio';
 import {audioDuration} from './audioMetadata';
 import {inspectDecodedPcm,AudioValidationError,type AudioInspectionReport} from './audioValidation';
 import {JobStore} from './jobStore';
+import {observePipeline} from './pipelineObservability';
 import {orderQueue,validQueueOrder,nextQueueOrder,queuePriority,type QueuePriority} from './queueManager';
 import {inspectFinal,sameFinalOutput,safeExportVariant,unverifiedReadback,FinalQualityError,type FinalQualityReport} from './finalQuality';
 import {createJob,audioWindows,absoluteSegments,recoverJob,type Job,type JobParams} from './jobs';
@@ -183,7 +184,9 @@ export class JobRunner{
  private traceEvent(id:string,code:TraceCode,phase:TracePhase,fields:Omit<TraceEvent,'at'|'phase'|'code'>={}){
   const job=this.job(id);
   const decoder=this.activeDecoder??job.decoderIdentity;
-   this.patch(id,{trace:appendTrace(job.trace,{at:Date.now(),phase,code,...(decoder?{decoderKind:decoder.kind,decoderRoute:decoder.route}:{}),...fields})});
+   const event:TraceEvent={at:Date.now(),phase,code,...(decoder?{decoderKind:decoder.kind,decoderRoute:decoder.route}:{}),...fields};
+   const pipelineObservations=observePipeline(job.pipelineObservations,event);
+   this.patch(id,{trace:appendTrace(job.trace,event),pipelineObservations});
  }
  init(){return this.initialization??=(async()=>{
   try{
@@ -532,7 +535,7 @@ export class JobRunner{
  private check(){if(this.cancelled)throw new Error('Отменено.')}
  private async execute(id:string){
   const disk=await this.store.get(id);this.check();
-  if(disk&&(disk.asrComplete||disk.nextWindow>this.job(id).nextWindow||disk.decoderIdentity!==undefined||disk.fullDecodeRecoveries!==undefined||disk.sourceFingerprint!==undefined||disk.recoveryLedger!==undefined||disk.windowPlan!==undefined||disk.asrQuality!==undefined||disk.alignmentCheckpoint!==undefined||disk.wordSpeakerStats!==undefined||disk.finalizationPending!==undefined||disk.finalQuality!==undefined)){
+  if(disk&&(disk.asrComplete||disk.nextWindow>this.job(id).nextWindow||disk.decoderIdentity!==undefined||disk.fullDecodeRecoveries!==undefined||disk.sourceFingerprint!==undefined||disk.recoveryLedger!==undefined||disk.windowPlan!==undefined||disk.asrQuality!==undefined||disk.alignmentCheckpoint!==undefined||disk.wordSpeakerStats!==undefined||disk.finalizationPending!==undefined||disk.finalQuality!==undefined||disk.pipelineObservations!==undefined)){
    this.patch(id,{...disk,stage:'queued'});this.committedWindows.set(id,disk.nextWindow);
   }
   const resumed=this.job(id).nextWindow>0||this.job(id).asrComplete;
@@ -1249,7 +1252,8 @@ export class JobRunner{
     this.traceEvent(id,'checkpoint-committed','checkpoint',{window:index+1,totalWindows:windows.length,committedWindows:index+1,elapsedMs:checkpointMs});
     this.check();
    }}finally{payloadPool.clear();await pipeline?.dispose()}
-   if(!this.job(id).segments.some(s=>s.text.trim()))throw new Error('Распознанного текста нет. Проверьте запись.');
+   // All windows may be valid even when no speech is recognized. Final QA
+   // records empty-text and suppresses the automatic empty download.
    await this.commit(id,{asrComplete:true,percent:100,status:'Текст готов и сохранён'});this.check();
  }
  private async runDiarization(id:string,audio:Float32Array):Promise<SpeakerTurns>{
