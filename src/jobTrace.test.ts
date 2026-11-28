@@ -72,3 +72,12 @@ it('PIPE-13 diagnostic summary exposes closed counts and issue codes only',()=>{
  expect(report.finalQuality).toMatchObject({status:'warnings',committedWindows:1,issues:['asr-warnings']});
  expect(JSON.stringify(report)).not.toContain('SECRET');
 });
+
+it('PIPE-14 exports cumulative observations without private fields or fabricated resource readings',()=>{
+ const j=createJob(new File(['private audio'],'private.wav'),{model:'whisper-small',language:'ru',diarize:false});
+ const pipelineObservations={revision:1 as const,runs:1,stages:{},artifacts:{},recovery:{},stageFailures:{},asrAttempts:{wasm:2},private:'SECRET'};
+ const report=diagnosticReport({...j,pipelineObservations});
+ expect(report.pipelineObservability?.asrAttemptsByInitializedBackend.wasm).toBe(2);
+ expect(report.pipelineObservability?.resourceMeasurementLimits.gpuUtilizationPercent).toBeNull();
+ expect(JSON.stringify(report)).not.toContain('SECRET');
+});
