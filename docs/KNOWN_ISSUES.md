@@ -111,3 +111,7 @@ PERF-MAX-01: actual GPU kernel time, system free RAM and operator placement rema
 
 ## PERF-MAX-02
 Previously a speculative decoder failure permanently disabled lookahead for the job. The candidate recreates the queue only after successful recovery. Hardware speedup and GPU operator placement remain unverified.
+
+
+## PERF-MAX-03
+The 100 ms / three-miss thresholds are engineering hypotheses, not validated throughput or memory measurements. Browser memory hints do not report free RAM; standalone WASM remains single-threaded.
