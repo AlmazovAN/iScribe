@@ -245,7 +245,7 @@ export class JobRunner{
  }
  enqueue(id:string,params?:JobParams){
   const job=this.job(id);
-  if(this.state.activeId===id||this.removing.has(id))return;
+  if(!this.queueLoaded||this.state.activeId===id||this.removing.has(id))return;
   if(this.queue.includes(id)){if(!this.state.queuePaused)void this.drain();return}
   // Parameters are captured on the first start. Resume retains the original.
   if(job.stage==='waiting'&&params&&!job.decoderIdentity&&!job.recoveryLedger&&job.nextWindow===0&&!job.asrComplete)this.patch(id,{params:{...params}});
@@ -282,7 +282,7 @@ export class JobRunner{
   this.pendingQueueControl=change;this.queueControlEpoch++;
   this.set({queuePaused:paused,queuePausePending:true});
   this.queueWrites=this.queueWrites.catch(()=>{}).then(()=>this.persistQueueControl(change));
-  void this.queueWrites.catch(()=>{this.set({queuePaused:true,notice:'Не удалось сохранить состояние очереди. Новые задания остановлены; повторите продолжение очереди.'})});
+  void this.queueWrites.catch(()=>{if(this.pendingQueueControl?.revision===change.revision)this.set({queuePaused:true,notice:'Не удалось сохранить состояние очереди. Новые задания остановлены; повторите продолжение очереди.'})});
  }
  private async persistQueueControl(change:{paused:boolean;revision:symbol}){
   if(this.pendingQueueControl?.revision!==change.revision)return;
@@ -302,6 +302,7 @@ export class JobRunner{
   if((this.queue.length&&!this.state.queuePaused)||this.state.speakerDownload==='pending')void this.drain();
  }
  private async persistQueueChange(id:string,revision:symbol){
+  if(this.queueChanges.get(id)!==revision)return;
   await this.persist(id);
   if(this.queueChanges.get(id)===revision)this.queueChanges.delete(id);
  }
@@ -420,7 +421,7 @@ export class JobRunner{
    // Do not drop persistent queue entries when another tab owns the Web Lock
    // or the browser cannot commit queue metadata. Retry from this checkpoint.
    if(this.state.speakerDownload==='pending')this.set({speakerDownload:'idle'});
-   this.set({notice:'Запуск очереди отложен. Если причина в хранилище, очередь могла не сохраниться — не закрывайте страницу до устранения ошибки. '+message(error)});
+   this.set({...(this.pendingQueueControl?{queuePaused:true}:{}),notice:'Запуск очереди отложен. Если причина в хранилище, очередь могла не сохраниться — не закрывайте страницу до устранения ошибки. '+message(error)});
   }finally{this.asrHeartbeat=null;this.set({busy:false,activeId:null,operation:'',queueCount:this.queue.length});this.abort=null;this.lease=undefined;
    if(this.lifecycleBlocked)this.blockResources();else this.scheduleIdleRelease()
   }
