@@ -1,3 +1,4 @@
+import {comparisonReport,type BackendComparison} from './performance/backendComparison';
 import type {Job} from './jobs';
 import {performanceReport,type PerformanceProfile} from './performance/profiler';
 import {resourceReport} from './performance/resourcePolicy';
@@ -40,6 +41,7 @@ export type JobBenchmark={
  profiler?:PerformanceProfile;
  resources?:ResourceObservations;
  backendCalibration?:BackendCalibration;
+ backendComparison?:BackendComparison;
  wasmThreads?:WasmThreadObservations;
  audioPipeline?:PipelineObservations;
  memory?:MemoryObservations;
@@ -129,6 +131,7 @@ export function benchmarkReport(job:Job){
   speakerOptimization:speakerPerformanceReport(b.speakerPerformance),
   wasmThreads:wasmThreadReport(b.wasmThreads),
   backendCalibration:calibrationReport(b.backendCalibration),
+  backendComparison:comparisonReport(b.backendComparison),
   mainThreadHeap:{
    sampleCount:b.memorySamples,
    observedPeakBytes:b.mainThreadHeapPeakBytes??null,
