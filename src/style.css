@@ -144,3 +144,13 @@ button.trash-button:hover:not(:disabled) { color: #843f32; border-color: #c2988c
  .audio-panel .file-row { transition: none; }
 }
 
+
+/* PIPE-14: collapsed by default; expanding does not widen the page. */
+.diagnostics-panel{flex-wrap:wrap}
+.pipeline-observability{min-width:0;font-size:11px}
+.pipeline-observability summary{cursor:pointer;white-space:nowrap}
+.pipeline-observability[open]{flex:1 1 100%;order:2}
+.pipeline-observability[open]>.diagnostics-window{display:block;margin:4px 0;white-space:normal}
+.pipeline-observability table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;text-align:left}
+.pipeline-observability th,.pipeline-observability td{padding:3px 6px;border-bottom:1px solid #dce6da}
+.pipeline-observability th:not(:first-child),.pipeline-observability td:not(:first-child){text-align:right}
