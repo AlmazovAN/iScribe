@@ -24,7 +24,7 @@ export function safeFfmpegDetails(raw:unknown,count:unknown):FfmpegDetails|undef
 }
 export class FfmpegDecoderError extends Error{
  readonly code='ffmpeg-decoder-failed';
- constructor(readonly failure:FfmpegFailure,readonly stage:FfmpegStage,readonly exitCode?:number,readonly diagnostic?:FfmpegDetails){
+ constructor(readonly failure:FfmpegFailure,readonly stage:FfmpegStage,readonly exitCode?:number,readonly diagnostic?:FfmpegDetails,readonly recoverySamples?:{expected:number;actual:number}){
   super('FFmpeg: '+messages[failure]);this.name='FfmpegDecoderError';
  }
 }
@@ -61,7 +61,7 @@ export function validateFrameRecovery(expected:number,actual:number,diagnostic:F
     !diagnostic||diagnostic.errorLines>MAX_FRAME_RECOVERY_ERROR_LINES||
     diagnostic.details.some(code=>code!=='damaged-frame')||
     (diagnostic.errorLines>0&&!diagnostic.details.includes('damaged-frame')))
-  throw new FfmpegDecoderError('recovery-rejected','decode',undefined,diagnostic);
+  throw new FfmpegDecoderError('recovery-rejected','decode',undefined,diagnostic,{expected,actual});
 }
 export function decoderIdentity(kind:AudioDecoderKind,route:DecoderRoute):DecoderIdentity{
  return {kind,route,revision:kind==='ffmpeg'?'ffmpeg-core-0.12.10-dec02':'legacy-dec01'};
