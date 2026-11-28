@@ -57,3 +57,26 @@ it('adapts only the prefetch depth and respects recovery and explicit profiles',
  a.select('eco');expect(a.policy().targetPrefetchWindows).toBe(0);
  a.select('max');expect(a.policy().effective).toBe('medium');
 });
+
+it('maximum trials a second PCM slot after sustained waits and locks after continued misses',()=>{
+ const a=new ResourceManager(null,device);a.select('max');
+ expect(a.policy().targetPrefetchWindows).toBe(1);
+ for(let i=0;i<3;i++)a.observePrefetch(false,120);
+ expect(a.policy()).toMatchObject({targetPrefetchWindows:2,maxPrefetchTrial:'expanded',reasons:expect.arrayContaining(['prefetch-max-trial'])});
+ for(let i=0;i<3;i++)a.observePrefetch(false,120);
+ expect(a.policy()).toMatchObject({targetPrefetchWindows:1,maxPrefetchTrial:'locked-one'});
+ for(let i=0;i<6;i++)a.observePrefetch(false,120);
+ expect(a.policy().targetPrefetchWindows).toBe(1);
+});
+it('does not expand lower profiles or unknown memory and recovery caps expansion',()=>{
+ for(const hints of [device,{...device,deviceMemoryGiB:null},{...device,deviceMemoryGiB:4}]){
+  const a=new ResourceManager(null,hints);a.select('medium');
+  for(let i=0;i<4;i++)a.observePrefetch(false,200);
+  expect(a.policy().targetPrefetchWindows).toBeLessThanOrEqual(1);
+  a.select('max');
+  for(let i=0;i<3;i++)a.observePrefetch(false,200);
+  expect(a.policy().targetPrefetchWindows).toBe(hints.deviceMemoryGiB===8?2:0);
+  a.restrictAfterRecovery();
+  expect(a.policy().targetPrefetchWindows).toBeLessThanOrEqual(1);
+ }
+});
