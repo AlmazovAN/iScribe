@@ -652,7 +652,7 @@ export class JobRunner{
    this.set({operation:'Распознавание'});
    this.patch(id,{stage:'recognizing',status:checkpointLabel(initial),percent:initial.percent,backend:this.manager.capabilities?.active??this.state.backend});
    let previousAttemptEnd:number|undefined,previousInferenceMs=0;
-   const pipeline=session?new AudioPipeline<PreparedStreamWindow>(this.abort!.signal):undefined;
+   let pipeline=session?new AudioPipeline<PreparedStreamWindow>(this.abort!.signal):undefined;
    const payloadPool=new AsrPayloadPool();
    try{for(let index=initial.completedWindows;index<windows.length;index++){
     this.check();const window=windows[index];
@@ -716,6 +716,9 @@ export class JobRunner{
        // after the preceding ASR window has been durably committed.
        await pipeline.dispose();this.check();
        pcm=(await this.readRecoverableStreamWindow(id,session,file,window,index,windows.length,{error:prefetched.result.error})).pcm;
+       // Recovery replaced the decoder. Restart bounded lookahead only after
+       // the foreground read succeeds; no stale PCM crosses decoder identities.
+       pipeline=new AudioPipeline<PreparedStreamWindow>(this.abort!.signal);
       }
      }else pcm=(await this.readRecoverableStreamWindow(id,session,file,window,index,windows.length)).pcm;
     }else if(audio instanceof Float32Array)pcm=audio.subarray(window.start,window.end);
