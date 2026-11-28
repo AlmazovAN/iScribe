@@ -1,5 +1,6 @@
-﻿# iScribe Update & Build v7.0 — Windows PowerShell 5.1 / PowerShell 7
-# Auto: offer local CI by default; cloud CI only after explicit selection.
+﻿# iScribe Update & Build v7.1 — Windows PowerShell 5.1 / PowerShell 7
+# Auto: use local CI without route or integration confirmation prompts.
+# Online remains an explicit command-line mode; ordinary BAT never selects it.
 # Local: test exact merge commit, then normal push; no Actions dispatch.
 # Online: dispatch CI once for the pinned candidate, wait, then ordinary PR merge.
 # MainOnly: sync and build only.
@@ -295,7 +296,7 @@ function Find-Candidate {
         $p=Get-PR $PullRequest; Assert-PRIdentity $p
         if ($p.state -eq 'open' -and -not (Test-ReadyRelease $p)) { throw 'Explicit PR is not a ready integration candidate.' }
         $script:SelectedManifest=Get-ReleaseManifest $p
-        if (-not $script:SelectedManifest -and $p.state -eq 'open') { Log 'Legacy integration PR: no manifest; explicit selection and confirmation required.'; if ($Integrate) { throw 'Unattended integration requires a manifest.' } }
+        if (-not $script:SelectedManifest -and $p.state -eq 'open') { throw 'Unattended integration requires a manifest.' }
         return $p
     }
     $all=@()
@@ -315,17 +316,17 @@ function Find-Candidate {
         } catch { Log ('Excluded invalid/stale manifest on PR #'+$p.number) }
     }
     Log ('Open PRs: '+$all.Count+'; manifest-ready: '+$ready.Count+'; legacy candidates: '+$legacy.Count+'; ignored: '+($all.Count-$ready.Count-$legacy.Count))
-    $choices=@($ready)+@($legacy)
+    # A legacy PR cannot be integrated without a manifest, even if selected.
+    $choices=@($ready)
     if ($choices.Count -eq 0) {
         if ($IntegrationBranch -or $ExpectedHeadSha -or $Mode -in @('Local','Online')) { throw 'No ready integration candidate.' }
         return $null
     }
-    if ($ready.Count -eq 1 -and $legacy.Count -eq 0) { $p=$ready[0] }
+    if ($ready.Count -eq 1) { $p=$ready[0] }
     else {
         foreach ($p in $choices) {
             $m=Get-ReleaseManifest $p
             if ($m) { Log ('#'+$p.number+' '+$m.Data.release_id+' / '+@($m.Data.stages).Count+' stages') }
-            else { Log ('#'+$p.number+' '+$p.head.ref+' / legacy, no manifest') }
         }
         $answer=Read-Host 'Enter one PR number (0 = cancel)'
         if ($answer -eq '0') { $script:ExitCode=2; throw 'Integration cancelled.' }
@@ -337,7 +338,7 @@ function Find-Candidate {
     Assert-PRIdentity $p
     if (-not (Test-ReadyRelease $p)) { throw 'Candidate readiness changed.' }
     $script:SelectedManifest=Get-ReleaseManifest $p
-    if (-not $script:SelectedManifest -and $Integrate) { throw 'Unattended integration requires a manifest.' }
+    if (-not $script:SelectedManifest) { throw 'Unattended integration requires a manifest.' }
     return $p
 }
 function Assert-ManifestStages($Manifest) {
@@ -487,14 +488,17 @@ function Assert-Html([string]$Html,[string]$Revision) {
     if ($fullMatch) { Log "Проверена полная ревизия во встроенном JavaScript: $Revision" }
     else { Log "Проверена короткая ревизия во встроенном JavaScript: $shortRevision" }
 }
-function Confirm-Integration([string]$Route) {
+function Resolve-IntegrationRoute([string]$RequestedMode) {
+    if ($RequestedMode -in @('Auto','Local')) { return 'Local' }
+    if ($RequestedMode -eq 'Online') { return 'Online' }
+    throw 'Invalid integration route.'
+}
+function Assert-IntegrationAuthorization([string]$Route) {
+    if ($Route -notin @('Local','Online')) { throw 'Invalid integration route.' }
+    if (-not $script:SelectedManifest) { throw 'Unattended integration requires a manifest.' }
+    if ($Integrate -and (-not $ExpectedHeadSha -or $PullRequest -le 0)) { throw 'Для запуска с -Integrate укажите -PullRequest и -ExpectedHeadSha.' }
     Log "PR #$script:SelectedPR; head=$script:PinnedSha; base=$script:BaseSha; маршрут=$Route"
-    if ($Integrate) {
-        if (-not $ExpectedHeadSha -or $PullRequest -le 0) { throw 'Для запуска без подтверждения (-Integrate) укажите -PullRequest и -ExpectedHeadSha.' }
-        return
-    }
-    $answer=Read-Host 'Подтвердите проверку и слияние этого кандидата в main (YES)'
-    if ($answer -ne 'YES') { $script:ExitCode=2; throw 'Интеграция отменена. HTML не заменён.' }
+    Log 'Запуск скрипта подтверждает проверку кандидата. Слияние только после всех обязательных проверок.'
 }
 function Install-Html([string]$Source,[string]$Commit) {
     Step 'Синхронизация main и замена HTML'
@@ -528,6 +532,8 @@ function Get-SafeSha([string]$Value) {
 # arbitrary captures. Only fixed templates and constrained numeric/enum
 # captures are allowed. Unknown text is omitted, not merely masked.
 $script:SafeDiagnosticRules = @(
+        @{ pattern='^\s*[·.×F]*\s*ISCRIBE_DEC_SYNTHETIC_V1 index=([0-9]{1,2}) message=((?:a|audio|abort|aborted|actually|allocation|already|argument|at|backstep|bad|bit|bitrate|bits|block|buffer|called|cannot|channel|channels|code|codec|coded|compressed|conceal|concealment|conversion|corrupt|corrupted|count|data|decoder|decoding|detected|discarded|discontinuity|done|eof|error|errors|exit|failed|fatal|file|filter|frame|frames|found|header|huffman|illegal|incomplete|index|input|invalid|last|layer|length|limit|low|main|memory|message|missing|native|new|no|non|not|number|of|old|on|option|out|output|overread|packet|packets|padding|parsing|pcm|processing|rate|read|reading|received|repeated|reservoir|resample|resampler|return|sample|samples|side|size|skip|skipped|small|stream|streams|submitting|sync|task|terminating|thread|time|timestamp|too|type|unexpected|unknown|unknownword|unsupported|values|while|with|writing|wrong|[0-9]{1,6})(?: (?:a|audio|abort|aborted|actually|allocation|already|argument|at|backstep|bad|bit|bitrate|bits|block|buffer|called|cannot|channel|channels|code|codec|coded|compressed|conceal|concealment|conversion|corrupt|corrupted|count|data|decoder|decoding|detected|discarded|discontinuity|done|eof|error|errors|exit|failed|fatal|file|filter|frame|frames|found|header|huffman|illegal|incomplete|index|input|invalid|last|layer|length|limit|low|main|memory|message|missing|native|new|no|non|not|number|of|old|on|option|out|output|overread|packet|packets|padding|parsing|pcm|processing|rate|read|reading|received|repeated|reservoir|resample|resampler|return|sample|samples|side|size|skip|skipped|small|stream|streams|submitting|sync|task|terminating|thread|time|timestamp|too|type|unexpected|unknown|unknownword|unsupported|values|while|with|writing|wrong|[0-9]{1,6})){0,47})\s*$'; template='DEC synthetic stderr $1: $2' }
+
         # CI-08: reconstruct a known synthetic browser test and structured
         # decoder fields, never copy test titles, raw stderr, paths or source.
         @{ pattern='(?i)^\s*(?:[0-9]{1,6}\)\s*)?tests[\\/]e2e[\\/]ffmpeg-core\.spec\.mjs:([0-9]{1,6}):([0-9]{1,6})\s+›\s+DEC-FRAME bounded recovery of a damaged synthetic MP3 preserves PCM duration\s*$'; template='Failed test: tests/e2e/ffmpeg-core.spec.mjs:$1:$2 / DEC-FRAME' }
@@ -621,7 +627,7 @@ function Save-DiagnosticJournal([string]$LocalLog,[switch]$SelfTest) {
     catch { $excerpt=@{status='filter-error';lines=@();read_lines=0;omitted_lines=0;truncated_matches=0} }
     $report=[ordered]@{
         schema='iscribe-build-diagnostics/v2'
-        script_version='7.0'
+        script_version='7.1'
         utc=[DateTime]::UtcNow.ToString('o')
         route=$script:DiagnosticRoute
         revision=(Get-SafeSha $script:Revision)
@@ -818,17 +824,10 @@ try {
             if (Test-Ancestor $PinnedSha $BaseSha) { Log 'Кандидат уже в main.' }
             else {
                 Log "PR #${SelectedPR}: $($pr.html_url)"
-                $route=$Mode
-                if ($route -eq 'Auto') {
-                    Log '1 — локальный конвейер (по умолчанию); 2 — GitHub Actions (новый запуск); 0 — отмена.'
-                    $answer=Read-Host 'Выберите маршрут [1]'
-                    if ([string]::IsNullOrWhiteSpace($answer) -or $answer -eq '1') { $route='Local' }
-                    elseif ($answer -eq '2') { $route='Online' }
-                    else { $ExitCode=2; throw 'Операция отменена.' }
-                }
-                if ($route -eq 'Local') { Log 'Выбран локальный CI. GitHub Actions не запускается и не проверяется.' }
-                else { Log 'Выбран облачный CI. После подтверждения будет запрошен один новый запуск.' }
-                Confirm-Integration $route
+                $route=Resolve-IntegrationRoute $Mode
+                if ($route -eq 'Local') { Log 'Автоматически выбран локальный CI. GitHub Actions не запускается и не проверяется.' }
+                else { Log 'Явно задан -Mode Online. Будет запрошен один новый запуск облачного CI.' }
+                Assert-IntegrationAuthorization $route
             }
         }
     } else { Log 'Интеграционный кандидат не выбран. Сборка актуального main без слияния.' }
