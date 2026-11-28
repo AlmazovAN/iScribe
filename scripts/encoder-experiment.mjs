@@ -22,7 +22,7 @@ export function encoderExperiment(){
   transform(code,id){
    if(!id.replaceAll('\\','/').endsWith('/@huggingface/transformers/dist/transformers.web.js'))return null;
    const result=patchEncoderExperiment(code);
-   if(result===null){this.warn('ENGINE-02: encoder graph capture experiment unavailable: installed source anchor mismatch');return null}
+   if(result===null){this.warn('ENGINE-02: encoder experiments unavailable: installed source anchor mismatch');return null}
    applied=true;
    return {code:result,map:null};
   },
