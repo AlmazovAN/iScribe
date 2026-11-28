@@ -43,9 +43,12 @@ type ModelCall=(this:WhisperModel,...args:unknown[])=>Promise<unknown>;
 // The real exported Whisper classes are patched once, inside the ASR Worker.
 // Only our own GPU encoder outputs are disposed, after a completed generation
 // or immediately before its next sequential encoder pass.
-export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,metrics:()=>EngineMetrics|null,fastEnabled:()=>boolean){
+export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,metrics:()=>EngineMetrics|null,fastEnabled:()=>boolean,gpuOutputEnabled:()=>boolean=()=>false){
  const timestamp=(timestampClass as {prototype:{_call:TimestampCall}}).prototype;
  const original=timestamp._call;
+ const model=(modelClass as {prototype:{generate:ModelCall;_prepare_encoder_decoder_kwargs_for_generation:ModelCall}}).prototype;
+ const prepare=model._prepare_encoder_decoder_kwargs_for_generation,generate=model.generate;
+ if(typeof original!=='function'||typeof prepare!=='function'||typeof generate!=='function')throw new Error('Unsupported Whisper tuning hooks');
  timestamp._call=function(ids,logits){
   if(fastEnabled()&&ids.length===1){
    const data=(logits as {[index:number]:{data?:unknown}})[0]?.data;
@@ -56,8 +59,6 @@ export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,m
   }
   return original.call(this,ids,logits);
  };
- const model=(modelClass as {prototype:{generate:ModelCall;_prepare_encoder_decoder_kwargs_for_generation:ModelCall}}).prototype;
- const prepare=model._prepare_encoder_decoder_kwargs_for_generation,generate=model.generate;
  const owned=new WeakMap<object,TensorLike>();
  const release=(self:object)=>{
   const tensor=owned.get(self);owned.delete(self);
@@ -69,7 +70,7 @@ export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,m
   const result=await prepare.apply(this,args);
   const m=metrics();if(m){m.encoderCalls++;m.encoderMs+=performance.now()-started}
   const tensor=(result as {encoder_outputs?:TensorLike})?.encoder_outputs;
-  if(tensor?.location==='gpu-buffer'){owned.set(this,tensor);if(m)m.gpuEncoderOutputs++}
+  if(tensor?.location==='gpu-buffer'){if(gpuOutputEnabled())owned.set(this,tensor);if(m)m.gpuEncoderOutputs++}
   return result;
  };
  model.generate=async function(...args){try{return await generate.apply(this,args)}finally{release(this)}};
