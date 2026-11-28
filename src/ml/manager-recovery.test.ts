@@ -13,6 +13,9 @@ vi.mock('./worker?worker',()=>({default:class{
  private handler:((event:MessageEvent<unknown>)=>void)|undefined;
  addEventListener(type:string,handler:(event:MessageEvent<unknown>)=>void){if(type==='message')this.handler=handler}
  postMessage(data:{type?:string;requested?:number;requestId?:string}){
+  if(data.type==='iscribe:gpu-profile-end'){
+   this.handler?.({data:{type:'iscribe:gpu-profile-result',id:(data as {id?:number}).id,sample:{events:2,timedEvents:2,rawDurationSum:5,rawDurationMax:3}}} as MessageEvent<unknown>);return;
+  }
   if(data.type==='iscribe:speakers'&&state.finishSpeaker){
    state.speakerMessages.push(data.type);
    this.handler?.({data:{type:'iscribe:speaker-progress',requestId:data.requestId,status:'Поиск речи',percent:20}} as MessageEvent<unknown>);
@@ -204,4 +207,16 @@ it('configures independent speaker Worker before dispatch and records acknowledg
  expect(state.speakerMessages).toEqual(['iscribe:wasm-threads','iscribe:speakers']);
  expect(manager.lastSpeakerPass).toMatchObject({status:'passed',requestedBackend:'wasm',dtype:'q8',threads:{requested:4,configured:4},audioSeconds:1,progressEvents:1});
  expect(manager.active).toBeNull();expect(manager.lifecycle.phase).toBe('idle');
+});
+
+it('collects optional GPU telemetry without changing the transcription result',async()=>{
+ vi.stubEnv('VITE_GPU_PROFILE','1');
+ try{
+  state.backends=['webgpu'];
+  const manager=new ModelManager();
+  await manager.prepare('whisper-small');
+  expect(await manager.transcribe(new Float32Array(16000),false,()=>{})).toEqual([{start:0,end:1,text:'recognized'}]);
+  expect(manager.lastGpuProfile?.sample).toEqual({events:2,timedEvents:2,rawDurationSum:5,rawDurationMax:3});
+  manager.cancel();expect(manager.lastGpuProfile).toBeNull();
+ }finally{vi.unstubAllEnvs()}
 });
