@@ -667,7 +667,8 @@ export class JobRunner{
    const windows=audioWindows(audio.length,streamed);
    // A corrupted checkpoint must never masquerade as a completed transcript.
    const initial=checkpointProgress(windows,this.job(id).nextWindow);
-   if(typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('backend-compare')==='1'&&initial.completedWindows===0&&audio instanceof Float32Array&&windows.length>=4){
+   if(typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('backend-compare')==='1'){
+    if(initial.completedWindows!==0||!(audio instanceof Float32Array)||windows.length<4)throw new Error('Для сравнения добавьте новую запись с четырьмя окнами или больше, в режиме полного декодирования.');
     await this.compareBackends(id,audio,windows.slice(0,4),params);
     this.patch(id,{stage:'partial',status:'Сравнение WASM / WebGPU завершено. Скачайте JSON. Для обычного распознавания откройте приложение без #backend-compare=1.',percent:null,queueOrder:undefined});
     await this.persist(id);return;
