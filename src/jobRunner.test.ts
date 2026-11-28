@@ -1124,3 +1124,51 @@ it('PIPE-12 refuses new dispatch if durable pause/resume cannot be saved',async(
  runner.resumeQueue();await finished(runner);expect(decode).not.toHaveBeenCalled();expect(runner.snapshot().queuePaused).toBe(true);expect(runner.snapshot().queueCount).toBe(1);
  fail.mockRestore();runner.resumeQueue();await finished(runner);expect(decode).toHaveBeenCalledOnce();expect(runner.snapshot().queueCount).toBe(0);
 });
+
+it('PIPE-13 confirms saved output before download; a failed download permits manual export after reload without inference',async()=>{
+ const {fake,decode}=setup(),db='pipe13-'+crypto.randomUUID(),store=new JobStore(db);
+ const download=vi.fn((_text:string,_name:string)=>{throw new Error('injected download failure')});
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download});
+ await runner.init();await runner.add([new File(['fixture'],'export-fault.wav')],{model:'whisper-small',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;runner.enqueue(id);await finished(runner);
+ const saved=(await store.get(id,false))!;
+ expect(saved.stage).toBe('done');expect(saved.asrComplete).toBe(true);expect(saved.finalizationPending).toBeUndefined();
+ expect(saved.finalQuality).toMatchObject({committedWindows:3,expectedWindows:3,textSegments:3});
+ expect(saved.finalQuality?.status).not.toBe('blocked');
+ expect(saved.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'pipeline-stage',pipelineStage:'export',pipelineState:'manual'})]));
+ expect(fake.transcribe).toHaveBeenCalledTimes(3);expect(download).toHaveBeenCalledOnce();
+ const manual=vi.fn(),resumed=new JobRunner({store:new JobStore(db),manager:fake as unknown as ModelManager,decode,download:manual});
+ await resumed.init();resumed.export(id,'plain');expect(manual).toHaveBeenCalledOnce();expect(fake.transcribe).toHaveBeenCalledTimes(3);expect(decode).toHaveBeenCalledOnce();
+ expect(resumed.snapshot().jobs[0].stage).toBe('done');
+});
+it('PIPE-13 retains pending output after unconfirmed readback, blocks subsequent dispatch, and reuses committed speaker rows on reload',async()=>{
+ const {fake,decode}=setup(),db='pipe13-'+crypto.randomUUID(),store=new JobStore(db),download=vi.fn();
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download});
+ await runner.init();await runner.add([new File(['a'],'readback.wav'),new File(['b'],'next.wav')],{model:'whisper-small',language:'ru',diarize:true});
+ const [first,second]=runner.snapshot().jobs.map(j=>j.id);
+ const get=store.get.bind(store);
+ const injected=vi.spyOn(store,'get').mockImplementation(async(id,recover)=>{const j=await get(id,recover);if(id===first&&j?.finalizationPending) return {...j,segments:j.segments.map((s,i)=>i===0?{...s,text:'mismatch'}:s)};return j});
+ runner.enqueue(first);runner.enqueue(second);await finished(runner);
+ const snapshot=runner.snapshot();expect(snapshot.queuePaused).toBe(true);expect(snapshot.jobs.find(j=>j.id===first)?.finalQuality).toMatchObject({status:'blocked',issues:expect.arrayContaining(['readback-unverified'])});
+ expect(download).not.toHaveBeenCalled();expect(fake.transcribe).toHaveBeenCalledTimes(3);expect(fake.diarize).toHaveBeenCalledOnce();
+ injected.mockRestore();
+ const disk=(await get(first,false))!;
+ expect(disk.finalizationPending).toBe(true);expect(disk.queueOrder).toBeDefined();expect(disk.stage).toBe('speakers');expect(disk.segments[0].text).toBe('текст');
+ expect((await get(second,false))?.stage).toBe('queued');
+ runner.resumeQueue();expect(runner.snapshot().busy).toBe(false);
+ const resumed=new JobRunner({store:new JobStore(db),manager:fake as unknown as ModelManager,decode,download});
+ await resumed.init();expect(resumed.snapshot().queuePaused).toBe(true);resumed.resumeQueue();await finished(resumed);
+ const result=(await get(first,false))!;expect(result.stage).toBe('done');expect(result.finalizationPending).toBeUndefined();expect(result.speakerSegments).toEqual(disk.speakerSegments);
+ expect(result.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'pipeline-stage',pipelineStage:'diarization',pipelineState:'reused',pipelineReason:'final-output-committed'})]));
+ expect(fake.transcribe).toHaveBeenCalledTimes(6);expect(fake.diarize).toHaveBeenCalledTimes(2);
+ expect((await get(second,false))?.stage).toBe('done');
+});
+it('PIPE-13 completes silent audio with an empty-text warning and no empty automatic TXT',async()=>{
+ const {fake,decode}=setup(),store=new JobStore('pipe13-'+crypto.randomUUID()),download=vi.fn();
+ fake.transcribe.mockResolvedValue([]);
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download});
+ await runner.init();await runner.add([new File(['a'],'silence.wav')],{model:'whisper-small',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;runner.enqueue(id);await finished(runner);
+ const saved=(await store.get(id,false))!;expect(saved.stage).toBe('done');expect(saved.finalQuality).toMatchObject({status:'warnings',textSegments:0,issues:expect.arrayContaining(['empty-text'])});
+ expect(download).not.toHaveBeenCalled();expect(()=>runner.export(id,'plain')).toThrow('Текст для скачивания отсутствует');
+});
