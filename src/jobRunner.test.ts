@@ -3,6 +3,7 @@ import {expect,it,vi} from 'vitest';
 vi.mock('./ml/worker?worker',()=>({default:class{}}));
 import {JobRunner} from './jobRunner';
 import {JobStore} from './jobStore';
+import {observePipeline,pipelineObservationReport} from './pipelineObservability';
 import {createJob} from './jobs';
 import type {diagnosticReport} from './jobTrace';
 import type {ModelManager} from './ml/manager';
@@ -1171,4 +1172,24 @@ it('PIPE-13 completes silent audio with an empty-text warning and no empty autom
  const id=runner.snapshot().jobs[0].id;runner.enqueue(id);await finished(runner);
  const saved=(await store.get(id,false))!;expect(saved.stage).toBe('done');expect(saved.finalQuality).toMatchObject({status:'warnings',textSegments:0,issues:expect.arrayContaining(['empty-text'])});
  expect(download).not.toHaveBeenCalled();expect(()=>runner.export(id,'plain')).toThrow('Текст для скачивания отсутствует');
+});
+
+it('PIPE-14 restores cumulative observations from a committed checkpoint without replaying historical events',async()=>{
+ const {fake,decode}=setup(),store=new JobStore('pipe14-'+crypto.randomUUID()),download=vi.fn();
+ const file=new File(['fixture'],'observations.wav'),j=createJob(file,{model:'whisper-small',language:'ru',diarize:false});
+ let observations=observePipeline(undefined,{code:'job-start'});
+ observations=observePipeline(observations,{code:'pipeline-stage',pipelineStage:'decode',pipelineState:'running'});
+ observations=observePipeline(observations,{code:'pipeline-stage',pipelineStage:'decode',pipelineState:'completed',elapsedMs:50});
+ observations=observePipeline(observations,{code:'pipeline-stage',pipelineStage:'asr',pipelineState:'running'});
+ observations=observePipeline(observations,{code:'window-attempt',backend:'wasm'});
+ await store.save({...j,stage:'recognizing',duration:60,nextWindow:1,queueOrder:1,segments:[{start:3,end:4,text:'saved'}],pipelineObservations:observations},file);
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download});
+ await runner.init();runner.resumeQueue();await finished(runner);
+ const saved=(await store.get(j.id,false))!,report=pipelineObservationReport(saved.pipelineObservations)!;
+ expect(saved.stage).toBe('done');expect(fake.transcribe).toHaveBeenCalledTimes(2);
+ expect(report.runs).toBe(2);expect(report.stages.find(s=>s.stage==='decode')).toMatchObject({starts:2,timed:2});
+ expect(report.stages.find(s=>s.stage==='asr')).toMatchObject({starts:2,outcomes:{interrupted:1,completed:1}});
+ expect(report.stages.find(s=>s.stage==='export')?.outcomes.requested).toBe(1);
+ expect(Object.values(report.asrAttemptsByInitializedBackend).reduce((a,b)=>a+b,0)).toBe(3);
+ expect(report.unfinishedStage).toBeNull();
 });
