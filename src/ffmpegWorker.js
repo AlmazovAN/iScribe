@@ -49,7 +49,7 @@ self.onmessage=async({data:{file,coreURL,wasmURL,wasmBlob,maxSamples,frameRecove
   }
   // FS ownership is not guaranteed. Transfer an independently owned buffer.
   const result=Uint8Array.from(bytes).buffer;
-  self.postMessage({kind:'pcm',buffer:result,...(frameRecovery===true?errors.snapshot():{})},[result]);
+  self.postMessage({kind:'pcm',buffer:result,...(frameRecovery===true?errors.snapshot(status):{})},[result]);
  }catch(error){
   const code=error?.message==='asset'||error?.message==='initialize'?error.message:'runtime';
   self.postMessage({kind:'error',code,...errors.snapshot()});
