@@ -17,7 +17,7 @@ export function encoderExperiment(){
   name:'iscribe-encoder-experiment',
   enforce:'pre',
   transform(code,id){
-   if(!id.replaceAll('\\\\','/').endsWith('/@huggingface/transformers/dist/transformers.web.js'))return null;
+   if(!id.replaceAll('\\','/').endsWith('/@huggingface/transformers/dist/transformers.web.js'))return null;
    const result=patchEncoderExperiment(code);
    if(result===null){this.warn('ENGINE-02: encoder graph capture experiment unavailable: installed source anchor mismatch');return null}
    applied=true;
