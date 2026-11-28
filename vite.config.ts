@@ -1,3 +1,4 @@
+import {encoderExperiment} from './scripts/encoder-experiment.mjs';
 import {defineConfig} from 'vite';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {readFileSync} from 'node:fs';
@@ -21,12 +22,12 @@ export default defineConfig(({mode})=>{
  // Chromium requires a classic Worker for Blob URLs opened from file://.
  worker:{
   format:standalone?'iife':'es',
-  plugins:()=>standalone?[{
+  plugins:()=>standalone?[encoderExperiment(),{
    name:'iscribe-standalone-worker-url',
    resolveImportMeta(property){
     if(property==='url')return 'self.location.href';
    }
-  }]:[]
+  }]:[encoderExperiment()]
  },
  experimental:{
   renderBuiltUrl(filename,{hostType}){
