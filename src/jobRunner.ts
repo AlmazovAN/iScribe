@@ -350,8 +350,9 @@ export class JobRunner{
    const job=this.job(id),expected=job.fullFrameRecoveryExpectedSamples;
    try{
     if(expected!==undefined){
-     return await decode(file,signal,{expectedSamples:expected,onRecovered:diagnostic=>{
-      this.traceEvent(id,'decoder-frame-recovered','audio',{streamStage:'decode',decoderDetails:diagnostic.details,decoderErrorLines:diagnostic.errorLines});
+     return await decode(file,signal,{expectedSamples:job.nextWindow>0&&job.duration!==undefined?Math.round(job.duration*16000):expected,estimateOnly:job.nextWindow===0&&!job.asrComplete,onRecovered:(diagnostic,actualSamples)=>{
+      this.traceEvent(id,'decoder-frame-recovered','audio',{streamStage:'decode',decoderDetails:diagnostic.details,decoderErrorLines:diagnostic.errorLines,decoderExpectedSamples:expected,decoderActualSamples:actualSamples});
+      if(job.nextWindow===0&&actualSamples!==undefined&&Math.abs(actualSamples-expected)>4000)this.traceEvent(id,'decoder-duration-estimate-mismatch','audio',{decoderExpectedSamples:expected,decoderActualSamples:actualSamples});
      }});
     }
     return await decode(file,signal);
