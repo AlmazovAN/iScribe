@@ -1167,6 +1167,9 @@ export class JobRunner{
         const copyStarted=benchmarkNow();const {payload,reused}=payloadPool.acquire(pcm);dispatched=payload;
         this.perf(id,'pcmCopy',benchmarkNow()-copyStarted);
         this.bench(id,b=>({...b,memory:observePayload(b.memory,reused,payload.byteLength)}));
+        // A reservation is not a dispatched call. Capture the backend after
+        // any recovery initialization, immediately before actual invocation.
+        this.traceEvent(id,'asr-dispatched','asr',{window:index+1,totalWindows:windows.length,attempt,backend:traceBackend(attemptBackend)});
         return this.manager.transcribe(payload,false,()=>{},params.language);
        },{
         timeoutMs:this.asrIdleMs,pollMs:Math.min(1000,Math.max(5,this.asrIdleMs/4)),signal:this.abort!.signal,
