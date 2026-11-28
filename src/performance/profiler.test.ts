@@ -41,3 +41,14 @@ it('does not infer actual operator placement from initialized WebGPU',()=>{
  expect(r.executionEvidence.cpuFallbackOperators).toBeNull();
  expect(r.executionEvidence.actualAdapter).toBeNull();
 });
+
+it('reports queue wait and synchronous host dispatch separately without inferring GPU time',()=>{
+ let p=emptyPerformanceProfile();
+ p=addPerfTiming(p,'prefetchWait',12);
+ p=addPerfTiming(p,'asrHostDispatch',3);
+ const r=performanceReport(p)!;
+ expect(r.timingsMs.prefetchWait?.totalMs).toBe(12);
+ expect(r.timingsMs.asrHostDispatch?.totalMs).toBe(3);
+ expect(r.workerTransferMs).toBeNull();
+ expect(r.executionEvidence.gpuKernelEvents).toBeNull();
+});
