@@ -41,6 +41,8 @@ export class ModelManager{
  private client:EngineClient|null=null;
  private asrWorker:Worker|null=null;
  readonly gpuProfilingEnabled=gpuProfileRequested();
+ private readonly encoderGpuOutput=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-gpu')==='1';
+ private readonly encoderCapture=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-capture')==='1';
  lastGpuProfile:{sample:GpuKernelSample|null}|null=null;
  private gpuProfileId=0;
  private gpuProfilePending:{id:number;finish:(sample:GpuKernelSample|null)=>void}|null=null;
@@ -149,7 +151,7 @@ export class ModelManager{
     });
     // Worker FIFO: configuration precedes EngineClient.init. Optional call
     // also tolerates deterministic Worker test doubles without postMessage.
-    if(typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-capture')==='1')try{worker.postMessage?.({type:'iscribe:encoder-experiment'})}catch{/* Optional experiment. */}
+    if(!this.forceSingleWasmThread&&(this.encoderGpuOutput||this.encoderCapture))try{worker.postMessage?.({type:'iscribe:encoder-experiment',gpuOutput:this.encoderGpuOutput})}catch{/* Optional experiment; never combine both modes. */}
     if(this.gpuProfilingEnabled)try{worker.postMessage?.({type:'iscribe:gpu-profile-enable'})}catch{/* Optional telemetry. */}
     if(this.resourcePolicy?.effective==='max')try{worker.postMessage?.({type:'iscribe:gpu-power-preference',preference:'high-performance'})}catch{/* Optional adapter hint. */}
     worker.postMessage?.({type:'iscribe:wasm-threads',requested:targetThreads});
@@ -256,9 +258,10 @@ export class ModelManager{
   this.busy=true;const generation=this.generation;
   this.phase('transcribing');
   this.lastGpuProfile=null;
-  const profileId=this.gpuProfilingEnabled&&this.capabilities?.active==='webgpu'?++this.gpuProfileId:null;
+  const fastTimestamp=this.resourcePolicy?.effective==='max'&&!this.forceSingleWasmThread;
+  const profileId=fastTimestamp||this.gpuProfilingEnabled||this.encoderGpuOutput||this.encoderCapture?++this.gpuProfileId:null;
   try{
-   if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId})}catch{/* Optional telemetry. */}
+   if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,fastTimestamp})}catch{/* Optional telemetry. */}
    this.onProgress(language==='ru'?'Распознавание русской речи…':'Распознавание английской речи…',null);
    const result=await this.client.transcribe(audio,{language,task:'transcribe',diarize},{onDiarizationProgress:(processed,total)=>{if(generation===this.generation)this.onProgress(`Разделение говорящих (WASM): ${processed} / ${total}`,total?processed/total*100:null)},onPartial:(segments,processed,total)=>{if(generation!==this.generation)return;onPartial(segments);this.onProgress(`Распознано ${processed.toFixed(0)} / ${total.toFixed(0)} с`,total?processed/total*100:null)}});
    if(generation!==this.generation)throw new Error('Операция отменена.');
