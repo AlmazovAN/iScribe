@@ -171,3 +171,6 @@ Non-preemptive high/normal priority with FIFO within each level; persistent queu
 
 ## PIPE-13 candidate
 Final structural quality report, durable output readback before terminal commit, pending-finalization replay without neural inference, controlled automatic/manual TXT and recovery export. Exact finalQuality.ts strict tsc + 8/8 Node PASS; full CI/IndexedDB/Playwright/build NOT TESTED. See [PIPE-13](PIPE-13_FINAL_QUALITY_EXPORT.md).
+
+## PIPE-14 candidate
+Bounded cumulative stage timings/outcomes, artifact reuse, recovery reservation and engine-reported ASR backend counts in existing durable job metadata; unified JSON and expandable diagnostics panel. Exact helper strict tsc + 7/7 Node PASS including 6000 events; full CI/IndexedDB/Playwright/hardware NOT TESTED. CPU/GPU utilization, system RAM/VRAM/WASM usage remain unmeasured. Fix legacy empty-ASR guard for PIPE-13 warning path. See [PIPE-14](PIPE-14_OBSERVABILITY.md).
