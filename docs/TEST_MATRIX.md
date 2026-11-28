@@ -226,3 +226,7 @@ Added unit cases for expansion, rollback, lower profiles, unknown memory and rec
 
 ## GPU-MAX-01
 GPU-MAX-01: numeric aggregate privacy and simulated manager handshake tests added. Local npm/Playwright gates and real-device callback delivery NOT TESTED.
+
+
+## GPU-MAX-02
+Added simulated manager test for maximum-mode adapter hint and session reuse. Local npm/Playwright gates and actual acceleration NOT TESTED.
