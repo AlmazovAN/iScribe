@@ -337,3 +337,32 @@ test('FIFO rows move above waiting records, allow removal, and schedule speaker 
  await expect(file(records[1]).getByRole('button',{name:'Начать',exact:true})).toBeVisible();
  await expect(file(records[3])).toContainText('Распознано');
 });
+
+test('PIPE-12 restores a paused queue and high-priority order without automatic inference',async({page})=>{
+ await page.evaluate(()=>localStorage.setItem('iscribe-e2e:pauseAt','2'));
+ await loadFixture(page);
+ const names=['priority-active-60s.wav','priority-normal-60s.wav','priority-high-60s.wav'];
+ for(let i=0;i<names.length;i++){
+  await page.getByLabel('Выбрать аудиозаписи',{exact:true}).setInputFiles({name:names[i],mimeType:'audio/wav',buffer:Buffer.from([0x52,0x49,0x46,0x46])});
+  await expect(row(page)).toHaveCount(i+1);
+ }
+ const item=name=>page.locator('.file-row[aria-label="'+name+'"]');
+ for(const name of names)await item(name).getByRole('button',{name:'Начать',exact:true}).click();
+ await expect.poll(async()=>((await snapshot(page)).find(j=>j.name===names[0])?.nextWindow)).toBe(1);
+ await item(names[2]).getByRole('button',{name:'Повысить приоритет'}).click();
+ await expect(item(names[2]).locator('.file-queue-number')).toHaveText('2');
+ await page.getByRole('button',{name:'Пауза очереди',exact:true}).click();
+ await expect(page.locator('.queue-banner')).toContainText('пауза после текущей записи');
+ await expect(page.locator('.queue-banner')).not.toContainText('состояние не подтверждено');
+ await expect.poll(async()=>((await snapshot(page)).find(j=>j.name===names[2])?.queuePriority)).toBe('high');
+ await page.reload();
+ await expect(page.locator('.queue-banner')).toContainText('на паузе');
+ await expect(item(names[2]).locator('.file-queue-number')).toHaveText('1');
+ const count=await page.evaluate(()=>localStorage.getItem('iscribe-e2e:transcribeCount'));
+ await page.waitForTimeout(150);
+ expect(await page.evaluate(()=>localStorage.getItem('iscribe-e2e:transcribeCount'))).toBe(count);
+ await page.evaluate(()=>localStorage.removeItem('iscribe-e2e:pauseAt'));
+ await page.getByRole('button',{name:'Продолжить очередь'}).click();
+ await expect.poll(async()=>((await snapshot(page)).every(j=>j.stage==='done')),{timeout:90000}).toBe(true);
+ expect((await snapshot(page)).every(j=>j.nextWindow===3&&j.segments.length===3&&j.queueOrder===undefined)).toBe(true);
+});

@@ -4,6 +4,7 @@ import {ColabWorkspace} from './ColabWorkspace';
 import {WhisperDownloadStatus} from './WhisperDownloadStatus';
 import {registerOfflineShell} from './offline';
 import {DiagnosticsPanel} from './DiagnosticsPanel';
+import {orderQueue,validQueueOrder,type QueuePriority} from './queueManager';
 import {JobRunner} from './jobRunner';
 import {performanceLabels} from './performance/profiles';
 import {JobRow} from './JobRow';
@@ -48,10 +49,11 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
  },[runner,params,selected,largeAllowed]);
  const add=(files:FileList|File[])=>{setError('');void runner.add(Array.from(files),params).catch(e=>setError(e instanceof Error?e.message:'Не удалось сохранить аудиозапись.'));if(navigator.storage?.persist)void navigator.storage.persist().catch(()=>false)};
  const download=useCallback((id:string,variant:'plain'|'time'|'speakers')=>{try{runner.export(id,variant)}catch(e){setError(e instanceof Error?e.message:String(e))}},[runner]);
+ const downloadAlignment=(id:string)=>{void runner.exportAlignment(id).catch(e=>setError(e instanceof Error?e.message:String(e)))};
  const downloadDiagnostics=(id:string)=>{try{runner.exportDiagnostics(id)}catch(e){setError(e instanceof Error?e.message:String(e))}};
  const chosen=state.jobs.find(j=>j.id===previewId)??state.jobs.find(j=>j.id===state.activeId)??state.jobs.at(-1);
- const queue=state.jobs.filter(job=>job.queueOrder!==undefined&&job.stage!=='done')
-  .sort((a,b)=>a.queueOrder!-b.queueOrder!||a.id.localeCompare(b.id));
+ const queue=orderQueue(state.jobs.filter(job=>validQueueOrder(job.queueOrder)&&job.stage!=='done'),state.activeId);
+ const changePriority=useCallback((id:string,priority:QueuePriority)=>runner.setQueuePriority(id,priority),[runner]);
  const queuePositions=new Map(queue.map((job,index)=>[job.id,index+1]));
  const outsideQueue=state.jobs.filter(job=>!queuePositions.has(job.id));
  const orderedJobs=[...queue,...outsideQueue.filter(job=>!job.asrComplete),
@@ -81,15 +83,15 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
      {state.busy&&<p className="next-settings">Модель, язык и спикеры применятся к следующим заданиям. Производительность — на границе следующего окна (WASM может потребовать переинициализацию модели).{state.activeResourcePolicy&&<> Текущий режим: {performanceLabels[state.activeResourcePolicy.effective]}.{state.activeResourcePolicy.reasons.includes('recovery-cap')?' Ограничен после сбоя Worker/GPU.':''}{state.activeResourcePolicy.requested!==performanceMode?' Новый режим ожидает применения.':''}</>}</p>}
    </section>
    <section className="panel audio-panel"><div className="panel-heading"><h2>Аудиозаписи <span className="count">{state.jobs.length}</span></h2><div className="heading-actions">{state.busy&&state.activeId===null&&<button type="button" className="trash-button" onClick={openCancel} aria-label="Отменить операцию" title="Отменить операцию"><span className="trash-icon" aria-hidden="true"/></button>}{state.jobs.filter(j=>j.stage==='waiting').length>1&&<button className="secondary" onClick={()=>{if(selected==='whisper-large-v3'&&!largeAllowed())return;state.jobs.filter(j=>j.stage==='waiting').forEach(j=>runner.enqueue(j.id,params))}}>Начать все</button>}</div></div>
-    {state.queueCount>0&&<div className="queue-banner" role="status"><span>Очередь: {state.queueCount} {state.queueCount===1?'задание':'заданий'}{!state.busy?' · восстановлена':''}</span>{!state.busy&&<button className="start" onClick={()=>runner.resumeQueue()}>Продолжить очередь</button>}</div>}
+    {(state.queueCount>0||state.queuePaused)&&<div className="queue-banner"><span role="status">Очередь: {state.queueCount} {state.queueCount===1?'задание':'заданий'}{state.queuePaused?(state.activeId?' · пауза после текущей записи':' · на паузе'):!state.busy?' · ожидает запуска':''}{state.queuePausePending?' · состояние не подтверждено':''}</span>{state.queuePaused||!state.busy?<button className="start" disabled={!state.ready} onClick={()=>runner.resumeQueue()}>Продолжить очередь</button>:<button className="secondary" onClick={()=>runner.pauseQueue()}>Пауза очереди</button>}{!state.queuePaused&&!state.busy&&<button className="secondary" onClick={()=>runner.pauseQueue()}>Пауза</button>}</div>}
     <div className={'drop '+(drag?'drag':'')} onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={e=>{e.preventDefault();setDrag(false);if(state.ready)add(e.dataTransfer.files)}}><span className="audio-icon" aria-hidden="true">≋</span><div><h3>Перетащите аудиофайлы сюда</h3><p>Или выберите файлы на компьютере</p></div><button className="secondary" disabled={!state.ready} onClick={()=>input.current?.click()}>Выбрать файлы</button><input ref={input} type="file" multiple accept="audio/*,.mp3,.wav,.m4a,.ogg,.opus,.webm,.aac,.flac" aria-label="Выбрать аудиозаписи" onChange={e=>{if(e.target.files)add(e.target.files);e.target.value=''}}/></div>
     {!state.ready&&<p role="status">Восстанавливаем сохранённые задания…</p>}
-    <div className="file-list">{orderedJobs.map(job=><JobRow key={job.id} job={job} active={state.activeId===job.id} onStart={start} onExport={download} onTrash={trash} onPreview={setPreviewId} queuePosition={queuePositions.get(job.id)}/>)}</div>
+    <div className="file-list">{orderedJobs.map(job=><JobRow key={job.id} job={job} active={state.activeId===job.id} onStart={start} onExport={download} onTrash={trash} onPreview={setPreviewId} queuePosition={queuePositions.get(job.id)} onPriority={changePriority}/>)}</div>
     {!state.jobs.length&&state.ready&&<p className="empty-list">Добавленные записи появятся здесь. До 500 МБ. Свыше 128 МБ — потоковое распознавание без разметки спикеров.</p>}
    </section>
    {(error||state.notice)&&<p className="notice" role="alert">{error||state.notice}</p>}
    <div className="runtime-bar" role="status"><span className={'activity '+(state.busy?'working':'')}/><strong>{state.busy?(state.operation||'Обработка записи'):'Готов к работе'}</strong><span className="backend">ML: {engineLabels[state.enginePhase]} · ASR: {state.backend} · спикеры: WASM</span></div>
-   <DiagnosticsPanel job={chosen} jobs={state.jobs} onSelect={setPreviewId} onLog={downloadDiagnostics}/>
+   <DiagnosticsPanel job={chosen} jobs={state.jobs} onSelect={setPreviewId} onLog={downloadDiagnostics} onAlignment={downloadAlignment}/>
    <p className="privacy">Аудио и результаты сохраняются в этом браузере на вашем устройстве. Перезагрузка остановит вычисления; сохранённую работу можно продолжить. Не очищайте данные сайта до скачивания результатов.</p>
   </main>
   <footer><strong>iScribe</strong><span>Локально. Под вашим контролем.</span><span className="release-id" title="Сборка не прошла аппаратную приёмку">Тестовая сборка · {buildRevision}</span><a href={__ISCRIBE_NOTICES_URL__} target="_blank" rel="noreferrer">Модели и лицензии</a></footer>

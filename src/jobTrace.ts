@@ -1,21 +1,30 @@
 import type {Job} from './jobs';
+import {qualitySummary,type AsrWindowQuality} from './ml/asrQuality';
+import {validateAlignmentCheckpoint} from './ml/forcedAlignment';
+import {wordSpeakerSummary} from './ml/speakers';
+import {finalQualitySummary,type FinalQualityReport} from './finalQuality';
+import {pipelineObservationReport} from './pipelineObservability';
+import {recoveryReport,type RecoveryOperation} from './recoveryManager';
 import {expectedWindows} from './jobDiagnostics';
 import {benchmarkReport} from './benchmark';
+import type {PipelineStage,PipelineState,PipelineReason} from './pipelineOrchestrator';
+import {AudioValidationError,type PcmQualityEvidence} from './audioValidation';
 import {decoderReport,FfmpegDecoderError,type AudioDecoderKind,type DecoderRoute,type FfmpegFailure,type FfmpegStage,type FfmpegDetailCode} from './decoderDiagnostics';
 
 // Structured diagnostic events deliberately omit filenames, transcript text,
 // raw exception messages, audio buffers and browser/device identifiers.
 export type TracePhase='job'|'audio'|'model'|'asr'|'checkpoint'|'speaker';
 export type TraceCode=
+ 'pipeline-stage'|'checkpoint-artifact'|'vad-result'|'vad-fallback'|'segmentation-plan'|'asr-quality'|'alignment-result'|'alignment-fallback'|'recovery-reserved'|'recovery-exhausted'|
  'decoder-selected'|'decoder-full-retry'|'decoder-full-error'|'decoder-open-error'|'job-start'|'audio-start'|'audio-ready'|'audio-check-start'|'audio-check-pass'|'audio-check-error'|'model-start'|'model-ready'|
  'window-inspection-start'|'window-inspection-pass'|'window-inspection-error'|'window-inspection-cancelled'|
  'stream-rotation-start'|'stream-rotation-ready'|'stream-rotation-error'|'stream-session-closed'|'stream-session-close-error'|
  'stream-split-start'|'stream-split-part-ready'|'stream-split-ready'|
  'stream-recovery-start'|'stream-reopen-ready'|'stream-recovered'|'stream-recovery-stop'|
  'stream-read-start'|'stream-samples'|'stream-read-end'|'stream-resample-start'|'stream-resample-end'|'stream-pcm-check-start'|'stream-pcm-check-end'|'checkpoint-start'|
- 'window-start'|'window-attempt'|'window-result'|'window-error'|'window-retry'|
+ 'window-start'|'window-attempt'|'asr-dispatched'|'window-result'|'window-error'|'window-retry'|
  'checkpoint-committed'|'checkpoint-error'|'speaker-start'|'speaker-result'|'speaker-alignment'|'speaker-error'|
- 'job-complete'|'job-error'|'job-cancelled';
+ 'job-complete'|'job-error'|'job-cancelled'|'final-quality'|'final-readback-error';
 export type TraceErrorKind='worker'|'timeout'|'inference'|'network'|'storage'|'cancelled'|'invalid-audio'|'decoder'|'other';
 export type TraceBackend='webgpu'|'webnn'|'wasm'|'unknown';
 export type StreamStage='open'|'decode'|'resample'|'pcm-check';
@@ -23,6 +32,22 @@ export type TraceEvent={
  at:number;
  phase:TracePhase;
  code:TraceCode;
+ artifactStage?:'pcm'|'window-pcm'|'asr'|'diarization'|'vad'|'alignment';
+ alignedSegments?:number;
+ unalignedSegments?:number;
+ alignedWords?:number;
+ segmentationMode?:'fixed'|'pause-aware';
+ adjustedCuts?:number;
+ asrQuality?:AsrWindowQuality;
+ finalQuality?:FinalQualityReport;
+ vadFrames?:number;
+ vadSpeechSamples?:number;
+ vadIntervals?:number;
+ artifactState?:'saved'|'reused'|'cleanup-failed';
+ artifactIntegrityFailure?:boolean;
+ pipelineStage?:PipelineStage;
+ pipelineState?:PipelineState;
+ pipelineReason?:PipelineReason;
  elapsedMs?:number;
  backend?:TraceBackend;
  window?:number;
@@ -31,6 +56,11 @@ export type TraceEvent={
  startSample?:number;
  endSample?:number;
  pcmSamples?:number;
+ pcmQuality?:PcmQualityEvidence;
+ pcmFailureReason?:AudioValidationError['reason'];
+ pcmFailureWindow?:number;
+ pcmFailureSample?:number;
+ durationDeltaSamples?:number;
  decoderId?:number;
  decoderKind?:AudioDecoderKind;
  decoderRoute?:DecoderRoute;
@@ -40,6 +70,8 @@ export type TraceEvent={
  decoderDetails?:FfmpegDetailCode[];
  decoderErrorLines?:number;
  recoveryCount?:number;
+ recoveryOperation?:RecoveryOperation;
+ recoveryLimit?:'operation'|'job';
  decoderWindows?:number;
  rotationCount?:number;
  closeReason?:'rotation'|'recovery'|'finish'|'error'|'cancel';
@@ -59,6 +91,10 @@ export type TraceEvent={
  boundaryMatches?:number;
  errorKind?:TraceErrorKind;
 };
+export function pcmValidationFields(error:unknown):Pick<TraceEvent,'pcmFailureReason'|'pcmFailureWindow'|'pcmFailureSample'>{
+ if(!(error instanceof AudioValidationError))return {};
+ return {pcmFailureReason:error.reason,pcmFailureWindow:error.windowNumber??undefined,pcmFailureSample:error.sampleIndex??undefined};
+}
 export const MAX_TRACE_EVENTS=4096;
 export function appendTrace(events:readonly TraceEvent[]|undefined,event:TraceEvent):TraceEvent[]{
  return [...(events??[]),event].slice(-MAX_TRACE_EVENTS);
@@ -76,8 +112,9 @@ export function traceErrorKind(error:unknown):TraceErrorKind{
   const value=error as {code?:unknown;name?:unknown};
   if(value.name==='WorkerStalledError'||value.name==='StreamDecodeStalledError')return 'timeout';
   if(value.code==='audio-validation-failed')return 'invalid-audio';
-  if(value.code==='worker-failed')return 'worker';
-  if(value.code==='transcribe-failed')return 'inference';
+  if(value.code==='checkpoint-integrity'||value.code==='final-readback-failed')return 'storage';
+  if(value.code==='worker-failed'||value.code==='worker-disposal-failed')return 'worker';
+  if(value.code==='transcribe-failed'||value.code==='asr-quality-invalid')return 'inference';
   if(value.name==='AbortError')return 'cancelled';
   if(value.name==='QuotaExceededError'||value.code==='storage-failed')return 'storage';
   if(value.name==='NetworkError'||value.code==='network-failed')return 'network';
@@ -116,16 +153,23 @@ export function diagnosticReport(job:Job){
    fileSizeBytes:job.size,
    durationSeconds:job.duration??null,
    committedWindows:job.nextWindow,
-   totalWindows:expectedWindows(job.duration),
+   totalWindows:expectedWindows(job.duration,job.windowPlan),
+   segmentationMode:job.windowPlan?'pause-aware':'fixed',
    asrComplete:job.asrComplete,
    backend:traceBackend(job.backend)
   },
   decoder:decoderReport(job.decoderIdentity),
   fullDecodeRecoveries:job.fullDecodeRecoveries??0,
+  recoveryLedger:recoveryReport(job.recoveryLedger),
+  asrQuality:qualitySummary(job.asrQuality),
+  finalQuality:finalQualitySummary(job.finalQuality),
+  pipelineObservability:pipelineObservationReport(job.pipelineObservations),
+  wordSpeakerAssignment:wordSpeakerSummary(job.wordSpeakerStats),
+  wordAlignment:validateAlignmentCheckpoint(job.alignmentCheckpoint)?{alignedSegments:job.alignmentCheckpoint.alignedSegments,unalignedSegments:job.alignmentCheckpoint.segmentCount-job.alignmentCheckpoint.alignedSegments,alignedWords:job.alignmentCheckpoint.alignedWords}:null,
   streamRecovery:job.streamRecovery?{window:job.streamRecovery.window,windowRecoveries:job.streamRecovery.windowRecoveries,totalRecoveries:job.streamRecovery.totalRecoveries}:null,
   lastFailure:failure,
   audioCheck:job.audioCheck?.status==='passed'?job.audioCheck:job.audioCheck?.status==='failed'?{status:'failed',checkedAt:job.audioCheck.checkedAt}:null,
-  windowInspections:(job.windowInspections??[]).map(r=>({window:r.window,strategy:r.strategy,status:r.status,checkedAt:r.checkedAt,elapsedMs:r.elapsedMs,startSample:r.startSample,endSample:r.endSample,totalWindows:r.totalWindows,completedParts:r.completedParts,errorKind:r.errorKind,failureStage:r.failureStage,report:r.report?{pcmSamples:r.report.pcmSamples,durationSeconds:r.report.durationSeconds,windowCount:r.report.windowCount,quietWindows:r.report.quietWindows,nearClippedWindows:r.report.nearClippedWindows,peakAbsolute:r.report.peakAbsolute}:undefined})),
+  windowInspections:(job.windowInspections??[]).map(r=>({window:r.window,strategy:r.strategy,status:r.status,checkedAt:r.checkedAt,elapsedMs:r.elapsedMs,startSample:r.startSample,endSample:r.endSample,totalWindows:r.totalWindows,completedParts:r.completedParts,errorKind:r.errorKind,failureStage:r.failureStage,report:r.report?{pcmSamples:r.report.pcmSamples,durationSeconds:r.report.durationSeconds,windowCount:r.report.windowCount,quietWindows:r.report.quietWindows,nearClippedWindows:r.report.nearClippedWindows,peakAbsolute:r.report.peakAbsolute,quality:r.report.quality}:undefined})),
   speakerAlignment:job.diagnostics?{
    turns:job.diagnostics.turns,validTurns:job.diagnostics.validTurns??null,
    invalidTurns:job.diagnostics.invalidTurns??null,mergedTurns:job.diagnostics.mergedTurns??null,
@@ -145,6 +189,6 @@ export function downloadDiagnosticJson(report:ReturnType<typeof diagnosticReport
  const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json;charset=utf-8'});
  const url=URL.createObjectURL(blob);
  const link=document.createElement('a');link.href=url;link.download=filename;
- document.body.appendChild(link);link.click();link.remove();
- setTimeout(()=>URL.revokeObjectURL(url),30000);
+ try{document.body.appendChild(link);link.click()}
+ finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
 }

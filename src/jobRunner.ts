@@ -1,20 +1,26 @@
 import type {TranscriptSegment} from '@yourdevice/engine';
 import {decodeAudio,usesStreamedAudio,validateFile} from './audio';
 import {chooseAudioDecoder,providerForDecoder,openSelectedStream} from './audioDecoderProvider';
-import {resolveJobDecoder,canRetryFfmpeg,ffmpegFailureFields,type DecoderIdentity,type AudioDecoderKind} from './decoderDiagnostics';
+import {resolveJobDecoder,ffmpegFailureFields,type DecoderIdentity,type AudioDecoderKind} from './decoderDiagnostics';
 import type {StreamedAudio} from './streamedAudio';
 import {audioDuration} from './audioMetadata';
 import {inspectDecodedPcm,AudioValidationError,type AudioInspectionReport} from './audioValidation';
 import {JobStore} from './jobStore';
+import {observePipeline} from './pipelineObservability';
+import {orderQueue,validQueueOrder,nextQueueOrder,queuePriority,type QueuePriority} from './queueManager';
+import {inspectFinal,sameFinalOutput,safeExportVariant,unverifiedReadback,FinalQualityError,type FinalQualityReport} from './finalQuality';
 import {createJob,audioWindows,absoluteSegments,recoverJob,type Job,type JobParams} from './jobs';
 import {createFailureDiagnostic,consumePageExit} from './jobDiagnostics';
-import {appendTrace,diagnosticReport,downloadDiagnosticJson,traceBackend,traceErrorKind,traceHeapBytes,type StreamStage,type TraceCode,type TracePhase,type TraceEvent} from './jobTrace';
-import {checkpointProgress,checkpointLabel,currentWindowLabel,type AudioWindow} from './recognitionProgress';
-import {MAX_ASR_WINDOW_ATTEMPTS,shouldRetryAsrWindow,preferWasmAfterFailure,reserveStreamRecovery,STREAM_SUBWINDOW_SAMPLES,DEFAULT_STREAM_ROTATE_WINDOWS} from './ml/recoveryPolicy';
-import {DEFAULT_ASR_IDLE_MS,DEFAULT_STREAM_OPEN_IDLE_MS,DEFAULT_STREAM_DECODE_IDLE_MS,DEFAULT_STREAM_RESAMPLE_IDLE_MS,DEFAULT_STREAM_PCM_IDLE_MS,StreamDecodeStalledError,withActivityWatchdog} from './ml/activityWatchdog';
+import {appendTrace,pcmValidationFields,diagnosticReport,downloadDiagnosticJson,traceBackend,traceErrorKind,traceHeapBytes,type StreamStage,type TraceCode,type TracePhase,type TraceEvent} from './jobTrace';
+import {checkpointProgress,checkpointLabel,currentWindowLabel,type AudioWindow,type CheckpointProgress} from './recognitionProgress';
+import {PipelineOrchestrator} from './pipelineOrchestrator';
+import {CheckpointManager,sourceFingerprint,decoderProfile,CheckpointIntegrityError,ARTIFACT_CONTRACT} from './checkpointManager';
+import {MAX_ASR_WINDOW_ATTEMPTS,shouldRetryAsrWindow,preferWasmAfterFailure,isRetryableFullDecodeError,isRetryableStreamError,advanceStreamRecovery,STREAM_SUBWINDOW_SAMPLES,DEFAULT_STREAM_ROTATE_WINDOWS} from './ml/recoveryPolicy';
+import {initialLedger,reserveOperation,finishOperation,RecoveryExhaustedError,type RecoveryOperation} from './recoveryManager';
+import {DEFAULT_ASR_IDLE_MS,DEFAULT_STREAM_OPEN_IDLE_MS,DEFAULT_STREAM_DECODE_IDLE_MS,DEFAULT_STREAM_RESAMPLE_IDLE_MS,DEFAULT_STREAM_PCM_IDLE_MS,StreamDecodeStalledError,WorkerDisposalError,withActivityWatchdog} from './ml/activityWatchdog';
 import {ModelManager,type EnginePhase,type WhisperId} from './ml/manager';
-import {alignSpeakers} from './ml/speakers';
-import {downloadTranscript,formatTranscript} from './formatTranscript';
+import {alignSpeakers,alignWordSpeakers,wordSpeakerSummary} from './ml/speakers';
+import {downloadTranscript,formatTranscript,formatRecoveryText} from './formatTranscript';
 import {addBenchmarkTiming,benchmarkNow,emptyBenchmark,recordWindowCommit,sampleMainThreadHeap,type JobBenchmark} from './benchmark';
 import {addPerfTiming,collectDeviceHints,emptyPerformanceProfile,observeBackend,type PerfTimingKey} from './performance/profiler';
 import {BackendPolicy,resourceFailure} from './performance/backendPolicy';
@@ -26,23 +32,37 @@ import {captureRunContext} from './performance/runContext';
 import {AudioPipeline,emptyPipeline} from './performance/audioPipeline';
 import {prepareStreamWindow,type PreparedStreamWindow} from './performance/prefetchStream';
 import {ResourceManager,waitAtBoundary} from './performance/resourceManager';
+import {IdleModelLease,shouldReleaseBeforeJob} from './performance/resourceLifecycle';
+import {VAD_CONTRACT,SILERO_BLOB,validateVadReport,type VadReport} from './ml/vad';
+import {buildSpeechWindows,validateSpeechPlan,SEGMENTATION_CONTRACT,type SpeechWindowPlan} from './speechSegmentation';
+import {inspectRawAsr,inspectOwnedAsr,addAsrQuality,AsrQualityError} from './ml/asrQuality';
+import {ALIGNMENT_CONTRACT,ALIGNMENT_MAX_SEGMENTS,alignmentInputs,alignmentMatches,alignmentSummary,alignmentExport,validateAlignmentReport,validateAlignmentCheckpoint,type AlignmentCheckpoint,type AlignmentReport} from './ml/forcedAlignment';
 import {boundaryPauseMs,observeResourcePause,observeWindowPolicy} from './performance/resourcePolicy';
 import type {PerformanceMode,ResourcePolicy} from './performance/types';
-export type RunnerSnapshot={jobs:Job[];busy:boolean;ready:boolean;activeId:string|null;notice:string;backend:string;enginePhase:EnginePhase;operation:string;queueCount:number;speakerDownload:'idle'|'pending'|'loading';performanceMode:PerformanceMode;activeResourcePolicy:ResourcePolicy|null};
+export type RunnerSnapshot={jobs:Job[];busy:boolean;ready:boolean;activeId:string|null;notice:string;backend:string;enginePhase:EnginePhase;operation:string;queueCount:number;queuePaused:boolean;queuePausePending:boolean;speakerDownload:'idle'|'pending'|'loading';performanceMode:PerformanceMode;activeResourcePolicy:ResourcePolicy|null};
 type StreamSession={audio:StreamedAudio;windows:number;rotations:number;closed:boolean};
 type SplitPart={part:number;totalParts:number};
+type SpeechPlan={windows:AudioWindow[];initial:CheckpointProgress};
+type SpeakerTurns=Awaited<ReturnType<ModelManager['diarize']>>;
+type JobPipeline=PipelineOrchestrator<Float32Array|StreamedAudio,SpeechPlan,SpeakerTurns>;
 export class JobRunner{
  readonly manager:ModelManager;
  private readonly resources:ResourceManager;
+ private readonly idleModelLease=new IdleModelLease();
+ private resourceBlocked=false;
+ private finalReadbackBlocked=false;
  private readonly backendPolicy:BackendPolicy;
  private readonly boundaryWait:typeof waitAtBoundary;
  private store:JobStore;
- private state:RunnerSnapshot={jobs:[],busy:false,ready:false,activeId:null,notice:'',backend:'Не инициализировано',enginePhase:'idle',operation:'',queueCount:0,speakerDownload:'idle',performanceMode:'medium',activeResourcePolicy:null};
+ private state:RunnerSnapshot={jobs:[],busy:false,ready:false,activeId:null,notice:'',backend:'Не инициализировано',enginePhase:'idle',operation:'',queueCount:0,queuePaused:false,queuePausePending:false,speakerDownload:'idle',performanceMode:'medium',activeResourcePolicy:null};
  private listeners=new Set<()=>void>();
  private queue:string[]=[];
  private nextQueueOrder=0;
  private queueWrites:Promise<void>=Promise.resolve();
  private queueChanges=new Map<string,symbol>();
+ private pendingQueueControl:{paused:boolean;revision:symbol}|undefined;
+ private queueControlEpoch=0;
+ private queueLoaded=false;
  private removing=new Set<string>();
  private cancelled=false;
  private abort:AbortController|null=null;
@@ -52,6 +72,11 @@ export class JobRunner{
  private openStream?:typeof openSelectedStream;
  private activeDecoder?:DecoderIdentity;
  private readonly requestedDecoder:AudioDecoderKind;
+ private readonly checkpointArtifacts:boolean;
+ private readonly vadEnabled:boolean;
+ private readonly adaptiveSegmentation:boolean;
+ private readonly alignmentEnabled:boolean;
+ private readonly wordSpeakerEnabled:boolean;
  private initialization:Promise<void>|undefined;
  private lease:Promise<unknown>|undefined;
  private committedWindows=new Map<string,number>();
@@ -66,12 +91,18 @@ export class JobRunner{
  private readonly streamResampleIdleMs:number;
  private readonly streamPcmIdleMs:number;
  private readonly streamRotateWindows:number;
- constructor(options:{decoderPreference?:AudioDecoderKind;backendPolicy?:BackendPolicy;resources?:ResourceManager;boundaryWait?:typeof waitAtBoundary;store?:JobStore;manager?:ModelManager;decode?:typeof decodeAudio;openStream?:typeof openSelectedStream;download?:typeof downloadTranscript;downloadDiagnostic?:typeof downloadDiagnosticJson;asrIdleMs?:number;streamOpenIdleMs?:number;streamDecodeIdleMs?:number;streamResampleIdleMs?:number;streamPcmIdleMs?:number;streamRotateWindows?:number}={}){
+ constructor(options:{wordSpeakerEnabled?:boolean;alignmentEnabled?:boolean;adaptiveSegmentation?:boolean;vadEnabled?:boolean;checkpointArtifacts?:boolean;decoderPreference?:AudioDecoderKind;backendPolicy?:BackendPolicy;resources?:ResourceManager;boundaryWait?:typeof waitAtBoundary;store?:JobStore;manager?:ModelManager;decode?:typeof decodeAudio;openStream?:typeof openSelectedStream;download?:typeof downloadTranscript;downloadDiagnostic?:typeof downloadDiagnosticJson;asrIdleMs?:number;streamOpenIdleMs?:number;streamDecodeIdleMs?:number;streamResampleIdleMs?:number;streamPcmIdleMs?:number;streamRotateWindows?:number}={}){
   this.backendPolicy=options.backendPolicy??new BackendPolicy();
   this.resources=options.resources??new ResourceManager();this.boundaryWait=options.boundaryWait??waitAtBoundary;
   this.state={...this.state,performanceMode:this.resources.selected};
   this.store=options.store??new JobStore();this.manager=options.manager??new ModelManager();this.decode=options.decode;this.download=options.download??downloadTranscript;this.diagnosticDownload=options.downloadDiagnostic??downloadDiagnosticJson;
   this.openStream=options.openStream;
+  // Injected runtimes are not the pinned production decoder/model. Tests may opt in explicitly.
+  this.checkpointArtifacts=options.checkpointArtifacts??(!options.decode&&!options.openStream&&!options.manager);
+  this.vadEnabled=options.vadEnabled??(!options.manager&&typeof location!=='undefined'&&new URLSearchParams(location.search).get('vad')==='silero');
+  this.adaptiveSegmentation=options.adaptiveSegmentation??(!options.manager&&typeof location!=='undefined'&&new URLSearchParams(location.search).get('segmentation')==='adaptive');
+  this.alignmentEnabled=options.alignmentEnabled??(!options.manager&&typeof location!=='undefined'&&new URLSearchParams(location.search).get('alignment')==='ctc');
+  this.wordSpeakerEnabled=options.wordSpeakerEnabled??(!options.manager&&typeof location!=='undefined'&&new URLSearchParams(location.search).get('speakers')==='words');
    // Injected test/alternate runtimes do not claim to be real FFmpeg.
    this.requestedDecoder=options.decoderPreference??(options.decode||options.openStream?'legacy':chooseAudioDecoder(typeof location==='undefined'?'':location.search).kind);
   this.asrIdleMs=options.asrIdleMs??DEFAULT_ASR_IDLE_MS;
@@ -137,14 +168,14 @@ export class JobRunner{
    const report=await inspectDecodedPcm(pcm,{signal,onProgress});
    this.bench(id,b=>addBenchmarkTiming(b,'pcmCheckMs',benchmarkNow()-started));
    this.patch(id,{audioCheck:{status:'passed',checkedAt:Date.now(),report}});
-   this.traceEvent(id,'audio-check-pass','audio',{pcmSamples:report.pcmSamples,totalWindows:report.windowCount});
+   this.traceEvent(id,'audio-check-pass','audio',{pcmSamples:report.pcmSamples,totalWindows:report.windowCount,pcmQuality:report.quality});
    await this.persist(id);
    return report;
   }catch(error){
    if(!this.cancelled){
     const problem=error instanceof AudioValidationError?error.message:'Проверка PCM не завершена. Повторите проверку или проверьте декодирование.';
     this.patch(id,{audioCheck:{status:'failed',checkedAt:Date.now(),problem}});
-    this.traceEvent(id,'audio-check-error','audio',{errorKind:traceErrorKind(error),...ffmpegFailureFields(error)});
+    this.traceEvent(id,'audio-check-error','audio',{errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});
     try{await this.persist(id)}catch{/* Preserve the original failure and existing checkpoint. */}
    }
    throw error;
@@ -153,7 +184,9 @@ export class JobRunner{
  private traceEvent(id:string,code:TraceCode,phase:TracePhase,fields:Omit<TraceEvent,'at'|'phase'|'code'>={}){
   const job=this.job(id);
   const decoder=this.activeDecoder??job.decoderIdentity;
-   this.patch(id,{trace:appendTrace(job.trace,{at:Date.now(),phase,code,...(decoder?{decoderKind:decoder.kind,decoderRoute:decoder.route}:{}),...fields})});
+   const event:TraceEvent={at:Date.now(),phase,code,...(decoder?{decoderKind:decoder.kind,decoderRoute:decoder.route}:{}),...fields};
+   const pipelineObservations=observePipeline(job.pipelineObservations,event);
+   this.patch(id,{trace:appendTrace(job.trace,event),pipelineObservations});
  }
  init(){return this.initialization??=(async()=>{
   try{
@@ -161,18 +194,18 @@ export class JobRunner{
    const jobs=disk.map(j=>recoverJob(j,exit?.jobId===j.id?exit.event:null));
    // Only explicitly enqueued work is automatically restored; in-flight ASR
    // becomes interrupted but retains its position for one-click resume.
-   const ordered=jobs.filter(j=>typeof j.queueOrder==='number'&&Number.isSafeInteger(j.queueOrder)&&j.queueOrder>0&&
-    (j.stage==='queued'||j.stage==='interrupted'))
-    .sort((a,b)=>a.queueOrder!-b.queueOrder!||a.id.localeCompare(b.id));
+   const ordered=orderQueue(jobs.filter(j=>j.stage==='queued'||j.stage==='interrupted'));
    this.queue=ordered.map(j=>j.id);
-   this.nextQueueOrder=Math.max(0,...disk.map(j=>typeof j.queueOrder==='number'&&Number.isSafeInteger(j.queueOrder)?j.queueOrder:0));
+   this.nextQueueOrder=disk.reduce((max,j)=>validQueueOrder(j.queueOrder)?Math.max(max,j.queueOrder):max,0);
    for(const job of disk)this.committedWindows.set(job.id,job.nextWindow);
    this.set({jobs,queueCount:this.queue.length});
+   const control=await this.store.queueControl();
+   this.queueLoaded=true;this.set({queuePaused:control.paused});
    // Store the reconstructed stop diagnostic after reload, not in an unload handler.
    for(let i=0;i<jobs.length;i++)if(disk[i].stage!==jobs[i].stage){
     try{await this.store.save(jobs[i])}catch(error){this.set({notice:'Не удалось сохранить диагностику восстановления: '+message(error)})}
    }
-  }catch(error){this.set({notice:'Не удалось открыть сохранённые задания: '+message(error)})}
+  }catch(error){this.set({queuePaused:true,notice:'Не удалось открыть сохранённые задания или очередь: '+message(error)})}
   finally{this.set({ready:true})}
  })()}
  private async persist(id:string){
@@ -205,7 +238,7 @@ export class JobRunner{
   }
  }
  async remove(id:string){
-  if(this.state.activeId===id||this.queue.includes(id)||this.removing.has(id))return;
+  if(this.finalReadbackBlocked||this.state.activeId===id||this.queue.includes(id)||this.removing.has(id))return;
   this.removing.add(id);
   try{
    await this.ensureQueueSaved();
@@ -217,33 +250,65 @@ export class JobRunner{
  }
  enqueue(id:string,params?:JobParams){
   const job=this.job(id);
-  if(this.state.activeId===id||this.removing.has(id))return;
-  if(this.queue.includes(id)){this.resumeQueue();return}
+  if(!this.queueLoaded||this.finalReadbackBlocked||this.state.activeId===id||this.removing.has(id))return;
+  if(this.queue.includes(id)){if(!this.state.queuePaused)void this.drain();return}
   // Parameters are captured on the first start. Resume retains the original.
-  if(job.stage==='waiting'&&params)this.patch(id,{params:{...params}});
-  const order=++this.nextQueueOrder;
+  if(job.stage==='waiting'&&params&&!job.decoderIdentity&&!job.recoveryLedger&&job.nextWindow===0&&!job.asrComplete)this.patch(id,{params:{...params}});
+  let order:number;try{order=nextQueueOrder(this.nextQueueOrder)}catch(error){this.set({notice:message(error)});return}this.nextQueueOrder=order;
   this.queue.push(id);
-  this.patch(id,{stage:'queued',status:'В очереди',error:undefined,queueOrder:order});
-  this.set({queueCount:this.queue.length});
+  this.patch(id,{stage:'queued',status:'В очереди',error:undefined,queueOrder:order,queuePriority:queuePriority(job.queuePriority),finalQuality:undefined});
+  this.sortQueue();this.set({queueCount:this.queue.length});
   this.saveQueueChange(id);
   void this.drain();
  }
  dequeue(id:string){
   const index=this.queue.indexOf(id);
-  if(index<0||this.state.activeId===id)return;
+  if(this.finalReadbackBlocked||index<0||this.state.activeId===id)return;
   const job=this.job(id);
   this.queue.splice(index,1);
   // Keep the file and any checkpoints so the user can rejoin the queue later.
-  const hasProgress=job.nextWindow>0||job.asrComplete||job.stage==='interrupted';
+  const hasProgress=job.nextWindow>0||job.asrComplete||job.stage==='interrupted'||Boolean(job.decoderIdentity||job.recoveryLedger);
   this.patch(id,{queueOrder:undefined,stage:hasProgress?'interrupted':'waiting',status:'Убрано из очереди'});
   this.set({queueCount:this.queue.length});
   this.saveQueueChange(id);
  }
- resumeQueue(){if(this.state.ready&&!this.state.busy&&this.queue.length)void this.drain()}
+ private sortQueue(){
+  const ids=new Set(this.queue);
+  this.queue=orderQueue(this.state.jobs.filter(j=>ids.has(j.id)),this.state.activeId).map(j=>j.id);
+ }
+ setQueuePriority(id:string,priority:QueuePriority){
+  if(this.finalReadbackBlocked||!this.queue.includes(id)||this.state.activeId===id||this.removing.has(id)||!['normal','high'].includes(priority))return;
+  if(queuePriority(this.job(id).queuePriority)===priority)return;
+  this.patch(id,{queuePriority:priority});this.sortQueue();this.saveQueueChange(id);
+ }
+ private requestQueueControl(paused:boolean){
+  if(!this.state.ready||!this.queueLoaded)return;
+  const change={paused,revision:Symbol()};
+  this.pendingQueueControl=change;this.queueControlEpoch++;
+  this.set({queuePaused:paused,queuePausePending:true});
+  this.queueWrites=this.queueWrites.catch(()=>{}).then(()=>this.persistQueueControl(change));
+  void this.queueWrites.catch(()=>{if(this.pendingQueueControl?.revision===change.revision)this.set({queuePaused:true,notice:'Не удалось сохранить состояние очереди. Новые задания остановлены; повторите продолжение очереди.'})});
+ }
+ private async persistQueueControl(change:{paused:boolean;revision:symbol}){
+  if(this.pendingQueueControl?.revision!==change.revision)return;
+  await this.store.setQueuePaused(change.paused);
+  if(this.pendingQueueControl?.revision===change.revision){
+   this.pendingQueueControl=undefined;
+   this.set({queuePaused:change.paused,queuePausePending:false});
+  }
+ }
+ pauseQueue(){this.requestQueueControl(true)}
+ resumeQueue(){
+  if(this.finalReadbackBlocked){this.set({notice:'Итоговое сохранение не подтверждено. Обновите страницу для проверки контрольной точки.'});return}
+  if(!this.state.ready||!this.queueLoaded)return;
+  this.requestQueueControl(false);
+  if(!this.state.busy&&this.queue.length)void this.drain();
+ }
  private continuePending(){
-  if(this.queue.length||this.state.speakerDownload==='pending')void this.drain();
+  if((this.queue.length&&!this.state.queuePaused)||this.state.speakerDownload==='pending')void this.drain();
  }
  private async persistQueueChange(id:string,revision:symbol){
+  if(this.queueChanges.get(id)!==revision)return;
   await this.persist(id);
   if(this.queueChanges.get(id)===revision)this.queueChanges.delete(id);
  }
@@ -261,9 +326,10 @@ export class JobRunner{
    pending=this.queueWrites;
    await pending.catch(()=>{});
    if(pending!==this.queueWrites)continue;
-   if(!this.queueChanges.size)return;
-   const changes=[...this.queueChanges];
+   if(!this.queueChanges.size&&!this.pendingQueueControl)return;
+   const changes=[...this.queueChanges],control=this.pendingQueueControl;
    this.queueWrites=this.queueWrites.catch(()=>{}).then(async()=>{
+    if(control&&this.pendingQueueControl?.revision===control.revision)await this.persistQueueControl(control);
     for(const [id,revision] of changes){
      if(this.queueChanges.get(id)===revision)await this.persistQueueChange(id,revision);
     }
@@ -281,27 +347,52 @@ export class JobRunner{
    });
   }else await task();
  }
+ private get lifecycleBlocked(){return this.resourceBlocked||this.manager.resourceBlocked}
+ private blockResources(){
+  this.resourceBlocked=true;this.idleModelLease.cancel();
+  this.set({notice:'Не подтверждено завершение Worker. Новые задания остановлены; сохранённый текст доступен. Обновите страницу для нового сеанса.'});
+ }
+ private scheduleIdleRelease(){
+  this.idleModelLease.cancel();
+  if(this.lifecycleBlocked||!this.manager.active||!this.manager.releaseIdle)return;
+  this.idleModelLease.schedule(()=>{
+   if(this.state.busy)return;
+   try{this.manager.releaseIdle()}
+   catch{if(this.manager.resourceBlocked)this.blockResources();else this.set({notice:'Не удалось полностью подтвердить освобождение модели.'})}
+  });
+ }
  private releaseIdleModel(id:string){
   try{
    if(this.manager.releaseIdle?.())this.bench(id,b=>{const memory=b.memory??emptyMemoryObservations();return {...b,memory:{...memory,idleModelReleases:memory.idleModelReleases+1}}});
   }catch{
    this.bench(id,b=>{const memory=b.memory??emptyMemoryObservations();return {...b,memory:{...memory,releaseFailures:memory.releaseFailures+1}}});
-   this.set({notice:'Не удалось полностью подтвердить освобождение модели. Сохранённый текст доступен.'});
+   if(this.manager.resourceBlocked)this.blockResources();
+   else this.set({notice:'Не удалось полностью подтвердить освобождение модели. Сохранённый текст доступен.'});
   }
  }
  private async drain(){
-  if(this.state.busy)return;
+  if(this.finalReadbackBlocked||this.state.busy||!this.queueLoaded||(this.state.queuePaused&&this.state.speakerDownload!=='pending'))return;
+  if(this.lifecycleBlocked){this.blockResources();return}
+  this.idleModelLease.cancel();
   this.set({busy:true});
   try{
    await this.ensureQueueSaved();
    this.lease=this.exclusive(async()=>{
     while(this.queue.length||this.state.speakerDownload==='pending'){
+     if(this.lifecycleBlocked){this.blockResources();break}
      await this.ensureQueueSaved();
      if(this.state.speakerDownload==='pending'){
       await this.downloadSpeakers();
       continue;
      }
-     const id=this.queue[0];
+     if(this.state.queuePaused)break;
+     // Read the durable pause under the processing lease before dispatch.
+     // A concurrent local control change must win over the stale read.
+     const epoch=this.queueControlEpoch,control=await this.store.queueControl();
+     if(epoch!==this.queueControlEpoch||this.pendingQueueControl)continue;
+     if(control.paused){this.set({queuePaused:true});break}
+     if(this.queueChanges.size)continue;
+     this.sortQueue();const id=this.queue[0];
      if(!id)break;
      if(!this.state.jobs.some(j=>j.id===id&&j.queueOrder!==undefined)){
       this.queue.shift();this.set({queueCount:this.queue.length});continue;
@@ -309,22 +400,29 @@ export class JobRunner{
      this.cancelled=false;this.abort=new AbortController();this.resources.beginRun();this.manager.forceSingleWasmThread=false;this.manager.resourcePolicy=this.resources.policy();this.set({activeId:id,activeResourcePolicy:null});
      const runStarted=benchmarkNow();let runTimeRecorded=false;
      try{
+      const upcoming=this.job(id);
+      if(shouldReleaseBeforeJob(this.resources.selected,this.manager.active,upcoming.params.model,upcoming.asrComplete))this.releaseIdleModel(id);
+      if(this.lifecycleBlocked)throw new WorkerDisposalError();
       await this.execute(id);
-      if(this.queue.length<=1&&shouldReleaseAfterQueue(this.resources.selected,collectDeviceHints().deviceMemoryGiB,this.manager.active))this.releaseIdleModel(id);
+      if((this.queue.length<=1||this.state.queuePaused)&&shouldReleaseAfterQueue(this.resources.selected,collectDeviceHints().deviceMemoryGiB,this.manager.active))this.releaseIdleModel(id);
       this.bench(id,b=>addBenchmarkTiming(b,'runMs',benchmarkNow()-runStarted));runTimeRecorded=true;
       await this.persist(id);
      }catch(error){
+      if(error instanceof WorkerDisposalError||this.manager.resourceBlocked)this.blockResources();
       this.releaseIdleModel(id);
       this.bench(id,b=>({...addBenchmarkTiming(b,'runMs',runTimeRecorded?0:benchmarkNow()-runStarted),failedRuns:b.failedRuns+1}));
       const job=this.job(id);
+      const readbackFailed=Boolean(error&&typeof error==='object'&&'code' in error&&error.code==='final-readback-failed');
+      const finalBlocked=error instanceof FinalQualityError||readbackFailed;
       const failure=createFailureDiagnostic(job,this.cancelled?'cancelled':'execution-error',message(error),job.backend??this.state.backend,this.committedWindows.get(id)??job.nextWindow);
       this.traceEvent(id,this.cancelled?'job-cancelled':'job-error','job',{errorKind:this.cancelled?'cancelled':traceErrorKind(error),committedWindows:job.nextWindow,backend:traceBackend(job.backend??this.state.backend)});
-      this.patch(id,{stage:this.cancelled?'cancelled':job.asrComplete?'partial':'error',status:this.cancelled?'Отменено. Полученный текст сохранён.':job.asrComplete?'Текст готов. Разделение говорящих не завершено.':'Обработка прервана. Можно продолжить.',error:this.cancelled?undefined:message(error),percent:null,failure,queueOrder:undefined});
-      try{await this.persist(id)}catch{/* Keep available text in memory and the storage error visible. */}
-      if(!this.cancelled&&this.job(id).asrComplete){try{this.export(id,'plain');this.set({notice:'Разделение говорящих не завершено. Автоскачивание готового текста запрошено; ручные кнопки доступны.'})}catch{/* Manual exports remain available. */}}
+      this.patch(id,{stage:this.cancelled?'cancelled':job.asrComplete?'partial':'error',status:this.cancelled?'Отменено. Полученный текст сохранён.':finalBlocked?'Итоговая проверка не пройдена. Проверьте сохранённый текст.':job.asrComplete?'Текст готов. Разделение говорящих не завершено.':error instanceof RecoveryExhaustedError?'Лимит восстановления исчерпан. Сохранённый текст доступен.':'Обработка прервана. Можно продолжить.',error:this.cancelled?undefined:message(error),percent:null,failure,queueOrder:undefined});
+      if(readbackFailed){this.finalReadbackBlocked=true;this.pauseQueue();/* Do not rewrite an unverified durable result. */}
+      else try{await this.persist(id)}catch{this.pauseQueue();/* Do not dispatch another job after an uncertain terminal write. */}
+      if(!this.cancelled&&!finalBlocked&&this.job(id).asrComplete){try{this.export(id,'plain');this.set({notice:'Разделение говорящих не завершено. Автоскачивание готового текста запрошено; ручные кнопки доступны.'})}catch{/* Manual exports remain available. */}}
      }finally{
       this.suppressedProgress.delete(id);this.progressGate.reset();this.activeDecoder=undefined;
-      this.manager.resourcePolicy=null;this.queue.shift();this.set({activeId:null,activeResourcePolicy:null,queueCount:this.queue.length});
+      this.manager.resourcePolicy=null;this.queue=this.queue.filter(queuedId=>queuedId!==id);this.set({activeId:null,activeResourcePolicy:null,queueCount:this.queue.length});
      }
     }
    });await this.lease;
@@ -332,27 +430,77 @@ export class JobRunner{
    // Do not drop persistent queue entries when another tab owns the Web Lock
    // or the browser cannot commit queue metadata. Retry from this checkpoint.
    if(this.state.speakerDownload==='pending')this.set({speakerDownload:'idle'});
-   this.set({notice:'Запуск очереди отложен. Если причина в хранилище, очередь могла не сохраниться — не закрывайте страницу до устранения ошибки. '+message(error)});
-  }finally{this.asrHeartbeat=null;this.set({busy:false,activeId:null,operation:'',queueCount:this.queue.length});this.abort=null;this.lease=undefined}
+   this.set({...(this.pendingQueueControl?{queuePaused:true}:{}),notice:'Запуск очереди отложен. Если причина в хранилище, очередь могла не сохраниться — не закрывайте страницу до устранения ошибки. '+message(error)});
+  }finally{this.asrHeartbeat=null;this.set({busy:false,activeId:null,operation:'',queueCount:this.queue.length});this.abort=null;this.lease=undefined;
+   if(this.lifecycleBlocked)this.blockResources();else this.scheduleIdleRelease()
+  }
+ }
+ private reserveAttempt(id:string,operation:RecoveryOperation,unit=0){
+  const job=this.job(id);
+  try{
+   // Legacy counters contain reservations, not proof of actual execution.
+   // Do not silently grant an extra attempt to a previously retried
+   // unfinished decoder operation when upgrading old records.
+   if(!job.recoveryLedger?.operations[operation]){
+    if(operation==='full-decode'&&(job.fullDecodeRecoveries??0)>0&&job.audioCheck?.status!=='passed'&&job.nextWindow===0)
+     throw new RecoveryExhaustedError(operation,'operation');
+    if(operation==='stream-window'&&job.streamRecovery?.window===unit&&job.streamRecovery.windowRecoveries>0)
+     throw new RecoveryExhaustedError(operation,'operation');
+   }
+   const ledger=job.recoveryLedger??initialLedger((job.fullDecodeRecoveries??0)+(job.streamRecovery?.totalRecoveries??0));
+   const next=reserveOperation(ledger,operation,unit);
+   const attempts=next.operations[operation]!.attempts;
+   const patch:Partial<Job>={recoveryLedger:next};
+   if(operation==='full-decode'&&attempts===2){
+    if((job.fullDecodeRecoveries??0)>=1)throw new RecoveryExhaustedError(operation,'operation');
+    patch.fullDecodeRecoveries=1;
+   }
+   if(operation==='stream-window'&&attempts===2){
+    const budget=advanceStreamRecovery(unit,job.streamRecovery);
+    if(!budget)throw new RecoveryExhaustedError(operation,'operation');
+    patch.streamRecovery=budget;
+   }
+   this.patch(id,patch);
+   this.traceEvent(id,'recovery-reserved','checkpoint',{recoveryOperation:operation,window:unit||undefined,attempt:attempts,recoveryCount:next.totalRecoveries});
+   return attempts;
+  }catch(error){
+   if(error instanceof RecoveryExhaustedError)this.traceEvent(id,'recovery-exhausted','checkpoint',{recoveryOperation:operation,window:unit||undefined,recoveryLimit:error.limit,recoveryCount:job.recoveryLedger?.totalRecoveries});
+   throw error;
+  }
+ }
+ private finishAttempt(id:string,operation:RecoveryOperation,unit=0){
+  this.patch(id,{recoveryLedger:finishOperation(this.job(id).recoveryLedger!,operation,unit)});
+ }
+ private confirmReusedAttempt(id:string,operation:RecoveryOperation,unit=0){
+  const previous=this.job(id).recoveryLedger?.operations[operation];
+  if(previous?.unit===unit&&!previous.done)this.finishAttempt(id,operation,unit);
  }
  private async readAudio(id:string,file:File){
   const signal=this.abort!.signal;
   const identity=this.activeDecoder!;
   const provider=providerForDecoder(identity.kind);
   if(identity.route==='windowed'){
-   try{return await this.openGuardedStream(file,signal)}catch(error){
-    this.traceEvent(id,'decoder-open-error','audio',{streamStage:'open',errorKind:traceErrorKind(error),...ffmpegFailureFields(error)});throw error;
+   this.reserveAttempt(id,'stream-open');await this.persist(id);this.check();
+   try{
+    const audio=await this.openGuardedStream(file,signal);
+    this.finishAttempt(id,'stream-open');return audio;
+   }catch(error){
+    this.traceEvent(id,'decoder-open-error','audio',{streamStage:'open',errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});throw error;
    }
   }
   const decode=this.decode??provider.decode;
   for(;;){
-   try{return await decode(file,signal)}catch(error){
-    this.traceEvent(id,'decoder-full-error','audio',{streamStage:'decode',errorKind:traceErrorKind(error),...ffmpegFailureFields(error)});
+   const attempt=this.reserveAttempt(id,'full-decode');
+   await this.persist(id);this.check();
+   try{
+    const audio=await decode(file,signal);this.check();
+    this.finishAttempt(id,'full-decode');return audio;
+   }catch(error){
+    this.traceEvent(id,'decoder-full-error','audio',{attempt,streamStage:'decode',errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});
     this.check();signal.throwIfAborted();
-    if(!canRetryFfmpeg(error,'full')||(this.job(id).fullDecodeRecoveries??0)>=1)throw error;
-    this.patch(id,{fullDecodeRecoveries:1,status:'Повторное декодирование FFmpeg · попытка 2/2'});
+    if(!isRetryableFullDecodeError(error)||attempt>=MAX_ASR_WINDOW_ATTEMPTS)throw error;
+    this.patch(id,{status:'Повторное декодирование FFmpeg · попытка 2/2'});
     this.traceEvent(id,'decoder-full-retry','audio',{attempt:2,streamStage:'decode',...ffmpegFailureFields(error)});
-    await this.persist(id);this.check();
    }
   }
  }
@@ -387,7 +535,7 @@ export class JobRunner{
  private check(){if(this.cancelled)throw new Error('Отменено.')}
  private async execute(id:string){
   const disk=await this.store.get(id);this.check();
-  if(disk&&(disk.asrComplete||disk.nextWindow>this.job(id).nextWindow||disk.decoderIdentity!==undefined||disk.fullDecodeRecoveries!==undefined)){
+  if(disk&&(disk.asrComplete||disk.nextWindow>this.job(id).nextWindow||disk.decoderIdentity!==undefined||disk.fullDecodeRecoveries!==undefined||disk.sourceFingerprint!==undefined||disk.recoveryLedger!==undefined||disk.windowPlan!==undefined||disk.asrQuality!==undefined||disk.alignmentCheckpoint!==undefined||disk.wordSpeakerStats!==undefined||disk.finalizationPending!==undefined||disk.finalQuality!==undefined||disk.pipelineObservations!==undefined)){
    this.patch(id,{...disk,stage:'queued'});this.committedWindows.set(id,disk.nextWindow);
   }
   const resumed=this.job(id).nextWindow>0||this.job(id).asrComplete;
@@ -396,20 +544,53 @@ export class JobRunner{
   this.bench(id,b=>({...b,profiler:b.profiler??emptyPerformanceProfile(),runs:b.runs+1,resumedRuns:b.resumedRuns+(resumed?1:0),...(b.runs===0?{firstRunContext:context}:{})}));
   this.traceEvent(id,'job-start','job',{committedWindows:this.job(id).nextWindow});
   this.traceEvent(id,'audio-start','audio');
-  this.patch(id,{stage:'preparing',status:'Подготовка аудио',percent:null,error:undefined,volatileSegments:undefined});await this.persist(id);this.check();
+  const pipeline:JobPipeline=new PipelineOrchestrator(this.abort!.signal,(event,error)=>{
+   this.traceEvent(id,'pipeline-stage','job',{pipelineStage:event.stage,pipelineState:event.state,pipelineReason:event.reason,elapsedMs:event.elapsedMs,
+    ...(event.state==='failed'||event.state==='cancelled'?{errorKind:event.state==='cancelled'?'cancelled':traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error),...(error instanceof CheckpointIntegrityError?{artifactIntegrityFailure:true}:{})}:{})});
+  },benchmarkNow);
+  let checkpoints:CheckpointManager|undefined;
+  const file=await pipeline.run('preflight',async()=>{
+  this.patch(id,{stage:'preparing',status:'Подготовка аудио',percent:null,error:undefined,volatileSegments:undefined,finalQuality:undefined});await this.persist(id);this.check();
   const file=await this.store.audio(id);this.check();if(!file)throw new Error('Исходное аудио недоступно. Добавьте файл заново; сохранённый текст можно скачать.');
   const requested=this.requestedDecoder;
    const identity=resolveJobDecoder(this.job(id).decoderIdentity,resumed,requested,usesStreamedAudio(file.size)?'windowed':'full');
    this.activeDecoder=identity;
    this.patch(id,{decoderIdentity:identity});
    this.traceEvent(id,'decoder-selected','audio',{decoderKind:identity.kind,decoderRoute:identity.route});
+   // Historical committed jobs without a fingerprint retain their old path.
+   if(this.checkpointArtifacts&&identity.kind==='ffmpeg'&&(!resumed||this.job(id).sourceFingerprint)){
+    this.set({operation:'Проверка идентичности аудио'});
+    const fingerprint=await sourceFingerprint(file,this.abort!.signal);this.check();
+    const previous=this.job(id).sourceFingerprint;
+    if(previous&&(previous!==fingerprint||this.job(id).artifactContract!==ARTIFACT_CONTRACT))throw new CheckpointIntegrityError();
+    this.patch(id,{sourceFingerprint:fingerprint,artifactContract:ARTIFACT_CONTRACT});
+    checkpoints=new CheckpointManager(this.store,id,fingerprint,this.abort!.signal);
+   }
    await this.persist(id);this.check();
-   const audioStarted=Date.now(),decodeStarted=benchmarkNow();
-  const audio=await this.readAudio(id,file).finally(()=>this.perf(id,usesStreamedAudio(file.size)?'streamOpen':'fullAudioPreparation',benchmarkNow()-decodeStarted));
+   return file;
+  });
+  const audioStarted=Date.now(),decodeStarted=benchmarkNow();
+  const audio=await pipeline.run('decode',async()=>{
+   if(checkpoints&&this.activeDecoder?.route==='full'){
+    const cached=await checkpoints.loadPcm(this.checkpointProfile(id));
+    if(cached){this.confirmReusedAttempt(id,'full-decode');this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'pcm',artifactState:'reused'});return cached}
+   }
+   const decoded=await this.readAudio(id,file).finally(()=>this.perf(id,usesStreamedAudio(file.size)?'streamOpen':'fullAudioPreparation',benchmarkNow()-decodeStarted));
+   if(checkpoints&&decoded instanceof Float32Array){
+    await checkpoints.savePcm(this.checkpointProfile(id),decoded);
+    this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'pcm',artifactState:'saved'});
+   }
+   return decoded;
+  });
   const session=audio instanceof Float32Array?undefined:this.newStreamSession(audio);
   let completed=false;
-  try{await this.executeAudio(id,audio,audioStarted,decodeStarted,file,session);completed=true}
+  try{await this.executeAudio(id,audio,audioStarted,decodeStarted,file,pipeline,session,checkpoints);completed=true}
   finally{if(session)this.closeStreamSession(id,session,completed?'finish':this.cancelled?'cancel':'error')}
+ }
+ private checkpointProfile(id:string){
+  // The pending #76 recovery PR pins a separate sample count for recovered PCM.
+  const job=this.job(id) as Job&{fullFrameRecoveryExpectedSamples?:number};
+  return decoderProfile(this.activeDecoder!,job.fullFrameRecoveryExpectedSamples);
  }
  private newStreamSession(audio:StreamedAudio):StreamSession{return {audio,windows:0,rotations:0,closed:false}}
  private closeStreamSession(id:string,session:StreamSession,reason:'rotation'|'recovery'|'finish'|'error'|'cancel'){
@@ -418,10 +599,11 @@ export class JobRunner{
   const fields={decoderId:session.audio.decoderId,decoderWindows:session.windows,rotationCount:session.rotations,closeReason:reason,committedWindows:this.job(id).nextWindow,jsHeapBytes:traceHeapBytes()};
   try{session.audio.close()}
   catch(error){
-   this.traceEvent(id,'stream-session-close-error','audio',{...fields,errorKind:traceErrorKind(error),...ffmpegFailureFields(error)});
+   this.blockResources();
+   this.traceEvent(id,'stream-session-close-error','audio',{...fields,errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});
    // Do not open another decoder after a disposal failure. On terminal
    // cleanup retain the original job error or successfully committed text.
-   if(reason==='rotation'||reason==='recovery')throw error;
+   if(reason==='rotation'||reason==='recovery')throw new WorkerDisposalError();
    return;
   }
   this.traceEvent(id,'stream-session-closed','audio',fields);
@@ -495,7 +677,7 @@ export class JobRunner{
    // An already-started metadata transaction must settle before another
    // attempt can write a newer snapshot. Storage failure is not retryable.
    if(pendingTrace)await pendingTrace;
-   this.traceEvent(id,'window-error','audio',{...fields,streamStage:error instanceof AudioValidationError?'pcm-check':streamStage,elapsedMs:benchmarkNow()-decodeStarted,errorKind:traceErrorKind(error),...ffmpegFailureFields(error),jsHeapBytes:traceHeapBytes()});
+   this.traceEvent(id,'window-error','audio',{...fields,streamStage:error instanceof AudioValidationError?'pcm-check':streamStage,elapsedMs:benchmarkNow()-decodeStarted,errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error),jsHeapBytes:traceHeapBytes()});
    throw error;
   }finally{accepting=false}
   if(!inspection)this.bench(id,b=>addBenchmarkTiming(b,'decodeMs',benchmarkNow()-decodeStarted));
@@ -509,16 +691,16 @@ export class JobRunner{
   const validationStarted=benchmarkNow();
   let report:AudioInspectionReport;
   try{
-   report=await withActivityWatchdog(heartbeat=>inspectDecodedPcm(pcm,{signal,onProgress:heartbeat}),{
+   report=await withActivityWatchdog(heartbeat=>inspectDecodedPcm(pcm,{signal,onProgress:heartbeat,startSample:window.start,windowNumber:index+1,expectedSamples:window.end-window.start}),{
     timeoutMs:this.streamPcmIdleMs,pollMs:Math.min(1000,Math.max(5,this.streamPcmIdleMs/4)),
     signal,onTimeout:()=>audio.close(),timeoutError:()=>new StreamDecodeStalledError('pcm-check')
    });
   }catch(error){
-   this.traceEvent(id,'window-error','audio',{...fields,streamStage:'pcm-check',elapsedMs:benchmarkNow()-validationStarted,errorKind:traceErrorKind(error),...ffmpegFailureFields(error)});
+   this.traceEvent(id,'window-error','audio',{...fields,streamStage:'pcm-check',elapsedMs:benchmarkNow()-validationStarted,errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});
    throw error;
   }
   if(!inspection)this.bench(id,b=>addBenchmarkTiming(b,'pcmCheckMs',benchmarkNow()-validationStarted));
-  this.traceEvent(id,'stream-pcm-check-end','audio',{...fields,streamStage:'pcm-check',elapsedMs:benchmarkNow()-validationStarted,pcmSamples:pcm.length});
+  this.traceEvent(id,'stream-pcm-check-end','audio',{...fields,streamStage:'pcm-check',elapsedMs:benchmarkNow()-validationStarted,pcmSamples:pcm.length,pcmQuality:report.quality});
   return {pcm,report};
  }
  // Split is an alternative read strategy, not six ASR attempts. The original
@@ -526,14 +708,14 @@ export class JobRunner{
  private async readSplitStreamWindow(id:string,audio:StreamedAudio,window:AudioWindow,index:number,total:number,inspection=false){
   const length=window.end-window.start;
   const totalParts=Math.ceil(length/STREAM_SUBWINDOW_SAMPLES);
-  const fields={window:index+1,totalWindows:total,startSample:window.start,endSample:window.end,committedWindows:this.job(id).nextWindow,attempt:inspection?1:3,decoderId:audio.decoderId,strategy:'split' as const,totalParts};
+  const fields={window:index+1,totalWindows:total,startSample:window.start,endSample:window.end,committedWindows:this.job(id).nextWindow,attempt:inspection?1:2,decoderId:audio.decoderId,strategy:'split' as const,totalParts};
   const pcm=new Float32Array(length);
   this.traceEvent(id,'stream-split-start','audio',fields);await this.persist(id);this.check();
   for(let part=1;part<=totalParts;part++){
    this.check();
    const start=window.start+(part-1)*STREAM_SUBWINDOW_SAMPLES,end=Math.min(start+STREAM_SUBWINDOW_SAMPLES,window.end);
    const subwindow={start,end,first:window.first&&part===1,last:window.last&&part===totalParts};
-   const result=await this.readCheckedStreamWindow(id,audio,subwindow,index,total,inspection,inspection?1:3,{part,totalParts});
+   const result=await this.readCheckedStreamWindow(id,audio,subwindow,index,total,inspection,inspection?1:2,{part,totalParts});
    this.check();pcm.set(result.pcm,start-window.start);
    this.traceEvent(id,'stream-split-part-ready','audio',{...fields,startSample:start,endSample:end,part,pcmSamples:result.pcm.length});
    await this.persist(id);
@@ -545,76 +727,285 @@ export class JobRunner{
   const started=benchmarkNow();
   let report:AudioInspectionReport;
   try{
-   report=await withActivityWatchdog(heartbeat=>inspectDecodedPcm(pcm,{signal,onProgress:heartbeat}),{
+   report=await withActivityWatchdog(heartbeat=>inspectDecodedPcm(pcm,{signal,onProgress:heartbeat,startSample:window.start,windowNumber:index+1,expectedSamples:window.end-window.start}),{
     timeoutMs:this.streamPcmIdleMs,pollMs:Math.min(1000,Math.max(5,this.streamPcmIdleMs/4)),signal,
     onTimeout:()=>audio.close(),timeoutError:()=>new StreamDecodeStalledError('pcm-check')
    });
   }catch(error){
-   this.traceEvent(id,'window-error','audio',{...fields,streamStage:'pcm-check',errorKind:traceErrorKind(error),...ffmpegFailureFields(error)});
+   this.traceEvent(id,'window-error','audio',{...fields,streamStage:'pcm-check',errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});
    throw error;
   }
   this.check();if(!inspection)this.bench(id,b=>addBenchmarkTiming(b,'pcmCheckMs',benchmarkNow()-started));
-  this.traceEvent(id,'stream-pcm-check-end','audio',{...fields,streamStage:'pcm-check',pcmSamples:pcm.length,elapsedMs:benchmarkNow()-started});
+  this.traceEvent(id,'stream-pcm-check-end','audio',{...fields,streamStage:'pcm-check',pcmSamples:pcm.length,elapsedMs:benchmarkNow()-started,pcmQuality:report.quality});
   this.traceEvent(id,'stream-split-ready','audio',{...fields,pcmSamples:pcm.length});
   await this.persist(id);this.check();
   return {pcm,report};
  }
  private async readRecoverableStreamWindow(id:string,session:StreamSession,file:File,window:AudioWindow,index:number,total:number,priorFailure?:{error:unknown}){
-  const fields={window:index+1,totalWindows:total,startSample:window.start,endSample:window.end,committedWindows:this.job(id).nextWindow};
-  const previous=this.job(id).streamRecovery;
-   let attempt=previous?.window===index+1?Math.min(3,previous.windowRecoveries+1):1;
+  const unit=index+1;
+  const fields={window:unit,totalWindows:total,startSample:window.start,endSample:window.end,committedWindows:this.job(id).nextWindow};
+  let attempt=this.reserveAttempt(id,'stream-window',unit),split=false;
+  await this.persist(id);this.check();
   for(;;){
    this.check();
    try{
     if(priorFailure){const error=priorFailure.error;priorFailure=undefined;
-     this.traceEvent(id,'window-error','audio',{...fields,attempt,decoderId:session.audio.decoderId,streamStage:error instanceof StreamDecodeStalledError?error.stage:error instanceof AudioValidationError?'pcm-check':'decode',errorKind:traceErrorKind(error),...ffmpegFailureFields(error)});
+     this.traceEvent(id,'window-error','audio',{...fields,attempt,decoderId:session.audio.decoderId,streamStage:error instanceof StreamDecodeStalledError?error.stage:error instanceof AudioValidationError?'pcm-check':'decode',errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});
      throw error;
     }
-    const result=attempt===3?await this.readSplitStreamWindow(id,session.audio,window,index,total):await this.readCheckedStreamWindow(id,session.audio,window,index,total,false,attempt);
-    if(attempt>1)this.traceEvent(id,'stream-recovered','audio',{...fields,attempt,decoderId:session.audio.decoderId,strategy:attempt===3?'split':'whole',recoveryCount:this.job(id).streamRecovery?.totalRecoveries});
+    const result=split?await this.readSplitStreamWindow(id,session.audio,window,index,total):await this.readCheckedStreamWindow(id,session.audio,window,index,total,false,attempt);
+    this.finishAttempt(id,'stream-window',unit);
+    if(attempt>1)this.traceEvent(id,'stream-recovered','audio',{...fields,attempt,decoderId:session.audio.decoderId,strategy:split?'split':'whole',recoveryCount:this.job(id).streamRecovery?.totalRecoveries});
     return result;
    }catch(error){
     this.check();
-    const budget=attempt===3?null:reserveStreamRecovery(error,index+1,this.job(id).streamRecovery);
-    if(!budget){
-     if(error instanceof StreamDecodeStalledError||canRetryFfmpeg(error,'windowed')||attempt===3){
-      this.traceEvent(id,'stream-recovery-stop','audio',{...fields,attempt,decoderId:session.audio.decoderId,strategy:attempt===3?'split':'whole',streamStage:error instanceof StreamDecodeStalledError?error.stage:undefined,errorKind:traceErrorKind(error),...ffmpegFailureFields(error),recoveryCount:this.job(id).streamRecovery?.totalRecoveries??0});
-     }
+    if(attempt>=MAX_ASR_WINDOW_ATTEMPTS||!isRetryableStreamError(error)){
+     this.traceEvent(id,'stream-recovery-stop','audio',{...fields,attempt,decoderId:session.audio.decoderId,strategy:split?'split':'whole',streamStage:error instanceof StreamDecodeStalledError?error.stage:undefined,errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error),recoveryCount:this.job(id).streamRecovery?.totalRecoveries??0});
      throw error;
     }
-    const nextAttempt=budget.windowRecoveries+1;
-    // Reserve durably before opening another decoder, even after a reload.
-    this.patch(id,{streamRecovery:budget,status:'Восстановление декодера · окно '+(index+1)+'/'+total+' · попытка '+nextAttempt+'/3'});
-    this.set({operation:nextAttempt===3?'Резервное декодирование частями':'Восстановление потокового декодера'});
-    this.traceEvent(id,'stream-recovery-start','audio',{...fields,attempt:nextAttempt,decoderId:session.audio.decoderId,strategy:nextAttempt===3?'split':'whole',recoveryCount:budget.totalRecoveries,errorKind:traceErrorKind(error),...ffmpegFailureFields(error)});
+    // Choose ONE strategy for the single recovery. No third attempt.
+    split=error instanceof StreamDecodeStalledError&&error.stage==='resample';
+    attempt=this.reserveAttempt(id,'stream-window',unit);
+    const budget=this.job(id).streamRecovery!;
+    this.patch(id,{status:'Восстановление декодера · окно '+unit+'/'+total+' · попытка '+attempt+'/2'});
+    this.set({operation:split?'Резервное декодирование частями':'Восстановление потокового декодера'});
+    this.traceEvent(id,'stream-recovery-start','audio',{...fields,attempt,decoderId:session.audio.decoderId,strategy:split?'split':'whole',recoveryCount:budget.totalRecoveries,errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});
     await this.persist(id);this.check();
     try{
      await this.replaceStream(id,session,file,'recovery');
-     attempt=nextAttempt;
-     this.traceEvent(id,'stream-reopen-ready','audio',{...fields,attempt,decoderId:session.audio.decoderId,strategy:attempt===3?'split':'whole',recoveryCount:budget.totalRecoveries});
+     this.traceEvent(id,'stream-reopen-ready','audio',{...fields,attempt,decoderId:session.audio.decoderId,strategy:split?'split':'whole',recoveryCount:budget.totalRecoveries});
      await this.persist(id);this.check();
     }catch(openError){
-     this.traceEvent(id,'stream-recovery-stop','audio',{...fields,attempt:nextAttempt,streamStage:'open',errorKind:traceErrorKind(openError),...ffmpegFailureFields(openError),recoveryCount:budget.totalRecoveries});
+     this.traceEvent(id,'stream-recovery-stop','audio',{...fields,attempt,streamStage:'open',errorKind:traceErrorKind(openError),...ffmpegFailureFields(openError),recoveryCount:budget.totalRecoveries});
      throw openError;
     }
    }
   }
  }
- private async executeAudio(id:string,audio:Float32Array|StreamedAudio,audioStarted:number,decodeStarted:number,file:File,session?:StreamSession){
+ private async executeAudio(id:string,audio:Float32Array|StreamedAudio,audioStarted:number,decodeStarted:number,file:File,pipeline:JobPipeline,session?:StreamSession,checkpoints?:CheckpointManager){
   const streamed=!(audio instanceof Float32Array);
+  await pipeline.run('pcm-gate',async()=>{
   this.check();
    if(this.job(id).decoderIdentity?.kind==='ffmpeg'&&this.job(id).nextWindow>0&&this.job(id).duration!==undefined&&Math.round(this.job(id).duration!*16000)!==audio.length)
     throw new Error('Длительность PCM не совпадает с сохранённой контрольной точкой. Добавьте аудио как новое задание.');
-   this.patch(id,{duration:audio.length/16000});
+   const priorDuration=this.job(id).duration;
+  const durationDeltaSamples=typeof priorDuration==='number'&&Number.isFinite(priorDuration)&&priorDuration>0&&Number.isSafeInteger(Math.round(priorDuration*16000))?audio.length-Math.round(priorDuration*16000):undefined;
+  this.patch(id,{duration:audio.length/16000});
   this.bench(id,b=>addBenchmarkTiming(b,'decodeMs',benchmarkNow()-decodeStarted));
-  this.traceEvent(id,'audio-ready','audio',{elapsedMs:Date.now()-audioStarted,pcmSamples:audio.length,decoderId:streamed?audio.decoderId:undefined});
+  this.traceEvent(id,'audio-ready','audio',{elapsedMs:Date.now()-audioStarted,pcmSamples:audio.length,decoderId:streamed?audio.decoderId:undefined,durationDeltaSamples});
   if(!streamed)await this.inspectPcm(id,audio,this.abort!.signal);this.check();
+   return {mode:streamed?'windowed':'full',samples:audio.length};
+  });
+  const pinned=this.job(id).windowPlan;
+  if(pinned!==undefined&&(!validateSpeechPlan(pinned,audio.length)||streamed||!checkpoints))throw new CheckpointIntegrityError();
+  if(pinned&&audio instanceof Float32Array&&checkpoints&&
+    (pinned.decoderProfile!==this.checkpointProfile(id)||pinned.pcmFingerprint!==await checkpoints.pcmInput(audio)))throw new CheckpointIntegrityError();
+  this.check();
   this.set({operation:'Подготовка модели'});
   const params={...this.job(id).params};
+  const finalizationPending=this.job(id).finalizationPending===true;
+  if(finalizationPending&&!this.job(id).asrComplete)throw new FinalQualityError();
   if(!this.job(id).asrComplete){
-   const windows=audioWindows(audio.length,streamed);
-   // A corrupted checkpoint must never masquerade as a completed transcript.
-   const initial=checkpointProgress(windows,this.job(id).nextWindow);
+   let speech:VadReport|undefined;
+   if(pinned)pipeline.skip({stage:'vad',reason:'segmentation-plan-pinned'});
+   else if(!this.vadEnabled)pipeline.skip({stage:'vad',reason:'vad-disabled'});
+   else if(!(audio instanceof Float32Array))pipeline.skip({stage:'vad',reason:'vad-streaming-unavailable'});
+   else await pipeline.run('vad',()=>this.runVad(id,audio,checkpoints,report=>{speech=report}));
+   const plan=await pipeline.run('segmentation',async()=>{
+    let windows=pinned?.windows??audioWindows(audio.length,streamed);
+    let selected=pinned;
+    const current=this.job(id);
+    // Adaptive plans only start before any durable ASR attempt. Never
+    // reinterpret legacy nextWindow or an outstanding reserved operation.
+    if(!pinned&&this.adaptiveSegmentation&&speech&&audio instanceof Float32Array&&checkpoints&&
+      current.nextWindow===0&&!current.recoveryLedger?.operations.asr){
+     const candidate=buildSpeechWindows(audio.length,speech);
+     if(candidate.adjustedCuts>0){
+      const p:SpeechWindowPlan={revision:1,contract:SEGMENTATION_CONTRACT,samples:audio.length,
+       pcmFingerprint:await checkpoints.pcmInput(audio),decoderProfile:this.checkpointProfile(id),
+       adjustedCuts:candidate.adjustedCuts,windows:candidate.windows};
+      if(!validateSpeechPlan(p,audio.length))throw new CheckpointIntegrityError();
+      // Publish immutable plan before any model initialization or dispatch.
+      await this.commit(id,{windowPlan:p});this.check();selected=p;windows=p.windows;
+     }
+    }
+    this.traceEvent(id,'segmentation-plan','audio',{segmentationMode:selected?'pause-aware':'fixed',totalWindows:windows.length,adjustedCuts:selected?.adjustedCuts??0});
+    return {windows,initial:checkpointProgress(windows,this.job(id).nextWindow)};
+   });
+   await pipeline.run('asr',()=>this.runAsr(id,audio,file,params,plan,session,checkpoints));
+  }else{
+   pipeline.skip({stage:'vad',reason:'asr-already-committed'});
+   pipeline.skip({stage:'segmentation',reason:'asr-already-committed'});
+   pipeline.skip({stage:'asr',reason:'asr-already-committed'});
+  }
+  if(finalizationPending){
+   pipeline.skip({stage:'alignment',reason:'final-output-committed'});
+   pipeline.skip({stage:'diarization',reason:'final-output-committed'});
+   pipeline.skip({stage:'speaker-assignment',reason:'final-output-committed'});
+  }else{
+  if(this.job(id).alignmentCheckpoint&&(!(audio instanceof Float32Array)||!checkpoints))throw new CheckpointIntegrityError();
+  if(!this.alignmentEnabled&&!this.job(id).alignmentCheckpoint)pipeline.skip({stage:'alignment',reason:'alignment-disabled'});
+  else if(!(audio instanceof Float32Array))pipeline.skip({stage:'alignment',reason:'alignment-streaming-unavailable'});
+  else if(!checkpoints)pipeline.skip({stage:'alignment',reason:'alignment-checkpoint-unavailable'});
+  else await pipeline.run('alignment',()=>this.runAlignment(id,audio,checkpoints));
+  const speakerJob=this.job(id),pinnedWords=speakerJob.wordSpeakerStats!==undefined;
+  if(pinnedWords&&(!wordSpeakerSummary(speakerJob.wordSpeakerStats)||!speakerJob.alignmentCheckpoint||!params.diarize||!(audio instanceof Float32Array)||!checkpoints))throw new CheckpointIntegrityError();
+  const useWords=pinnedWords||Boolean(this.wordSpeakerEnabled&&speakerJob.alignmentCheckpoint?.alignedWords&&checkpoints&&audio instanceof Float32Array);
+  if(params.diarize&&audio instanceof Float32Array){
+   const turns=await pipeline.run('diarization',async()=>{
+    if(!checkpoints)return this.runDiarization(id,audio);
+    const inputs=[this.checkpointProfile(id),await checkpoints.pcmInput(audio),'speaker-engine-0.1.1-wasm-v1'];
+    // In word mode, keep the same global speaker clusters across explicit
+    // resume; an independent pass cannot be assumed to share identities.
+    // Legacy segment mode retains explicit rerun behavior.
+    if(useWords||this.job(id).speakerSegments===undefined){
+     const raw=await checkpoints.loadRaw('diarization',inputs);
+     if(raw!==undefined){
+      if(!Array.isArray(raw))throw new CheckpointIntegrityError();
+      this.confirmReusedAttempt(id,'diarization');
+      this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'diarization',artifactState:'reused'});
+      return raw as SpeakerTurns;
+     }
+    }
+    if(pinnedWords)throw new CheckpointIntegrityError();
+    const result=await this.runDiarization(id,audio);
+    await checkpoints.saveRaw('diarization',inputs,result);
+    this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'diarization',artifactState:'saved'});
+    return result;
+   });
+   await pipeline.run('speaker-assignment',async()=>{
+    let words:AlignmentReport|undefined;
+    if(useWords){
+     const j=this.job(id),a=j.alignmentCheckpoint;
+     if(!checkpoints||!validateAlignmentCheckpoint(a))throw new CheckpointIntegrityError();
+     const raw=await checkpoints.loadRaw('alignment',alignmentInputs(a));
+     if(!validateAlignmentReport(raw,j.segments,a.samples,a.language)||!alignmentMatches(a,raw))throw new CheckpointIntegrityError();
+     words=raw;
+    }
+    await this.runSpeakerAssignment(id,turns,audio.length/16000,words);
+   });
+  }else{
+   const reason=params.diarize?'streaming-speakers-unavailable':'speakers-disabled';
+   pipeline.skip({stage:'diarization',reason});
+   pipeline.skip({stage:'speaker-assignment',reason});
+   this.patch(id,{finalizationPending:true,status:'Текст сохранён · итоговая проверка',percent:100});
+  }
+  }
+  let final:FinalQualityReport|undefined;
+  await pipeline.run('finalize',async()=>{
+   this.set({operation:'Итоговая проверка сохранённых результатов'});
+   const expected=pinned?.windows.length??this.job(id).windowPlan?.windows.length??Math.max(1,Math.ceil((audio.length-480000)/400000)+1);
+   const report=inspectFinal(this.job(id),audio.length,expected,streamed);
+   if(report.status==='blocked'){
+    this.traceEvent(id,'final-quality','job',{finalQuality:report});
+    this.patch(id,{finalQuality:report,finalizationPending:undefined});throw new FinalQualityError();
+   }
+   // Publish output (including the speaker table), then read it back from
+   // IndexedDB. Do not equate an in-memory object with a durable result.
+   await this.persist(id);this.check();
+   const memory=this.job(id);
+   try{
+    const disk=await this.store.get(id,false);
+    this.check();
+    if(!disk||disk.finalizationPending!==true||disk.duration!==memory.duration||!sameFinalOutput(memory,disk)||
+      JSON.stringify(disk.windowPlan)!==JSON.stringify(memory.windowPlan)||
+      JSON.stringify(disk.alignmentCheckpoint)!==JSON.stringify(memory.alignmentCheckpoint))throw new Error('Final output mismatch');
+   }catch(error){
+    this.check();
+    this.patch(id,{finalQuality:unverifiedReadback(report)});
+    this.traceEvent(id,'final-readback-error','checkpoint',{errorKind:'storage',finalQuality:unverifiedReadback(report)});
+    throw Object.assign(new Error('Не удалось подтвердить сохранённый итоговый результат. Не очищайте данные браузера.'),{code:'final-readback-failed',cause:error});
+   }
+   this.traceEvent(id,'final-quality','job',{finalQuality:report});
+   this.traceEvent(id,'job-complete','job',{committedWindows:memory.nextWindow});
+   const partial=params.diarize&&!streamed&&report.speakerState!=='complete';
+   const status=partial?report.speakerState==='missing'?'Текст готов · спикеры отсутствуют':`Текст готов · без спикера: ${report.unknownSpeakerSegments} из ${report.outputSpeakerSegments}`:params.diarize?(streamed?'Текст готов · потоковый режим без спикеров':'Текст и спикеры готовы'):'Текст готов';
+   await this.commit(id,{finalQuality:report,finalizationPending:undefined,queueOrder:undefined,stage:partial?'partial':'done',status,percent:100,...(!partial?{failure:undefined}:{})});
+   this.check();final=report;
+  });
+  await pipeline.run('export',()=>{
+   this.set({operation:'Формирование TXT'});
+   const variant=final?safeExportVariant(final):null;
+   if(!variant){
+    this.set({notice:'Текст для автоматического скачивания отсутствует. Проверьте итоговый контроль.'});
+    return 'manual';
+   }
+   // A browser download request is not proof of a saved file.
+   try{this.export(id,variant);this.set({notice:'Автоскачивание TXT запрошено. Если файл не появился, используйте кнопки справа от записи.'});return 'requested'}
+   catch(error){this.set({notice:'Используйте ручное скачивание TXT. '+message(error)});return 'manual'}
+  });
+ }
+ private async runAlignment(id:string,audio:Float32Array,checkpoints:CheckpointManager):Promise<'observed'|'fallback'|'reused'>{
+  this.set({operation:'Forced Alignment · уточнение таймкодов'});
+  const job=this.job(id),segments=job.segments,language=job.params.language,pinned=job.alignmentCheckpoint;
+  if(!job.asrComplete)throw new CheckpointIntegrityError();
+  if(pinned!==undefined&&!validateAlignmentCheckpoint(pinned))throw new CheckpointIntegrityError();
+  if(segments.length>ALIGNMENT_MAX_SEGMENTS||segments.reduce((n,s)=>n+s.text.length,0)>4*1024*1024){
+   if(pinned)throw new CheckpointIntegrityError();
+   this.traceEvent(id,'alignment-fallback','asr',{errorKind:'other'});return 'fallback';
+  }
+  const key={language,samples:audio.length,decoderProfile:this.checkpointProfile(id),pcmFingerprint:await checkpoints.pcmInput(audio),transcriptFingerprint:await checkpoints.transcriptInput(segments)};
+  if(pinned&&(pinned.segmentCount!==segments.length||JSON.stringify(alignmentInputs(pinned))!==JSON.stringify(alignmentInputs(key))))throw new CheckpointIntegrityError();
+  const inputs=alignmentInputs(key),started=benchmarkNow();
+  let raw=await checkpoints.loadRaw('alignment',inputs);
+  const reused=raw!==undefined;
+  if(!reused){
+   if(pinned)throw new CheckpointIntegrityError();
+   try{raw=await this.manager.alignSpeech(audio,segments,language,this.abort!.signal)}
+   catch(error){
+    this.check();this.abort!.signal.throwIfAborted();
+    if(error instanceof WorkerDisposalError||this.manager.resourceBlocked)throw new WorkerDisposalError();
+    this.traceEvent(id,'alignment-fallback','asr',{elapsedMs:benchmarkNow()-started,errorKind:traceErrorKind(error)});return 'fallback';
+   }
+   await checkpoints.saveRaw('alignment',inputs,raw);
+   this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'alignment',artifactState:'saved'});
+  }
+  this.check();
+  if(!validateAlignmentReport(raw,segments,audio.length,language)){
+   if(pinned)throw new CheckpointIntegrityError();
+   this.traceEvent(id,'alignment-fallback','asr',{elapsedMs:benchmarkNow()-started,errorKind:'inference'});return 'fallback';
+  }
+  if(pinned&&!alignmentMatches(pinned,raw))throw new CheckpointIntegrityError();
+  const summary=alignmentSummary(raw);
+  if(!pinned){
+   const meta:AlignmentCheckpoint={revision:1,contract:ALIGNMENT_CONTRACT,...key,segmentCount:segments.length,alignedSegments:summary.alignedSegments,alignedWords:summary.alignedWords};
+   await this.commit(id,{alignmentCheckpoint:meta});this.check();
+  }
+  if(reused)this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'alignment',artifactState:'reused'});
+  this.traceEvent(id,'alignment-result','asr',{elapsedMs:benchmarkNow()-started,...summary});
+  return reused?'reused':'observed';
+ }
+ private async runVad(id:string,audio:Float32Array,checkpoints?:CheckpointManager,onReport?:(report:VadReport)=>void):Promise<'observed'|'fallback'|'reused'>{
+  this.set({operation:'VAD · обнаружение речевой активности'});
+  // Storage/integrity errors are not an excuse to rerun inference.
+  const inputs=checkpoints?[this.checkpointProfile(id),await checkpoints.pcmInput(audio),VAD_CONTRACT,SILERO_BLOB]:undefined;
+  let raw=checkpoints&&inputs?await checkpoints.loadRaw('vad',inputs):undefined;
+  const reused=raw!==undefined;
+  const started=benchmarkNow();
+  if(!reused){
+   try{raw=await this.manager.detectSpeech(audio,this.abort!.signal)}
+   catch(error){
+    this.check();this.abort!.signal.throwIfAborted();
+    if(error instanceof WorkerDisposalError||this.manager.resourceBlocked)throw new WorkerDisposalError();
+    this.traceEvent(id,'vad-fallback','audio',{elapsedMs:benchmarkNow()-started,errorKind:traceErrorKind(error)});
+    return 'fallback';
+   }
+   if(checkpoints&&inputs){await checkpoints.saveRaw('vad',inputs,raw);this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'vad',artifactState:'saved'})}
+  }
+  this.check();
+  if(!validateVadReport(raw,audio.length)){
+   // Preserve the returned map for diagnosis; never suppress audio based on it.
+   this.traceEvent(id,'vad-fallback','audio',{elapsedMs:benchmarkNow()-started,errorKind:'inference'});
+   return 'fallback';
+  }
+  if(reused)this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'vad',artifactState:'reused'});
+  this.traceEvent(id,'vad-result','audio',{elapsedMs:benchmarkNow()-started,pcmSamples:raw.samples,vadFrames:raw.frames,vadSpeechSamples:raw.speechSamples,vadIntervals:raw.intervals.length});
+  onReport?.(raw);
+  return reused?'reused':'observed';
+ }
+ private async runAsr(id:string,audio:Float32Array|StreamedAudio,file:File,params:JobParams,plan:SpeechPlan,session?:StreamSession,checkpoints?:CheckpointManager){
+  const streamed=!(audio instanceof Float32Array);
+  const {windows,initial}=plan;
    this.manager.resourcePolicy=this.resources.policy();
    const preferred=this.backendPolicy.preferred(params.model,params.language,this.resources.selected,collectDeviceHints(),this.manager.targetWasmThreads??1);
    if(this.manager.active!==params.model||(preferred!==undefined&&this.manager.capabilities?.active!==preferred)||this.manager.needsWasmThreadRefresh?.()){
@@ -670,7 +1061,16 @@ export class JobRunner{
     // be appended again, and checkpoints remain unchanged until commit().
     this.traceEvent(id,'window-start','asr',{window:index+1,totalWindows:windows.length,startSample:window.start,endSample:window.end,pcmSamples:window.end-window.start,committedWindows:this.job(id).nextWindow,backend:traceBackend(this.manager.capabilities?.active??this.state.backend)});
     let pcm:Float32Array;
-    if(session&&pipeline){
+    const profile=checkpoints?this.checkpointProfile(id):undefined;
+    // The first uncommitted window has no speculative reads yet. Later
+    // windows keep the normal prefetch ordering and cannot jump the queue.
+    const cachedWindow=checkpoints&&profile&&session&&index===initial.completedWindows?await checkpoints.loadWindow(profile,window.start,window.end):undefined;
+    if(cachedWindow){
+     const report=await inspectDecodedPcm(cachedWindow,{signal:this.abort!.signal,startSample:window.start,windowNumber:index+1,expectedSamples:window.end-window.start});
+     pcm=cachedWindow;
+     this.confirmReusedAttempt(id,'stream-window',index+1);
+     this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'window-pcm',artifactState:'reused',window:index+1,pcmQuality:report.quality});
+    }else if(session&&pipeline){
      const waitStarted=benchmarkNow(),prefetched=await pipeline.take(index);this.check();
      if(prefetched){
       const waitMs=benchmarkNow()-waitStarted;
@@ -681,7 +1081,10 @@ export class JobRunner{
        const prepared=prefetched.result.value;
        if(prepared.decoderId!==session.audio.decoderId)throw new Error('Устаревший буфер декодера.');
        this.resources.observePrefetch(prefetched.ready,waitMs);
+       this.reserveAttempt(id,'stream-window',index+1);
+       await this.persist(id);this.check();
        pcm=prepared.pcm;
+       this.finishAttempt(id,'stream-window',index+1);
        const fields={window:index+1,totalWindows:windows.length,startSample:window.start,endSample:window.end,decoderId:prepared.decoderId,attempt:1,committedWindows:this.job(id).nextWindow,strategy:'whole' as const};
        this.traceEvent(id,'stream-read-start','audio',{...fields,streamStage:'decode'});
        for(const event of prepared.events){
@@ -693,7 +1096,7 @@ export class JobRunner{
         }
        }
        this.traceEvent(id,'stream-pcm-check-start','audio',{...fields,streamStage:'pcm-check',pcmSamples:pcm.length});
-       this.traceEvent(id,'stream-pcm-check-end','audio',{...fields,streamStage:'pcm-check',pcmSamples:pcm.length,elapsedMs:prepared.validationMs});
+       this.traceEvent(id,'stream-pcm-check-end','audio',{...fields,streamStage:'pcm-check',pcmSamples:pcm.length,elapsedMs:prepared.validationMs,pcmQuality:prepared.report.quality});
        this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...addBenchmarkTiming(addBenchmarkTiming(b,'decodeMs',prepared.decodeMs),'pcmCheckMs',prepared.validationMs),audioPipeline:{...prev,preparedMs:prev.preparedMs+prepared.decodeMs+prepared.validationMs}}});
       }else{
        // Retire all lookahead on decoder failure. Reserve recovery only now,
@@ -704,11 +1107,22 @@ export class JobRunner{
      }else pcm=(await this.readRecoverableStreamWindow(id,session,file,window,index,windows.length)).pcm;
     }else if(audio instanceof Float32Array)pcm=audio.subarray(window.start,window.end);
     else throw new Error('Потоковый декодер недоступен.');
+    if(checkpoints&&profile&&session&&!cachedWindow){
+     await checkpoints.saveWindow(profile,window.start,window.end,pcm);
+     this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'window-pcm',artifactState:'saved',window:index+1});
+    }
+    const rawInputs=checkpoints?[profile,window.start,window.end,await checkpoints.pcmInput(pcm),params.model,params.language,'engine-0.1.1-transformers-4.3.1-asr-v1',...(this.job(id).windowPlan?[SEGMENTATION_CONTRACT]:[])]:undefined;
+    const raw=checkpoints&&rawInputs?await checkpoints.loadRaw('asr',rawInputs):undefined;
     this.set({operation:'Распознавание'});
     this.patch(id,{status:currentWindowLabel(windows,index)+' · сохранено '+index+' / '+windows.length+' окон · backend: '+(this.manager.capabilities?.active??this.state.backend)});
-    let result:TranscriptSegment[]|undefined,successfulAttemptMs=0;
-    for(let attempt=1;attempt<=MAX_ASR_WINDOW_ATTEMPTS;attempt++){
+    let result:TranscriptSegment[]|undefined=raw as TranscriptSegment[]|undefined,successfulAttemptMs=0;
+    if(raw!==undefined)this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'asr',artifactState:'reused',window:index+1});
+    let reservedAttempt:number|undefined;
+    if(raw===undefined)for(;;){
      this.check();
+     const resumedAttempt=reservedAttempt===undefined;
+     const attempt=reservedAttempt??this.reserveAttempt(id,'asr',index+1);
+     reservedAttempt=undefined;
      this.traceEvent(id,'window-attempt','asr',{window:index+1,totalWindows:windows.length,attempt,backend:traceBackend(this.manager.capabilities?.active??this.state.backend)});
      // Start only read-only lookahead; it cannot commit or reserve retries.
      // Overlap preparation with the mandatory metadata transaction as well as ASR.
@@ -727,6 +1141,15 @@ export class JobRunner{
      // Save the in-flight window metadata before invoking the Worker.
      // A tab crash can then be diagnosed without claiming a committed result.
      await this.timedMetadata(id);this.check();
+     // A reservation that survived a reload is still consumed. A second
+     // inference after interruption uses a fresh reduced-pressure Worker.
+     if(resumedAttempt&&attempt>1){
+      this.manager.forceSingleWasmThread=true;this.resources.restrictAfterRecovery();
+      const recoveryStarted=benchmarkNow();
+      const prepared=await this.manager.recover(params.model,true).finally(()=>this.perf(id,'workerRecovery',benchmarkNow()-recoveryStarted));this.check();
+      this.bench(id,b=>({...b,workerRecoveries:b.workerRecoveries+1}));
+      this.set({backend:prepared.backend});this.patch(id,{backend:prepared.backend});
+     }
      if(prefetchScheduledAt!==undefined){
       const leadMs=Math.max(0,benchmarkNow()-prefetchScheduledAt);
       this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...b,audioPipeline:{...prev,earlyDispatches:(prev.earlyDispatches??0)+1,preDispatchLeadMs:(prev.preDispatchLeadMs??0)+leadMs}}});
@@ -744,6 +1167,9 @@ export class JobRunner{
         const copyStarted=benchmarkNow();const {payload,reused}=payloadPool.acquire(pcm);dispatched=payload;
         this.perf(id,'pcmCopy',benchmarkNow()-copyStarted);
         this.bench(id,b=>({...b,memory:observePayload(b.memory,reused,payload.byteLength)}));
+        // A reservation is not a dispatched call. Capture the backend after
+        // any recovery initialization, immediately before actual invocation.
+        this.traceEvent(id,'asr-dispatched','asr',{window:index+1,totalWindows:windows.length,attempt,backend:traceBackend(attemptBackend)});
         return this.manager.transcribe(payload,false,()=>{},params.language);
        },{
         timeoutMs:this.asrIdleMs,pollMs:Math.min(1000,Math.max(5,this.asrIdleMs/4)),signal:this.abort!.signal,
@@ -755,7 +1181,7 @@ export class JobRunner{
       dispatched=undefined;
       successfulAttemptMs=benchmarkNow()-attemptMeasured;
       this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',successfulAttemptMs),attempts:b.attempts+1}));
-      this.traceEvent(id,'window-result','asr',{window:index+1,totalWindows:windows.length,attempt,elapsedMs:Date.now()-attemptStarted,segmentCount:result.length,backend:traceBackend(this.manager.capabilities?.active??this.state.backend)});
+      this.traceEvent(id,'window-result','asr',{window:index+1,totalWindows:windows.length,attempt,elapsedMs:Date.now()-attemptStarted,segmentCount:Array.isArray(result)?result.length:undefined,backend:traceBackend(this.manager.capabilities?.active??this.state.backend)});
       break;
      }catch(error){
       // A timed-out or rejected request may still own its dispatch buffer.
@@ -766,9 +1192,11 @@ export class JobRunner{
       this.traceEvent(id,'window-error','asr',{window:index+1,totalWindows:windows.length,attempt,elapsedMs:Date.now()-attemptStarted,errorKind:traceErrorKind(error),backend:traceBackend(attemptBackend)});
       this.check();
       this.backendPolicy.invalidate(params.model,params.language,attemptBackend);
+      if(this.manager.resourceBlocked)throw new WorkerDisposalError();
       if(!shouldRetryAsrWindow(error,attempt))throw error;
       if(traceErrorKind(error)==='worker'||(typeof error==='object'&&error!==null&&'code' in error&&(error.code==='gpu-device-lost'||error.code==='webgpu-device-lost')))this.resources.restrictAfterRecovery();
-      const next=attempt+1,wasmOnly=preferWasmAfterFailure(attemptBackend);
+      const next=this.reserveAttempt(id,'asr',index+1),wasmOnly=preferWasmAfterFailure(attemptBackend);
+      reservedAttempt=next;
       // A retry never increases compute pressure, and the rest of this run
       // stays at one WASM thread even when the user selects maximum.
       if(wasmOnly)this.manager.forceSingleWasmThread=true;
@@ -776,6 +1204,7 @@ export class JobRunner{
       this.patch(id,{status:`Ошибка окна ${index+1}/${windows.length} · восстановление Worker · попытка ${next}/${MAX_ASR_WINDOW_ATTEMPTS} · ${checkpointLabel(checkpointProgress(windows,index))}`,error:message(error)});
       // Throw on failed reinit instead of silently continuing on an unknown
       // backend. Explicit cancellation aborts before starting another window.
+      await this.persist(id);this.check();
       const recoveryStarted=benchmarkNow();
       const prepared=await this.manager.recover(params.model,wasmOnly).finally(()=>this.perf(id,'workerRecovery',benchmarkNow()-recoveryStarted));this.check();
       this.bench(id,b=>({...b,workerRecoveries:b.workerRecoveries+1}));
@@ -783,8 +1212,24 @@ export class JobRunner{
       this.patch(id,{backend:prepared.backend});
      }
     }
-    if(!result)throw new Error('Окно не вернуло результат распознавания.');
-    const segments=[...this.job(id).segments,...absoluteSegments(result,window)];
+    if(result===undefined)throw new Error('Окно не вернуло результат распознавания.');
+    // Outside Worker retry: a storage or validation failure must never
+    // automatically repeat a successful inference.
+    if(checkpoints&&rawInputs&&raw===undefined){
+     await checkpoints.saveRaw('asr',rawInputs,result);
+     this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'asr',artifactState:'saved',window:index+1});
+    }
+    this.check();
+    const rawQuality=inspectRawAsr(result,pcm);
+    if(rawQuality.invalidSegments>0){
+     this.traceEvent(id,'asr-quality','asr',{window:index+1,totalWindows:windows.length,asrQuality:rawQuality,errorKind:'inference'});
+     throw new AsrQualityError();
+    }
+    const owned=absoluteSegments(result,window),prior=this.job(id).segments;
+    const quality=inspectOwnedAsr(rawQuality,owned,prior,pcm.length);
+    this.traceEvent(id,'asr-quality','asr',{window:index+1,totalWindows:windows.length,asrQuality:quality});
+    const asrQuality=addAsrQuality(this.job(id).asrQuality,quality);
+    const segments=[...prior,...owned];
     const after=checkpointProgress(windows,index+1);
     if(streamed){
      this.set({operation:'Сохранение контрольной точки'});
@@ -794,7 +1239,14 @@ export class JobRunner{
      this.storageUi(id,'deferredMetadataWrites');this.check();
     }
     const checkpointStarted=benchmarkNow();
-    await this.commit(id,{segments,nextWindow:index+1,percent:after.percent,status:checkpointLabel(after)},segments);
+    const ledger=this.job(id).recoveryLedger;
+    const record=ledger?.operations.asr;
+    const recoveryLedger=ledger&&record?.unit===index+1&&!record.done?finishOperation(ledger,'asr',index+1):ledger;
+    await this.commit(id,{segments,nextWindow:index+1,percent:after.percent,status:checkpointLabel(after),recoveryLedger,asrQuality},segments);
+    if(checkpoints&&profile&&session){
+     try{await checkpoints.discardWindow(profile,window.start,window.end)}
+     catch{this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'window-pcm',artifactState:'cleanup-failed',window:index+1,errorKind:'storage'})}
+    }
     if(session)session.windows++;
     const checkpointMs=benchmarkNow()-checkpointStarted;
     const uniqueAudioSeconds=(window.end-(index===0?window.start:windows[index-1].end))/16000;
@@ -803,10 +1255,18 @@ export class JobRunner{
     this.traceEvent(id,'checkpoint-committed','checkpoint',{window:index+1,totalWindows:windows.length,committedWindows:index+1,elapsedMs:checkpointMs});
     this.check();
    }}finally{payloadPool.clear();await pipeline?.dispose()}
-   if(!this.job(id).segments.some(s=>s.text.trim()))throw new Error('Распознанного текста нет. Проверьте запись.');
+   // All windows may be valid even when no speech is recognized. Final QA
+   // records empty-text and suppresses the automatic empty download.
    await this.commit(id,{asrComplete:true,percent:100,status:'Текст готов и сохранён'});this.check();
+ }
+ private async runDiarization(id:string,audio:Float32Array):Promise<SpeakerTurns>{
+  for(;;){
+   const attempt=this.reserveAttempt(id,'diarization');await this.persist(id);this.check();
+   try{const turns=await this.runDiarizationAttempt(id,audio);this.finishAttempt(id,'diarization');return turns}
+   catch(error){this.check();if(this.manager.resourceBlocked)throw new WorkerDisposalError();if(!shouldRetryAsrWindow(error,attempt))throw error;this.resources.restrictAfterRecovery();this.manager.forceSingleWasmThread=true;}
   }
-  if(params.diarize&&!streamed){
+ }
+ private async runDiarizationAttempt(id:string,audio:Float32Array):Promise<SpeakerTurns>{
    this.set({operation:'Разделение говорящих'});
    this.traceEvent(id,'speaker-start','speaker');
    this.patch(id,{stage:'speakers',status:'Разделение говорящих. Текст уже доступен.',percent:null});await this.persist(id);this.check();
@@ -815,7 +1275,7 @@ export class JobRunner{
    this.manager.resourcePolicy=this.resources.policy();
    const speakerStarted=Date.now();let turns:Awaited<ReturnType<ModelManager['diarize']>>;
    const speakerMeasured=benchmarkNow();
-   try{turns=await this.manager.diarize(audio)}catch(error){this.traceEvent(id,'speaker-error','speaker',{elapsedMs:Date.now()-speakerStarted,errorKind:traceErrorKind(error),...ffmpegFailureFields(error)});throw error}
+   try{turns=await this.manager.diarize(audio)}catch(error){this.traceEvent(id,'speaker-error','speaker',{elapsedMs:Date.now()-speakerStarted,errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});throw error}
    finally{
     this.perf(id,'speakerPass',benchmarkNow()-speakerMeasured);
     const pass=this.manager.lastSpeakerPass;
@@ -824,33 +1284,37 @@ export class JobRunner{
    this.check();
    this.bench(id,b=>addBenchmarkTiming(b,'speakerMs',benchmarkNow()-speakerMeasured));
    this.traceEvent(id,'speaker-result','speaker',{elapsedMs:Date.now()-speakerStarted,segmentCount:turns.length});
-   const segments=this.job(id).segments;
+  return turns;
+ }
+ private async runSpeakerAssignment(id:string,turns:SpeakerTurns,duration:number,words?:AlignmentReport){
+   this.check();
+   const job=this.job(id),segments=job.segments;
+   if(!Array.isArray(turns)||turns.length>100000)throw new CheckpointIntegrityError();
    const alignmentStarted=benchmarkNow();let alignmentQueries=0,alignmentCandidates=0;
-   const aligned=alignSpeakers(segments,turns,(queries,candidates)=>{alignmentQueries=queries;alignmentCandidates=candidates}),speakerSegments=aligned.segments;
+   const observe=(queries:number,candidates:number)=>{alignmentQueries=queries;alignmentCandidates=candidates};
+   const wordResult=words?alignWordSpeakers(segments,turns,words,observe):undefined;
+   const aligned=wordResult??alignSpeakers(segments,turns,observe,duration),speakerSegments=aligned.segments;
+   if(job.wordSpeakerStats!==undefined&&(!wordResult||JSON.stringify(job.wordSpeakerStats)!==JSON.stringify(wordResult.wordStats)||JSON.stringify(job.speakerSegments)!==JSON.stringify(speakerSegments)))throw new CheckpointIntegrityError();
    this.bench(id,b=>{const prev=b.speakerPerformance??emptySpeakerPerformance();return {...b,speakerPerformance:{...prev,alignmentMs:prev.alignmentMs+benchmarkNow()-alignmentStarted,alignmentQueries:prev.alignmentQueries+alignmentQueries,alignmentCandidates:prev.alignmentCandidates+alignmentCandidates}}});
    const stats=aligned.stats;
    // Mapping diagnostics are numeric, contain no audio, speaker identifiers,
    // transcript text or source filename. ASR checkpoints remain untouched.
    this.traceEvent(id,'speaker-alignment','speaker',{segmentCount:stats.segments,unlabeled:stats.unlabeled,ambiguous:stats.ambiguous,uncovered:stats.uncovered,boundaryMatches:stats.boundaryMatches});
-   this.patch(id,{speakerSegments,diagnostics:stats,stage:stats.unlabeled?'partial':'done',status:stats.unlabeled?`Текст готов · без спикера: ${stats.unlabeled} из ${stats.segments}`:'Текст и спикеры готовы',percent:100});
-  }else this.patch(id,{stage:'done',status:streamed&&params.diarize?'Текст готов · потоковый режим без спикеров':'Текст готов',percent:100});
-  if(this.job(id).stage==='done')this.patch(id,{failure:undefined});
-  this.traceEvent(id,'job-complete','job',{committedWindows:this.job(id).nextWindow});
-  // Closing the FIFO slot is part of the successful terminal job commit.
-  this.patch(id,{queueOrder:undefined});
-  await this.persist(id);this.check();
-  this.set({operation:'Формирование TXT'});
-  // Browser download APIs cannot reliably report a blocked download.
-  try{this.export(id,params.diarize&&!streamed?'speakers':'plain');this.set({notice:'Автоскачивание TXT запрошено. Если файл не появился, используйте кнопки справа от записи.'})}catch(error){this.set({notice:'Используйте ручное скачивание TXT. '+message(error)})}
+   const patch:Partial<Job>={speakerSegments,diagnostics:stats,stage:'speakers',status:'Разметка сохранена · итоговая проверка',percent:100,finalizationPending:true};
+   if(wordResult){await this.commit(id,{...patch,wordSpeakerStats:wordResult.wordStats});this.check()}
+   else this.patch(id,patch);
  }
- cancel(){if(!this.state.busy)return;const audioCheck=this.state.operation.startsWith('Проверка аудио');this.cancelled=true;this.abort?.abort();if(!audioCheck)this.manager.cancel();if(!audioCheck)this.set({backend:'Не инициализировано'})}
+ cancel(){if(!this.state.busy)return;const audioCheck=this.state.operation.startsWith('Проверка аудио');this.cancelled=true;this.abort?.abort();if(!audioCheck)this.manager.cancel();if(!audioCheck)this.set({backend:'Не инициализировано'});if(this.manager.resourceBlocked)this.blockResources()}
  async prepare(model:WhisperId,wasmOnly=false){
-  if(this.state.busy)return;this.set({busy:true,operation:'Подготовка модели'});this.cancelled=false;
+  if(this.state.busy)return;
+  if(this.lifecycleBlocked){this.blockResources();return}
+  this.idleModelLease.cancel();this.set({busy:true,operation:'Подготовка модели'});this.cancelled=false;
   this.resources.beginRun();this.manager.forceSingleWasmThread=false;this.manager.resourcePolicy=this.resources.policy();
   try{await this.exclusive(async()=>{const prepared=await this.manager.prepare(model,{wasmOnly});this.set({backend:prepared.backend})})}catch(error){this.set({notice:message(error)})}
-  finally{this.manager.resourcePolicy=null;this.set({busy:false,operation:''});this.continuePending()}
+  finally{this.manager.resourcePolicy=null;this.set({busy:false,operation:''});if(this.lifecycleBlocked)this.blockResources();else{this.scheduleIdleRelease();this.continuePending()}}
  }
  async preloadSpeakers(){
+  if(this.lifecycleBlocked){this.blockResources();return}
   if(this.state.speakerDownload!=='idle')return;
   this.set({speakerDownload:'pending'});
   if(!this.state.busy)await this.drain();
@@ -865,18 +1329,36 @@ export class JobRunner{
     await this.manager.preloadSpeakers();
     this.set({backend:'Не инициализировано'});
    }
-  }catch(error){if(!this.cancelled)this.set({notice:message(error)})}
+  }catch(error){if(error instanceof WorkerDisposalError||this.manager.resourceBlocked)this.blockResources();else if(!this.cancelled)this.set({notice:message(error)})}
   finally{this.manager.resourcePolicy=null;this.set({speakerDownload:'idle',operation:''})}
  }
  exportDiagnostics(id:string){
   const job=this.job(id);
   this.diagnosticDownload(diagnosticReport(job),'iscribe_diagnostics_'+job.id.slice(0,8)+'.json');
  }
+ // Explicit private export, separate from anonymized diagnostic JSON.
+ async exportAlignment(id:string){
+  const job=await this.store.get(id,false),a=job?.alignmentCheckpoint;
+  if(!job||!job.asrComplete||!job.sourceFingerprint||!validateAlignmentCheckpoint(a))throw new Error('Сохранённое выравнивание отсутствует.');
+  const checkpoints=new CheckpointManager(this.store,id,job.sourceFingerprint);
+  if(a.segmentCount!==job.segments.length||a.language!==job.params.language||a.samples!==Math.round((job.duration??0)*16000)||a.transcriptFingerprint!==await checkpoints.transcriptInput(job.segments))throw new CheckpointIntegrityError();
+  const raw=await checkpoints.loadRaw('alignment',alignmentInputs(a));
+  if(!validateAlignmentReport(raw,job.segments,a.samples,a.language)||!alignmentMatches(a,raw))throw new CheckpointIntegrityError();
+  const blob=new Blob([JSON.stringify(alignmentExport(raw,job.segments),null,2)],{type:'application/json;charset=utf-8'});
+  const url=URL.createObjectURL(blob),link=document.createElement('a');
+  try{link.href=url;link.download='iscribe_word_alignment.json';document.body.appendChild(link);link.click()}
+  finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
+ }
  export(id:string,variant:'plain'|'time'|'speakers'){
-  const job=this.job(id);const segments:TranscriptSegment[]=variant==='speakers'?(job.speakerSegments??job.volatileSegments??job.segments):(job.volatileSegments??job.segments);
-  const text=formatTranscript(segments,{timestamps:variant!=='plain',diarize:variant==='speakers'});
+  const job=this.job(id);
+  if(variant!=='plain'&&job.finalQuality?.issues.includes('invalid-asr-rows'))throw new Error('Временные метки не прошли итоговую проверку. Скачайте обычный TXT.');
+  if(variant==='speakers'&&(!job.speakerSegments||job.finalQuality?.issues.some(x=>x==='speaker-text-mismatch'||x==='invalid-speaker-rows')))throw new Error('Проверенный результат со спикерами отсутствует. Скачайте обычный TXT.');
+  const segments:TranscriptSegment[]=variant==='speakers'?job.speakerSegments!:(job.volatileSegments??job.segments);
+  const rescue=variant==='plain'&&job.finalQuality?.status==='blocked'&&job.finalQuality.issues.includes('invalid-asr-rows');
+  const text=rescue?formatRecoveryText(segments):formatTranscript(segments,{timestamps:variant!=='plain',diarize:variant==='speakers'});
+  if(!text.trim())throw new Error('Текст для скачивания отсутствует.');
   const suffix=variant==='plain'?'text':variant==='time'?'time':'time_speakers';
-  const partial=!job.asrComplete||(variant==='speakers'&&job.stage!=='done');
+  const partial=!job.asrComplete||job.finalQuality?.status==='blocked'||(variant==='speakers'&&job.stage!=='done');
   this.download(text,job.name.replace(/\.[^.]+$/,'')+'_'+suffix+(partial?'_partial':'')+'.txt');
  }
 }

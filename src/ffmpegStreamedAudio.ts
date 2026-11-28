@@ -4,6 +4,8 @@ import {ffmpegWorkerAssets} from './ffmpegDecoder';
 import {allocateStreamDecoderId,type StreamedAudio,type StreamReadObserver} from './streamedAudio';
 import type {AudioWindow} from './recognitionProgress';
 import workerSource from './ffmpegStreamWorker.js?raw';
+import {WorkerRetirement} from './performance/resourceLifecycle';
+import {WorkerDisposalError} from './ml/activityWatchdog';
 import {FfmpegDecoderError,ffmpegFailure,safeExitCode,safeFfmpegDetails,type FfmpegStage} from './decoderDiagnostics';
 
 export const FFMPEG_MAX_WINDOW_SAMPLES=30*PCM_SAMPLE_RATE;
@@ -16,13 +18,13 @@ export function validateFfmpegWindow(window:AudioWindow,length:number):void{
   window.end<=window.start||window.end>length||window.end-window.start>FFMPEG_MAX_WINDOW_SAMPLES)
   throw new AudioValidationError(null,null,'invalid-window');
 }
-export function validateFfmpegWindowPcm(buffer:ArrayBuffer,expected:number):Float32Array{
+export function validateFfmpegWindowPcm(buffer:ArrayBuffer,expected:number,startSample=0):Float32Array{
  if(!Number.isSafeInteger(expected)||expected<1||expected>FFMPEG_MAX_WINDOW_SAMPLES||
   buffer.byteLength!==expected*Float32Array.BYTES_PER_ELEMENT)
   throw new AudioValidationError(null,null,'invalid-window');
  const pcm=new Float32Array(buffer);
  for(let i=0;i<pcm.length;i++)if(!Number.isFinite(pcm[i]))
-  throw new AudioValidationError(null,i,'invalid-sample');
+  throw new AudioValidationError(null,startSample+i,'invalid-sample');
  return pcm;
 }
 export async function openFfmpegStreamedAudio(file:File,signal?:AbortSignal):Promise<StreamedAudio>{
@@ -33,14 +35,19 @@ export async function openFfmpegStreamedAudio(file:File,signal?:AbortSignal):Pro
  let worker:Worker;
  try{worker=new Worker(source)}catch(error){URL.revokeObjectURL(source);throw error}
  let closed=false,reading=false,nextId=0,pending:Pending|undefined;
- const closeWith=(error:unknown)=>{
-  if(closed)return;
-  closed=true;signal?.removeEventListener('abort',abort);
-  worker.onmessage=null;worker.onerror=null;worker.onmessageerror=null;
-  worker.terminate();URL.revokeObjectURL(source);
-  const request=pending;pending=undefined;request?.reject(error);
+ const retirement=new WorkerRetirement();
+ let disposalError:WorkerDisposalError|undefined;
+ const closeWith=(error:unknown,propagate=false)=>{
+  if(!closed){
+   closed=true;signal?.removeEventListener('abort',abort);
+   worker.onmessage=null;worker.onerror=null;worker.onmessageerror=null;
+   const request=pending;pending=undefined;
+   try{retirement.terminate(worker)}catch{disposalError=new WorkerDisposalError()}
+   finally{URL.revokeObjectURL(source);request?.reject(disposalError??error)}
+  }
+  if(propagate&&disposalError)throw disposalError;
  };
- const close=()=>closeWith(new Error('Потоковый декодер FFmpeg закрыт.'));
+ const close=()=>closeWith(new Error('Потоковый декодер FFmpeg закрыт.'),true);
  const abort=()=>closeWith(signal?.reason??new DOMException('Отменено','AbortError'));
  worker.onerror=()=>closeWith(new FfmpegDecoderError('worker',pending?.stage??'open'));
  worker.onmessageerror=()=>closeWith(new FfmpegDecoderError('protocol',pending?.stage??'open'));
@@ -92,10 +99,10 @@ export async function openFfmpegStreamedAudio(file:File,signal?:AbortSignal):Pro
      elapsedMs:performance.now()-started,pcmSamples:reply.buffer.byteLength/4});
     signal?.throwIfAborted();
     if(closed)throw new Error('Потоковый декодер FFmpeg закрыт.');
-    const pcm=validateFfmpegWindowPcm(reply.buffer,window.end-window.start);
+    const pcm=validateFfmpegWindowPcm(reply.buffer,window.end-window.start,window.start);
     onProgress?.();return pcm;
    }finally{reading=false}
   }
   return {length,read,close,decoderId};
- }catch(error){closeWith(error);throw error}
+ }catch(error){closeWith(error,true);throw error}
 }

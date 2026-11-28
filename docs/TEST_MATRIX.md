@@ -207,3 +207,75 @@ DEC-04 iteration 2: Vitest 238/238, primary Playwright 16/16, standalone/web bui
 
 
 DEC runtime follow-up: main 918d0f1 local CI PASS (239 unit, 22 browser); real full FFmpeg decode exit 1 twice, root cause unknown. New bounded diagnostic categories and real synthetic MP3 browser test; revised candidate NOT TESTED. Strict decode/PCM policies unchanged.
+
+## PIPE-02 candidate gates
+- PCM-01 unique sample metrics across overlap; quiet/out-of-range finite audio unchanged; final callback cancellation — isolated logic partial PASS, Vitest NOT TESTED.
+- PCM-02 absolute index and exact coverage; full and stream failure retain checkpoints; prefetch evidence published at consumption — isolated logic partial PASS, integration NOT TESTED.
+- PCM-03 real recording decode quality, memory/time regression and local full gates — NOT TESTED.
+
+## PIPE-03 candidate gates
+- ORCH-01 ordered execution, dependency skips, failure/cancel, concurrent/duplicate rejection, export request/manual fallback — standalone controller tsc and 7/7 Node PASS, Vitest NOT TESTED.
+- ORCH-02 JobRunner integration: resume and preserve committed ASR, fail before dependent stages, deferred streaming gate, export and FIFO invariants — tests authored, NOT TESTED.
+- ORCH-03 exact stacked release local CI, real device regression and base reconciliation with decoder fix — NOT TESTED.
+
+## PIPE-04 candidate gates
+- CP-01 bounded chunk fingerprint, manifest publication, corruption, profile identity, raw JSON and cancellation — exact manager standalone tsc + 8/8 Node PASS; Vitest NOT TESTED.
+- CP-02 IndexedDB v1/v2->v3 migration, source contract, old reader rejection and job deletion; JobRunner commit failure/replay, invalid RAW and speaker cancellation — tests authored, NOT TESTED.
+- CP-03 real file:// SHA-256, storage quota, resumed stream window 41, rollback rehearsal and exact candidate local CI — NOT TESTED.
+
+## PIPE-05 candidate gates
+- REC-01 durable attempt/cycle arithmetic, shared retry cap, stale metadata, valid RAW at exhaustion, numeric export — exact standalone tsc + 8/8 Node PASS, Vitest NOT TESTED.
+- REC-02 JobStore and JobRunner fault injection, retry across reload, two-attempt split/whole stream path, reservation failure, Watchdog disposal, diarization and RAW replay — tests authored, NOT TESTED.
+- REC-03 exact release candidate local CI, reconciliation with #76, real-device fault/reload and performance acceptance — NOT TESTED.
+
+## PIPE-06 candidate gates
+- LIFE-01 model release decisions, idle lease expiry/cancel, idempotent retirement, failure latch — exact helper standalone tsc + 5/5 Node PASS; Vitest NOT TESTED.
+- LIFE-02 model and decoder ownership/cleanup, early release, queue pause and preservation, abort and recovery — integration tests authored, NOT TESTED.
+- LIFE-03 exact release candidate local CI, 10-file real-device RAM/VRAM regression, cache/idle latency, #76 reconciliation — NOT TESTED.
+
+## PIPE-07 candidate gates
+- VAD-01 framing/context, state carry, padding/merge, invalid results and map bounds — exact helper tsc + 6/6 Node synthetic checks PASS, Vitest NOT TESTED.
+- VAD-02 pinned model load/cache/runtime, stage fallback/cancel, RAW reuse, original ASR windows intact — tests authored, actual ONNX/browser/project NOT TESTED.
+- VAD-03 local mandatory CI, RU/EN labeled speech recall and quiet speech, boundary errors, memory/time, streaming compatibility and #76 reconciliation — NOT TESTED.
+
+## PIPE-08 candidate gates
+- SEG-01 geometry, exact overlap/full coverage, deterministic 1000 generated maps, legacy lock and corrupt plan rejection — exact planner/VAD strict tsc + 6/6 Node groups PASS; Vitest NOT TESTED.
+- SEG-02 immutable IndexedDB plan, publish before ASR, resume exact geometry after interruption with flags off, progress/diagnostics and boundary ownership — tests authored, NOT TESTED in full project.
+- SEG-03 real VAD/quiet speech, paired WER/boundary/RTF tests, local mandatory CI and #76 reconciliation — NOT TESTED.
+
+## PIPE-09 candidate gates
+- ASRQ-01 RAW/timestamp metrics, repeat and near-silence warnings, bounded analysis, atomic summary and redaction — exact helper strict tsc + 7/7 Node PASS; Vitest NOT TESTED.
+- ASRQ-02 local plain TXT WER normalization/edit distance/bounds/privacy — exact script 4/4 Node smoke PASS; Vitest NOT TESTED.
+- ASRQ-03 RAW replay/invalid metadata, JobRunner warning-preservation, JobStore transaction and full local CI — authored, NOT TESTED.
+- ASRQ-04 real paired WER, hallucination/quiet speech manual review, timing/RTF/memory and #76 reconciliation — NOT TESTED.
+
+## PIPE-10 candidate gates
+- ALIGN-01 exact CTC path, repeated symbols, word offsets, bounds, weak scores, immutable metadata and 200 exhaustive cases — strict standalone tsc + 7/7 Node PASS; Vitest NOT TESTED.
+- ALIGN-02 independent stage, RAW reuse, ordinary fallback, stale metadata and diagnostic privacy — project tests authored, NOT TESTED.
+- ALIGN-03 real RU/EN q8 model loading, output geometry/provider, word accuracy/coverage, resources, local mandatory CI and #76 reconciliation — NOT TESTED.
+
+## PIPE-11 candidate gates
+- SPK-11-01 word splits and original text partition, strict overlap/unknowns, source bounds, deterministic replay, summary/rollback — exact compiled helper + 6/6 Node synthetic checks PASS; Vitest NOT TESTED.
+- SPK-11-02 word result/RAW reuse, flags off, missing RAW and empty-map baseline, atomic speaker storage and diagnostic privacy — project tests authored, NOT TESTED.
+- SPK-11-03 real Pyannote/WeSpeaker and CTC, DER/word assignment coverage and accuracy, long input/memory, full mandatory local CI and #76 reconciliation — NOT TESTED. Streaming global identity research only.
+
+## PIPE-12 candidate gates
+- QUEUE-01 active preservation, high/normal FIFO, demotion, corrupt rank/control and revision/overflow — exact helper strict tsc + 5/5 Node PASS; Vitest NOT TESTED.
+- QUEUE-02 pause after current job, persisted priority/paused reload, explicit resume, remove without data loss, failed resume storage and retry, independent control — JobRunner/JobStore tests authored, NOT TESTED.
+- QUEUE-03 browser pause/reload and priority order, existing mandatory FIFO/ASR replay/worker failure isolation, five-recording actual queue, build/local CI and #76 reconciliation — NOT TESTED.
+
+## PIPE-13 candidate gates
+- FINAL-01 structural completion, invalid/empty output, timestamp advisory, speaker text partition, readback mismatch, privacy — exact helper strict tsc + 8/8 Node PASS; Vitest NOT TESTED.
+- FINAL-02 pending output replay after reload, storage failure pause, export failure/manual download without inference, empty text and recovery TXT — project tests authored, NOT TESTED.
+- FINAL-03 actual file downloads, local UI, complete local CI, readback overhead and #76 reconciliation — NOT TESTED.
+
+## PIPE-14 candidate gates
+- OBS-01 measured stage totals, unknown/interrupted time, failures, retries/artifact reuse, 6000-event bound and closed projection — exact helper strict tsc + 7/7 Node PASS; Vitest NOT TESTED.
+- OBS-02 durable resume, final export outcome persistence, diagnostics privacy, empty transcript warning and expandable UI — tests authored, full integration NOT TESTED.
+- OBS-03 real hardware/backend evidence and overhead, full mandatory local CI, previous model acceptance and #76 reconciliation — NOT TESTED.
+
+## PIPE-15 integrated release gates
+- RELEASE-01 verify all 16 stage heads as ancestors, base current, no unrelated workflow/dependency changes, exact final PR manifest — verify via GitHub compare and review.
+- RELEASE-02 #76 actual damaged-frame acceptance/rejection and overlapping change reconciliation — BLOCKED.
+- RELEASE-03 stable local mandatory CI, exact tested commit and standalone artifact — NOT TESTED (DNS).
+- RELEASE-04 real device T01–T15, paired quality and resource comparison, migration and rollback — NOT TESTED. See PIPE-15 release document.

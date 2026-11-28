@@ -5,16 +5,20 @@ import {SpeakerPassMeter,type SpeakerPassObservation} from '../performance/speak
 import type {ResourcePolicy} from '../performance/types';
 import {localWasmThreadEnvironment,resolveWasmThreads,validWasmConfiguration,type WasmThreadConfiguration} from '../performance/wasmThreads';
 import {MAX_ASR_WINDOW_SAMPLES,withActivityWatchdog,WorkerStalledError} from './activityWatchdog';
+import {WorkerRetirement} from '../performance/resourceLifecycle';
+import {VAD_BLOCK,VAD_MAX_SAMPLES} from './vad';
+import {ALIGNMENT_CONTRACT,ALIGNMENT_MAX_SEGMENTS,ALIGNMENT_MAX_TOKENS,segmentCrop,type AlignmentLanguage,type AlignmentSegment,type AlignmentReport,type AlignmentRow,type WordSpan} from './forcedAlignment';
 import {checkWhisperCache,recordWhisperCache,checkSpeakerCache,speakerRepos} from './cache';
 declare const __iscribeWasmBinary:ArrayBuffer;
-function createEngineWorker():Worker{
+function createEngineWorker(retirement:WorkerRetirement):Worker{
+ retirement.assertUsable();
  const worker=new EngineWorker();
  // This message arrives before the engine's init/preload message. Keep the
  // original buffer for replacement workers used by recovery and diarization.
  try{
   if(import.meta.env.MODE==='standalone')worker.postMessage({type:'iscribe:runtime-wasm',binary:__iscribeWasmBinary});
   return worker;
- }catch(error){worker.terminate?.();throw error}
+ }catch(error){retirement.terminate(worker);throw error}
 }
 
 export type WhisperId='whisper-tiny'|'whisper-small'|'whisper-large-v3';
@@ -37,6 +41,8 @@ export class ModelManager{
   this.initIdleMs=options.initIdleMs??DEFAULT_MODEL_INIT_IDLE_MS;
   this.speakerIdleMs=options.speakerIdleMs??DEFAULT_SPEAKER_IDLE_MS;
  }
+ private readonly retirement=new WorkerRetirement();
+ get resourceBlocked():boolean{return this.retirement.blocked}
  private client:EngineClient|null=null;
  private asrWorker:Worker|null=null;
  // Always clear references first and terminate the owned Worker even if
@@ -45,12 +51,12 @@ export class ModelManager{
   const client=this.client,worker=this.asrWorker;
   this.client=null;this.asrWorker=null;this.active=null;this.capabilities=null;
   this.sessionWasmThreads=null;this.wasmThreadConfiguration=null;
-  try{client?.dispose()}finally{worker?.terminate?.()}
+  try{client?.dispose()}finally{this.retirement.terminate(worker)}
  }
  releaseIdle():boolean{
   if(this.busy||(!this.client&&!this.asrWorker))return false;
   ++this.generation;
-  try{this.disposeAsr();return true}finally{this.phase('idle',null,null)}
+  try{this.disposeAsr();return true}finally{this.phase(this.resourceBlocked?'error':'idle',null,null)}
  }
  private busy=false;
  private speakerWorker:Worker|null=null;
@@ -78,6 +84,7 @@ export class ModelManager{
  onProgress:(text:string,percent:number|null)=>void=()=>{};
  async cached(id:WhisperId){return checkWhisperCache(repos[id])}
  async prepare(id:WhisperId,options:{wasmOnly?:boolean;backend?:BackendId}={}):Promise<{cached:boolean,backend:string}>{
+  this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
   const required=options.wasmOnly?'wasm':options.backend;
   const targetThreads=this.targetWasmThreads;
@@ -111,7 +118,7 @@ export class ModelManager{
    progress('initializing');
    this.onProgress(cachedBefore?'Инициализация модели из сохранённых файлов…':'Подготовка и проверка файлов модели…',null);
    client=new EngineClient(()=>{
-    const worker=createEngineWorker();this.asrWorker=worker;
+    const worker=createEngineWorker(this.retirement);this.asrWorker=worker;
     worker.addEventListener('message',(event:MessageEvent<unknown>)=>{
      const d=event.data;
      if(generation!==this.generation||expired||!d||typeof d!=='object'||!('type' in d))return;
@@ -168,6 +175,7 @@ export class ModelManager{
   }finally{initHeartbeat=null;if(generation===this.generation){this.busy=false;this.preparingId=null}}
  }
  async recover(id:WhisperId,wasmOnly:boolean):Promise<{cached:boolean,backend:BackendId}>{
+  this.retirement.assertUsable();
   // A failed inference worker must be discarded; ONNX session and pending
   // requests in that worker are not safe to reuse on the next attempt.
   if(this.busy)throw new Error('Невозможно восстановить Worker во время другой операции.');
@@ -183,6 +191,7 @@ export class ModelManager{
   return {segmentation,embedding};
  }
  async preloadSpeakers(){
+  this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
   this.disposeAsr();
   this.busy=true;const generation=++this.generation;
@@ -190,7 +199,7 @@ export class ModelManager{
   let createdWorker:Worker|null=null,stopped=false;
   const requestId='speakers-'+generation;
   try{
-   const worker=createEngineWorker();createdWorker=worker;this.speakerWorker=worker;
+   const worker=createEngineWorker(this.retirement);createdWorker=worker;this.speakerWorker=worker;
    await withActivityWatchdog(heartbeat=>new Promise<void>((resolve,reject)=>{
     this.rejectPreload=reject;
     worker.addEventListener('error',()=>reject(new Error('Worker загрузки моделей говорящих завершился с ошибкой.')));
@@ -210,7 +219,7 @@ export class ModelManager{
     });
     worker.postMessage({type:'iscribe:wasm-threads',requested:this.targetWasmThreads});
     worker.postMessage({type:'iscribe:preload',requestId});
-   }),{timeoutMs:this.speakerIdleMs,pollMs:Math.min(1000,Math.max(5,this.speakerIdleMs/4)),onTimeout:()=>{stopped=true;createdWorker?.terminate();this.rejectPreload?.(new WorkerStalledError())}});
+   }),{timeoutMs:this.speakerIdleMs,pollMs:Math.min(1000,Math.max(5,this.speakerIdleMs/4)),onTimeout:()=>{stopped=true;this.retirement.terminate(createdWorker);this.rejectPreload?.(new WorkerStalledError())}});
    if(generation!==this.generation)throw new Error('Операция отменена.');
    const cached=await this.speakersCached();
    if(!cached.segmentation||!cached.embedding)throw new Error('Не подтверждён полный кеш обеих моделей говорящих. Повторите загрузку; проверьте свободное место браузера.');
@@ -218,11 +227,14 @@ export class ModelManager{
    return cached;
   }catch(error){if(generation===this.generation)this.phase('error',null,null);throw error}
   finally{
-   stopped=true;createdWorker?.terminate();if(this.speakerWorker===createdWorker){this.speakerWorker=null;this.rejectPreload=null}
-   if(generation===this.generation)this.busy=false;
+   stopped=true;try{this.retirement.terminate(createdWorker)}finally{
+    if(this.speakerWorker===createdWorker){this.speakerWorker=null;this.rejectPreload=null}
+    if(generation===this.generation){this.busy=false;if(this.resourceBlocked)this.phase('error',null,null)}
+   }
   }
  }
  async transcribe(audio:Float32Array,diarize:boolean,onPartial:(segments:TranscriptSegment[])=>void,language:'ru'|'en'='ru'):Promise<TranscriptSegment[]>{
+  this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
   if(!this.client||!this.active)throw new Error('Сначала скачайте и выберите модель.');
   // An unintended whole-recording transfer would duplicate tens/hundreds
@@ -240,7 +252,120 @@ export class ModelManager{
   }catch(error){if(generation===this.generation)this.phase('error');throw error}
   finally{if(generation===this.generation)this.busy=false}
  }
+ // Experimental full-PCM pass. Reuse the auxiliary Worker ownership and
+ // cancellation path; never overlap VAD with an initialized Whisper session.
+ async detectSpeech(audio:Float32Array,signal:AbortSignal):Promise<unknown>{
+  this.retirement.assertUsable();signal.throwIfAborted();
+  if(this.busy||!Number.isSafeInteger(audio.length)||audio.length<1||audio.length>VAD_MAX_SAMPLES)throw new Error('VAD unavailable');
+  this.disposeAsr();this.busy=true;const generation=++this.generation;
+  this.phase('initializing',null,null);
+  let worker:Worker|null=null,accepting=true;
+  const requestId='vad-'+generation;
+  try{
+   worker=createEngineWorker(this.retirement);this.speakerWorker=worker;
+   const owned=worker;
+   const result=await withActivityWatchdog(heartbeat=>new Promise<unknown>((resolve,reject)=>{
+    this.rejectPreload=reject;
+    let offset=0,awaiting:'ready'|'next'|'result'='ready';
+    const sendBlock=()=>{
+     signal.throwIfAborted();
+     const block=audio.slice(offset,offset+VAD_BLOCK);
+     offset+=block.length;const final=offset===audio.length;
+     awaiting=final?'result':'next';
+     owned.postMessage({type:'iscribe:vad-block',requestId,audio:block,final},[block.buffer]);
+    };
+    owned.addEventListener('error',()=>reject(new Error('VAD Worker unavailable')));
+    owned.addEventListener('messageerror',()=>reject(new Error('VAD Worker protocol')));
+    owned.addEventListener('message',(event:MessageEvent<unknown>)=>{
+     const d=event.data;
+     if(!accepting||generation!==this.generation||signal.aborted||!d||typeof d!=='object'||!('requestId' in d)||d.requestId!==requestId||!('type' in d))return;
+     try{
+      if(d.type==='iscribe:vad-progress'){heartbeat();return}
+      if(d.type==='iscribe:vad-error')throw new Error('VAD inference unavailable');
+      if(d.type==='iscribe:vad-ready'&&awaiting==='ready'||d.type==='iscribe:vad-next'&&awaiting==='next'){heartbeat();sendBlock();return}
+      if(d.type==='iscribe:vad-result'&&awaiting==='result'&&'report' in d){accepting=false;heartbeat();resolve(d.report);return}
+      throw new Error('VAD Worker protocol');
+     }catch(error){accepting=false;reject(error)}
+    });
+    owned.postMessage({type:'iscribe:vad-start',requestId,samples:audio.length});
+   }),{signal,timeoutMs:this.initIdleMs,pollMs:Math.min(1000,Math.max(5,this.initIdleMs/4)),onTimeout:()=>{accepting=false;this.retirement.terminate(owned)}});
+   signal.throwIfAborted();if(generation!==this.generation)throw new Error('Отменено.');
+   this.phase('idle',null,null);return result;
+  }finally{
+   accepting=false;
+   try{this.retirement.terminate(worker)}finally{
+    if(this.speakerWorker===worker){this.speakerWorker=null;this.rejectPreload=null}
+    if(generation===this.generation){this.busy=false;this.phase(this.resourceBlocked?'error':'idle',null,null)}
+   }
+  }
+ }
+ // Experimental word-timing pass. One auxiliary Worker, one PCM slice,
+ // and one outstanding request; never run concurrently with Whisper.
+ async alignSpeech(audio:Float32Array,segments:readonly AlignmentSegment[],language:AlignmentLanguage,signal:AbortSignal):Promise<AlignmentReport>{
+  this.retirement.assertUsable();signal.throwIfAborted();
+  if(this.busy||!(audio instanceof Float32Array)||!audio.length||audio.length>3600*16000||segments.length>ALIGNMENT_MAX_SEGMENTS)throw new Error('Alignment unavailable');
+  const rows:AlignmentRow[]=[];
+  const report=():AlignmentReport=>({revision:1,contract:ALIGNMENT_CONTRACT,language,samples:audio.length,segmentCount:segments.length,rows});
+  const crops=segments.map(s=>s.text.length<=4096?segmentCrop(s,audio.length):null);
+  if(!crops.some(Boolean))return report();
+  this.disposeAsr();this.busy=true;const generation=++this.generation;
+  this.phase('initializing',null,null);
+  let worker:Worker|null=null,accepting=true;
+  const requestId='align-'+generation;
+  try{
+   worker=createEngineWorker(this.retirement);this.speakerWorker=worker;
+   const owned=worker;
+   const result=await withActivityWatchdog((heartbeat,beginStage)=>new Promise<AlignmentReport>((resolve,reject)=>{
+    this.rejectPreload=reject;
+    let index=0,awaiting:'ready'|'segment'|'finish'='ready',current=-1,processedSamples=0,wordCount=0;
+    const finish=()=>{awaiting='finish';owned.postMessage({type:'iscribe:align-finish',requestId})};
+    const send=()=>{
+     signal.throwIfAborted();
+     while(index<crops.length){
+      const i=index++,crop=crops[i];
+      if(!crop)continue;
+      if(processedSamples+crop.end-crop.start>audio.length*2||wordCount>=50000){finish();return}
+      const block=audio.slice(crop.start,crop.end);processedSamples+=block.length;
+      awaiting='segment';current=i;
+      owned.postMessage({type:'iscribe:align-segment',requestId,index:i,startSample:crop.start,text:segments[i].text,audio:block},[block.buffer]);return;
+     }
+     finish();
+    };
+    owned.addEventListener('error',()=>{accepting=false;reject(new Error('Alignment Worker unavailable'))});
+    owned.addEventListener('messageerror',()=>{accepting=false;reject(new Error('Alignment Worker protocol'))});
+    owned.addEventListener('message',(event:MessageEvent<unknown>)=>{
+     const d=event.data;
+     if(!accepting||generation!==this.generation||signal.aborted||!d||typeof d!=='object'||!('requestId' in d)||d.requestId!==requestId||!('type' in d))return;
+     try{
+      if(d.type==='iscribe:align-progress'&&awaiting==='ready'){heartbeat();return}
+      if(d.type==='iscribe:align-error')throw new Error('Alignment inference unavailable');
+      if(d.type==='iscribe:align-ready'&&awaiting==='ready'){beginStage(5*60*1000);send();return}
+      if(d.type==='iscribe:align-result'&&awaiting==='segment'&&'index' in d&&d.index===current&&'words' in d){
+       if(d.words!==null){
+        if(!Array.isArray(d.words)||!d.words.length||d.words.length>ALIGNMENT_MAX_TOKENS||wordCount+d.words.length>50512)throw new Error('Invalid alignment result');
+        rows.push({index:current,words:d.words as WordSpan[]});wordCount+=d.words.length;
+       }
+       heartbeat();this.onProgress('Уточнение таймкодов: '+(current+1)+' / '+segments.length,(current+1)/segments.length*100);
+       send();return;
+      }
+      if(d.type==='iscribe:align-finished'&&awaiting==='finish'){accepting=false;heartbeat();resolve(report());return}
+      throw new Error('Alignment Worker protocol');
+     }catch(error){accepting=false;reject(error)}
+    });
+    owned.postMessage({type:'iscribe:align-start',requestId,language});
+   }),{signal,timeoutMs:this.initIdleMs,pollMs:Math.min(1000,Math.max(5,this.initIdleMs/4)),onTimeout:()=>{accepting=false;this.retirement.terminate(owned)}});
+   signal.throwIfAborted();if(generation!==this.generation)throw new Error('Отменено.');
+   return result;
+  }finally{
+   accepting=false;
+   try{this.retirement.terminate(worker)}finally{
+    if(this.speakerWorker===worker){this.speakerWorker=null;this.rejectPreload=null}
+    if(generation===this.generation){this.busy=false;this.phase(this.resourceBlocked?'error':'idle',null,null)}
+   }
+  }
+ }
  async diarize(audio:Float32Array):Promise<SpeakerTurn[]>{
+  this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
   this.lastSpeakerPass=null;
   if(!Number.isSafeInteger(audio.length)||audio.length<1||audio.length>3600*16000)throw new Error('Некорректный размер PCM для диаризации.');
@@ -251,11 +376,11 @@ export class ModelManager{
   this.phase('diarizing',null,null);
   let worker:Worker|null=null,stopped=false;
   try{
-   worker=createEngineWorker();this.speakerWorker=worker;const requestId='speakers-'+generation;
+   worker=createEngineWorker(this.retirement);this.speakerWorker=worker;const requestId='speakers-'+generation;
    const turns=await withActivityWatchdog(heartbeat=>new Promise<SpeakerTurn[]>((resolve,reject)=>{
     this.rejectPreload=reject;
-    worker!.addEventListener('error',()=>reject(new Error('Worker диаризации завершился с ошибкой. Текст сохранён.')));
-    worker!.addEventListener('messageerror',()=>reject(new Error('Ошибка сообщения Worker диаризации.')));
+    worker!.addEventListener('error',()=>reject(Object.assign(new Error('Worker диаризации завершился с ошибкой. Текст сохранён.'),{code:'worker-failed'})));
+    worker!.addEventListener('messageerror',()=>reject(Object.assign(new Error('Ошибка сообщения Worker диаризации.'),{code:'worker-failed'})));
     worker!.addEventListener('message',(event:MessageEvent<unknown>)=>{
      const d=event.data;if(stopped||!d||typeof d!=='object'||!('type' in d)||generation!==this.generation)return;
      if(d.type==='iscribe:wasm-thread-config'){
@@ -277,20 +402,21 @@ export class ModelManager{
     });
     worker!.postMessage({type:'iscribe:wasm-threads',requested});
     meter.observation.transfer=postSpeakerAudio(worker!,{type:'iscribe:speakers',requestId,audio});
-   }),{timeoutMs:this.speakerIdleMs,pollMs:Math.min(1000,Math.max(5,this.speakerIdleMs/4)),onTimeout:()=>{stopped=true;worker?.terminate();this.rejectPreload?.(new WorkerStalledError())}});
+   }),{timeoutMs:this.speakerIdleMs,pollMs:Math.min(1000,Math.max(5,this.speakerIdleMs/4)),onTimeout:()=>{stopped=true;this.retirement.terminate(worker);this.rejectPreload?.(new WorkerStalledError())}});
    if(generation!==this.generation)throw new Error('Операция отменена.');
    meter.finish(true,performance.now());this.phase('idle',null,null);
    return turns;
   }catch(error){meter.finish(false,performance.now());if(generation===this.generation)this.phase('error',null,null);throw error}
-  finally{stopped=true;worker?.terminate();if(this.speakerWorker===worker){this.speakerWorker=null;this.rejectPreload=null}if(generation===this.generation)this.busy=false}
+  finally{stopped=true;try{this.retirement.terminate(worker)}finally{if(this.speakerWorker===worker){this.speakerWorker=null;this.rejectPreload=null}if(generation===this.generation){this.busy=false;if(this.resourceBlocked)this.phase('error',null,null)}}}
  }
  cancel(){
   if(this.preparingId)this.onWhisperProgress(this.preparingId,{phase:'cancelled'});this.preparingId=null;++this.generation;
   this.rejectPreload?.(new Error('Операция отменена.'));this.rejectPreload=null;
   const speaker=this.speakerWorker;this.speakerWorker=null;
-  try{speaker?.terminate()}finally{
-   try{this.disposeAsr()}catch{/* Owned Worker was terminated; cancellation must settle. */}
-   finally{this.busy=false;this.phase('cancelled',null,null)}
+  try{this.retirement.terminate(speaker)}catch{/* Failure is latched; cancellation must settle. */}
+  finally{
+   try{this.disposeAsr()}catch{/* Termination failure is latched; do not throw from UI cancellation. */}
+   finally{this.busy=false;this.phase(this.resourceBlocked?'error':'cancelled',null,null)}
   }
  }
 }

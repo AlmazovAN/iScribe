@@ -3,8 +3,10 @@ import type {Job} from './jobs';
 import {usesStreamedAudio} from './audio';
 import {isRunning,audioWindows} from './jobs';
 import {checkpointProgress} from './recognitionProgress';
+import {validateSpeechPlan} from './speechSegmentation';
 import {formatTime} from './formatTranscript';
-export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,onPreview,queuePosition}:{job:Job;active:boolean;onStart:(id:string)=>void;onExport:(id:string,variant:'plain'|'time'|'speakers')=>void;onTrash:(id:string)=>void;onPreview:(id:string)=>void;queuePosition?:number}){
+import {queuePriority,type QueuePriority} from './queueManager';
+export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,onPreview,queuePosition,onPriority}:{job:Job;active:boolean;onStart:(id:string)=>void;onExport:(id:string,variant:'plain'|'time'|'speakers')=>void;onTrash:(id:string)=>void;onPreview:(id:string)=>void;queuePosition?:number;onPriority?:(id:string,priority:QueuePriority)=>void}){
  const queued=queuePosition!==undefined&&!active,running=isRunning(job.stage);
  const textSegments=job.volatileSegments??job.segments;
  const hasText=useMemo(()=>textSegments.some(s=>s.text.trim()),[textSegments]);
@@ -13,9 +15,10 @@ export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,on
  const streamed=usesStreamedAudio(job.size);
  const duration=job.duration,validDuration=typeof duration==='number'&&Number.isFinite(duration)&&duration>0&&(streamed||duration<=3600);
  const samples=validDuration?Math.round(duration*16000):0;
- const windows=useMemo(()=>Number.isSafeInteger(samples)&&(!streamed||Math.ceil(samples/(25*16000))<=job.size)
-  ?audioWindows(samples,streamed):[],[samples,streamed,job.size]);
- const progress=windows.length?checkpointProgress(windows,Math.min(job.nextWindow,windows.length)):null;
+ const windows=useMemo(()=>job.windowPlan!==undefined
+  ?(validateSpeechPlan(job.windowPlan,samples)?job.windowPlan.windows:[])
+  :Number.isSafeInteger(samples)&&(!streamed||Math.ceil(samples/(25*16000))<=job.size)?audioWindows(samples,streamed):[],[samples,streamed,job.size,job.windowPlan]);
+ const progress=windows.length&&Number.isInteger(job.nextWindow)&&job.nextWindow>=0&&job.nextWindow<=windows.length?checkpointProgress(windows,job.nextWindow):null;
  const retry=job.stage==='partial'||job.stage==='error'||job.stage==='interrupted'||job.stage==='cancelled';
  const status=
   active&&queuePosition!==undefined&&job.stage!=='recognizing'&&!job.asrComplete?'Ожидание окружения':
@@ -44,6 +47,7 @@ export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,on
     {queuePosition!==undefined&&<span className="file-queue-number" aria-label={'Место в очереди: '+queuePosition}>{queuePosition}</span>}
     <strong>{status}</strong>
     <span className="file-model">{job.params.model.replace('whisper-','Whisper ')}</span>
+    {queuePosition!==undefined&&job.queuePriority==='high'&&<small>Высокий приоритет</small>}
    </div>
    {detail&&status!==detail&&<span className="file-state-detail" role="status" aria-live="polite">{detail}</span>}
    {hasMeter&&<>
@@ -56,9 +60,10 @@ export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,on
      <progress max={100} value={job.stage==='speakers'?job.percent??undefined:progress?.percent} aria-label={`Обработка ${job.name}`}/>
     </div>
    </>}
-   <small>{job.params.language}{job.backend?' · '+job.backend:''}{job.decoderIdentity?' · '+(job.decoderIdentity.kind==='ffmpeg'?'FFmpeg':job.decoderIdentity.route==='windowed'?'MediaBunny':'Web Audio'):''}{!job.asrComplete&&hasText?' · промежуточный текст':''}</small>
+   <small>{job.params.language}{job.backend?' · '+job.backend:''}{job.decoderIdentity?' · '+(job.decoderIdentity.kind==='ffmpeg'?'FFmpeg':job.decoderIdentity.route==='windowed'?'MediaBunny':'Web Audio'):''}{job.windowPlan?' · адаптивные окна':''}{!job.asrComplete&&hasText?' · промежуточный текст':''}</small>
   </div>
   <div className="file-actions">
+   {queued&&onPriority&&<button type="button" className="secondary" aria-pressed={job.queuePriority==='high'} title="Изменить приоритет ожидающей записи" onClick={()=>onPriority(job.id,queuePriority(job.queuePriority)==='high'?'normal':'high')}>{job.queuePriority==='high'?'Обычный приоритет':'Повысить приоритет'}</button>}
    {(!active&&!running&&(!queued||job.stage==='interrupted')&&(job.stage==='waiting'||retry))&&<button className="start" onClick={()=>onStart(job.id)}>{job.asrComplete?'Повторить спикеров':job.nextWindow>0?'Продолжить':'Начать'}</button>}
    <button disabled={!hasText} onClick={()=>onExport(job.id,'plain')}>Скачать TXT</button>
    <button disabled={!hasText} onClick={()=>onExport(job.id,'time')}>TXT + time</button>
