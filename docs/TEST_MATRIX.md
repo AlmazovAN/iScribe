@@ -234,3 +234,7 @@ Added simulated manager test for maximum-mode adapter hint and session reuse. Lo
 
 ## ENGINE-02
 Added transform unit tests; local gates and hardware NOT TESTED. Compare baseline and #encoder-capture=1 on identical new jobs. Do not enable by default.
+
+
+### ENGINE-02 implementation
+Added comparison against pinned Whisper timestamp processor, mock GPU output ownership/failure cleanup, bounded per-window observations. Local CI and physical hardware NOT TESTED.
