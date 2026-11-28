@@ -72,17 +72,17 @@ export function pipelineObservationReport(value:PipelineObservations|undefined){
  if(!value||value.revision!==1)return null;
  const stages=PIPELINE_STAGES.map(stage=>{
   const s=value.stages?.[stage];
-  if(!s)return {stage,starts:0,outcomes:{},timed:0,totalMs:null,maxMs:null};
-  const timed=count(s.timed);
-  return {stage,starts:count(s.starts),outcomes:Object.fromEntries(OUTCOMES.map(k=>[k,count(s.outcomes?.[k])])),timed,
-   totalMs:timed?ms(s.totalMs):null,maxMs:timed?ms(s.maxMs):null};
+  const timed=count(s?.timed);
+  const outcomes=Object.fromEntries(OUTCOMES.map(k=>[k,count(s?.outcomes?.[k])])) as Record<Outcome,number>;
+  return {stage,starts:count(s?.starts),outcomes,timed,totalMs:timed?ms(s?.totalMs):null,maxMs:timed?ms(s?.maxMs):null};
  });
  const artifacts=Object.fromEntries(ARTIFACTS.map(k=>{const a=value.artifacts?.[k];return [k,{saved:count(a?.saved),reused:count(a?.reused),cleanupFailed:count(a?.cleanupFailed)}]}));
  const recovery=Object.fromEntries(OPERATIONS.map(k=>{const r=value.recovery?.[k];return [k,{reserved:count(r?.reserved),retryReserved:count(r?.retryReserved),exhausted:count(r?.exhausted)}]}));
  const failure=value.lastFailure;
  return {revision:1,scope:'observed-and-checkpointed-since-pipe14',runs:count(value.runs),stages,artifacts,recovery,
   stageFailures:Object.fromEntries(ERRORS.map(k=>[k,count(value.stageFailures?.[k])])),
-  asrAttemptsByInitializedBackend:Object.fromEntries(BACKENDS.map(k=>[k,count(value.asrAttempts?.[k])])),
+  asrAttemptsByInitializedBackend:Object.fromEntries(BACKENDS.map(k=>[k,count(value.asrAttempts?.[k])])) as Record<Backend,number>,
+  resourceMeasurementLimits:{cpuUtilizationPercent:null,gpuUtilizationPercent:null,systemRamBytes:null,gpuMemoryBytes:null,wasmMemoryBytes:null,operatorExecution:null},
   lastStage:inList(PIPELINE_STAGES,value.lastStage)?value.lastStage:null,lastOutcome:value.lastOutcome==='running'||inList(OUTCOMES,value.lastOutcome)?value.lastOutcome:null,
   unfinishedStage:inList(PIPELINE_STAGES,value.openStage)?value.openStage:null,
   lastStageFailure:failure&&inList(PIPELINE_STAGES,failure.stage)&&inList(ERRORS,failure.kind)?{stage:failure.stage,kind:failure.kind}:null,
