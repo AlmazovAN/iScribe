@@ -45,6 +45,13 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
  const data=event.data;
  if(data&&typeof data==='object'&&'type' in data){
   if(data.type==='iscribe:gpu-profile-enable'){enableGpuProfiling();return}
+  if(data.type==='iscribe:gpu-power-preference'){
+   if(!threadsConfigured&&'preference' in data&&data.preference==='high-performance')try{
+    const gpu=env.backends.onnx.webgpu;
+    if(gpu)gpu.powerPreference='high-performance';
+   }catch{/* Advisory hint only; retain normal backend selection. */}
+   return;
+  }
   if(data.type==='iscribe:gpu-profile-begin'&&'id' in data&&typeof data.id==='number'){
    gpuSample=gpuProfiling?{id:data.id,value:emptyGpuKernelSample()}:null;return;
   }

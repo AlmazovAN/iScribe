@@ -154,3 +154,7 @@ Max mode may trial a second bounded PCM slot when the browser memory hint is 8 t
 
 ## GPU-MAX-01
 Optional GPU kernel callback aggregates now flow from the actual ASR worker to job diagnostic JSON. Default builds remain unprofiled unless opted in at launch.
+
+
+## GPU-MAX-02
+GPU-MAX-02 requests advisory high-performance WebGPU adapter selection before new ASR worker initialization in effective max mode; resident sessions remain unchanged.
