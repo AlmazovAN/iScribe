@@ -131,3 +131,7 @@ Exact installed 4.3.1 bundle anchor unverified; if absent transform is skipped w
 
 ### ENGINE-02 implementation
 Encoder residency is experimental; enable only with #encoder-gpu=1, not graph capture simultaneously. Unsupported distribution anchor leaves GPU option inactive. Encoder prepare elapsed time includes host and GPU work. Standalone WASM remains single-threaded; Transformers serializes ONNX sessions. Actual speed, resource utilization and quality NOT TESTED.
+
+
+## ENGINE-03
+Opt-in #backend-compare=1 runs the first four identical full-decoded windows on WASM then WebGPU, fresh session per backend, no transcript/checkpoint commits or speaker pass. Export benchmark.backendComparison; initialization separate, text equality only, first window cold, no automatic winner. Fast timestamp experiment disabled by default after regression. Decoder evidence optional. Local gates/hardware NOT TESTED.
