@@ -404,6 +404,15 @@ Check 'CI-09 only legacy PRs never integrate automatically' {
     finally { $script:Inventory=$saved }
 }
 
+
+Check 'CI-09 synthetic decoder evidence uses only bounded known tokens' {
+    Equal (ConvertTo-SafeLogLine 'ISCRIBE_DEC_SYNTHETIC_V1 index=1 message=error while decoding audio frame') 'DEC synthetic stderr 1: error while decoding audio frame'
+    Equal (ConvertTo-SafeLogLine '··ISCRIBE_DEC_SYNTHETIC_V1 index=4 message=unknownword invalid data found') 'DEC synthetic stderr 4: unknownword invalid data found'
+    Equal (ConvertTo-SafeLogLine 'ISCRIBE_DEC_SYNTHETIC_V1 index=4 message=private raw filename') $null
+    Equal (ConvertTo-SafeLogLine 'ISCRIBE_DEC_SYNTHETIC_V1 index=4 message=error token=secret') $null
+    Equal (ConvertTo-SafeLogLine ('ISCRIBE_DEC_SYNTHETIC_V1 index=1 message='+('error '*48)+'error')) $null
+}
+
 Write-Host "CI-06 OFFLINE: $script:Pass passed, $script:Fail failed"
 if ($script:Fail -ne 0) { exit 1 }
 exit 0
