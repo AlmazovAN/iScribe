@@ -61,7 +61,7 @@ export function observePipeline(previous:PipelineObservations|undefined,e:Event)
   const op=e.recoveryOperation,r=p.recovery[op]??{reserved:0,retryReserved:0,exhausted:0};
   return {...p,recovery:{...p.recovery,[op]:e.code==='recovery-reserved'?{...r,reserved:inc(r.reserved),retryReserved:e.attempt===2?inc(r.retryReserved):r.retryReserved}:{...r,exhausted:inc(r.exhausted)}}};
  }
- if(e.code==='window-attempt'){
+ if(e.code==='asr-dispatched'){
   const backend=inList(BACKENDS,e.backend)?e.backend:'unknown';
   return {...p,asrAttempts:{...p.asrAttempts,[backend]:inc(p.asrAttempts[backend]??0)}};
  }
@@ -89,5 +89,5 @@ export function pipelineObservationReport(value:PipelineObservations|undefined){
   limitations:['Elapsed stage time includes waits, retries and checkpoint writes; not CPU/GPU busy time.',
    'Skipped or replayed stages without measured duration and interrupted stages have no inferred time.',
    'Counts include only observations retained at durable checkpoints; pre-PIPE-14 and lost uncommitted events are not reconstructed.',
-   'Artifact counts are observed save/reuse events, not cache hit rate or measured time saved; reserved retries are not proof of dispatch.']};
+   'Artifact counts are observed save/reuse events, not cache hit rate or measured time saved; reserved retries are not proof of dispatch. ASR backend counts use dispatch events.']};
 }
