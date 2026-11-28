@@ -2,10 +2,15 @@
 // Closed categories, not excerpts: no filename, metadata or audio content.
 globalThis.createFfmpegErrorCollector=function(){
  const categories=new Set();
- let lines=0;
+ let lines=0,emptyAbortLines=0,lastWasEmptyAbort=false;
  function observe(event){
   if(event?.type!=='stderr'||typeof event.message!=='string'||!event.message.trim())return;
   lines=Math.min(10000,lines+1);
+  // FFmpeg WASM exit_program writes Module.ret before calling abort().
+  // Keep the exact empty abort marker separate until the exit is known.
+  // Never suppress a real abort reason, repeated marker or nonterminal one.
+  lastWasEmptyAbort=event.message.trim()==='Aborted()';
+  if(lastWasEmptyAbort){emptyAbortLines=Math.min(2,emptyAbortLines+1);return;}
   const s=event.message.slice(0,4096);
   if(/protocol .*not on whitelist|protocol not found|unsafe file name/i.test(s))categories.add('input-protocol');
   else if(/decoder .*not found|unknown decoder|unsupported codec|decoding requested, but no decoder|codec .*not supported/i.test(s))categories.add('unsupported-codec');
@@ -21,6 +26,12 @@ globalThis.createFfmpegErrorCollector=function(){
   else if(/invalid data found when processing input|could not find codec parameters|moov atom not found|failed to read frame size|end of file/i.test(s))categories.add('invalid-container');
   else categories.add('other');
  }
- function snapshot(){return {details:[...categories].sort(),errorLines:lines}}
+ function snapshot(exitStatus){
+  const normalExit=exitStatus===0&&emptyAbortLines===1&&lastWasEmptyAbort;
+  const details=new Set(categories);
+  if(emptyAbortLines&&!normalExit)details.add('other');
+  // Do not decrement a saturated count: actual error count is unknown.
+  return {details:[...details].sort(),errorLines:normalExit&&lines<10000?lines-1:lines};
+ }
  return {observe,snapshot};
 };
