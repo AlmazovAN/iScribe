@@ -893,8 +893,8 @@ export class JobRunner{
    this.set({operation:'Итоговая проверка сохранённых результатов'});
    const expected=pinned?.windows.length??this.job(id).windowPlan?.windows.length??Math.max(1,Math.ceil((audio.length-480000)/400000)+1);
    const report=inspectFinal(this.job(id),audio.length,expected,streamed);
-   this.traceEvent(id,'final-quality','job',{finalQuality:report});
    if(report.status==='blocked'){
+    this.traceEvent(id,'final-quality','job',{finalQuality:report});
     this.patch(id,{finalQuality:report,finalizationPending:undefined});throw new FinalQualityError();
    }
    // Publish output (including the speaker table), then read it back from
@@ -913,6 +913,7 @@ export class JobRunner{
     this.traceEvent(id,'final-readback-error','checkpoint',{errorKind:'storage',finalQuality:unverifiedReadback(report)});
     throw Object.assign(new Error('Не удалось подтвердить сохранённый итоговый результат. Не очищайте данные браузера.'),{code:'final-readback-failed',cause:error});
    }
+   this.traceEvent(id,'final-quality','job',{finalQuality:report});
    this.traceEvent(id,'job-complete','job',{committedWindows:memory.nextWindow});
    const partial=params.diarize&&!streamed&&report.speakerState!=='complete';
    const status=partial?report.speakerState==='missing'?'Текст готов · спикеры отсутствуют':`Текст готов · без спикера: ${report.unknownSpeakerSegments} из ${report.outputSpeakerSegments}`:params.diarize?(streamed?'Текст готов · потоковый режим без спикеров':'Текст и спикеры готовы'):'Текст готов';
