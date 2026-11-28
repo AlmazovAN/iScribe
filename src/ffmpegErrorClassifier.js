@@ -12,10 +12,13 @@ globalThis.createFfmpegErrorCollector=function(){
   else if(/matches no streams|does not contain any stream|no audio stream/i.test(s))categories.add('missing-audio');
   else if(/cannot allocate memory|out of memory|allocation failed/i.test(s))categories.add('memory');
   else if(/unrecognized option|option .*not found|error parsing (global )?options|invalid argument.*option/i.test(s))categories.add('command-option');
+  else if(/input[/]output error|permission denied|no such file or directory|error reading|error opening input|error writing/i.test(s))categories.add('io');
+  // These are specific MPEG audio syntax/bit-reservoir errors from
+  // libavcodec/mpegaudiodec_template.c, not generic decoder failures.
+  else if(/^\s*\[(?:mp3(?:float|adu(?:float)?|on4(?:float)?)?|mp[12](?:float)?) @ 0x[0-9a-f]+\]\s+(?:invalid (?:old|new) backstep -?[0-9]+|invalid block type|incomplete frame|packet is too small)\s*$/i.test(s))categories.add('damaged-frame');
   else if(/header missing|invalid frame|big_values too big|error (while )?decoding|error processing packet in decoder|error submitting (a )?packet|corrupt(ed)? (input )?(packet|frame)|invalid (audio|mpeg) header|overread|invalid huffman|invalid side information/i.test(s))categories.add('damaged-frame');
   else if(/task finished with error code|terminating thread with return code|conversion failed/i.test(s))categories.add('other');
   else if(/invalid data found when processing input|could not find codec parameters|moov atom not found|failed to read frame size|end of file/i.test(s))categories.add('invalid-container');
-  else if(/input[/]output error|permission denied|no such file or directory|error reading|error opening input|error writing/i.test(s))categories.add('io');
   else categories.add('other');
  }
  function snapshot(){return {details:[...categories].sort(),errorLines:lines}}
