@@ -1,8 +1,8 @@
 // PIPE-13: final structural QA; no inference or automatic text correction.
 export type FinalRow={start:number;end:number;text:string;speaker?:string};
 export type FinalInput={asrComplete:boolean;nextWindow:number;segments:readonly FinalRow[];speakerSegments?:readonly FinalRow[];volatileSegments?:readonly FinalRow[];wordSpeakerStats?:{outputSegments:number};asrQuality?:{examinedWindows:number;warningWindows:number};params:{diarize:boolean}};
-export type FinalIssue='incomplete-windows'|'invalid-asr-rows'|'volatile-text'|'invalid-speaker-rows'|'speaker-text-mismatch'|'empty-text'|'timestamp-overrun'|'timestamp-order'|'adjacent-duplicate'|'asr-warnings'|'asr-evidence-incomplete'|'speakers-missing'|'speakers-unknown'|'speakers-streaming-unavailable';
-const HARD:readonly FinalIssue[]=['incomplete-windows','invalid-asr-rows','volatile-text','invalid-speaker-rows','speaker-text-mismatch'];
+export type FinalIssue='incomplete-windows'|'invalid-asr-rows'|'volatile-text'|'readback-unverified'|'invalid-speaker-rows'|'speaker-text-mismatch'|'empty-text'|'timestamp-overrun'|'timestamp-order'|'adjacent-duplicate'|'asr-warnings'|'asr-evidence-incomplete'|'speakers-missing'|'speakers-unknown'|'speakers-streaming-unavailable';
+const HARD:readonly FinalIssue[]=['incomplete-windows','invalid-asr-rows','volatile-text','readback-unverified','invalid-speaker-rows','speaker-text-mismatch'];
 const ISSUES:readonly FinalIssue[]=[...HARD,'empty-text','timestamp-overrun','timestamp-order','adjacent-duplicate','asr-warnings','asr-evidence-incomplete','speakers-missing','speakers-unknown','speakers-streaming-unavailable'];
 export type FinalQualityReport={revision:1;status:'verified'|'warnings'|'blocked';samples:number;expectedWindows:number;committedWindows:number;sourceSegments:number;textSegments:number;outputSpeakerSegments:number;unknownSpeakerSegments:number;asrExaminedWindows:number;asrWarningWindows:number;speakerState:'disabled'|'unavailable'|'missing'|'partial'|'complete';issues:FinalIssue[]};
 export class FinalQualityError extends Error{
@@ -35,7 +35,7 @@ export function inspectFinal(input:FinalInput,samples:number,expectedWindows:num
  const issues=new Set<FinalIssue>(),duration=samples/16000;
  if(!input.asrComplete||input.nextWindow!==expectedWindows)issues.add('incomplete-windows');
  if(input.volatileSegments!==undefined)issues.add('volatile-text');
- const valid=validRows(input.segments,duration),rows=input.segments;
+ const valid=validRows(input.segments,duration),rows=Array.isArray(input.segments)?input.segments:[];
  if(!valid)issues.add('invalid-asr-rows');
  let textSegments=0,previous:FinalRow|undefined;
  if(valid)for(const s of rows){
@@ -61,7 +61,7 @@ export function inspectFinal(input:FinalInput,samples:number,expectedWindows:num
    speakerState=unknown?'partial':'complete';if(unknown)issues.add('speakers-unknown');
   }
  }
- return {revision:1,status:[...issues].some(x=>HARD.includes(x))?'blocked':issues.size?'warnings':'verified',samples,expectedWindows,committedWindows:integer(input.nextWindow)?input.nextWindow:0,sourceSegments:rows.length,textSegments,outputSpeakerSegments:speakerRows?.length??0,unknownSpeakerSegments:unknown,asrExaminedWindows:examined,asrWarningWindows:warnings,speakerState,issues:ISSUES.filter(x=>issues.has(x))};
+ return {revision:1,status:[...issues].some(x=>HARD.includes(x))?'blocked':issues.size?'warnings':'verified',samples,expectedWindows,committedWindows:integer(input.nextWindow)?input.nextWindow:0,sourceSegments:rows.length,textSegments,outputSpeakerSegments:Array.isArray(speakerRows)?speakerRows.length:0,unknownSpeakerSegments:unknown,asrExaminedWindows:examined,asrWarningWindows:warnings,speakerState,issues:ISSUES.filter(x=>issues.has(x))};
 }
 export function finalQualitySummary(value:unknown):FinalQualityReport|null{
  if(!value||typeof value!=='object')return null;
@@ -78,6 +78,9 @@ function sameRows(a:readonly FinalRow[]|undefined,b:readonly FinalRow[]|undefine
 }
 export function sameFinalOutput(a:FinalInput,b:FinalInput):boolean{
  return a.asrComplete===b.asrComplete&&a.nextWindow===b.nextWindow&&a.params.diarize===b.params.diarize&&sameRows(a.segments,b.segments)&&sameRows(a.speakerSegments,b.speakerSegments)&&JSON.stringify(a.wordSpeakerStats)===JSON.stringify(b.wordSpeakerStats)&&JSON.stringify(a.asrQuality)===JSON.stringify(b.asrQuality);
+}
+export function unverifiedReadback(report:FinalQualityReport):FinalQualityReport{
+ return {...report,status:'blocked',issues:ISSUES.filter(x=>x==='readback-unverified'||report.issues.includes(x))};
 }
 export function safeExportVariant(r:FinalQualityReport):'plain'|'speakers'|null{
  if(r.status==='blocked'||!r.textSegments)return null;
