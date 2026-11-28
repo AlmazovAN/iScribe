@@ -605,7 +605,7 @@ it('defers speculative decoder failure until preceding window commits and uses e
  const runner=new JobRunner({store,resources,manager:fake as unknown as ModelManager,openStream,streamDecodeIdleMs:60});
  await runner.init();runner.enqueue(job.id);await finished(runner);
  const saved=(await store.get(job.id,false))!;
- expect(saved).toMatchObject({stage:'done',nextWindow:3,streamRecovery:{window:2,totalRecoveries:1},benchmark:{audioPipeline:{failed:1}}});
+ expect(saved).toMatchObject({stage:'done',nextWindow:3,streamRecovery:{window:2,totalRecoveries:1},benchmark:{audioPipeline:{failed:1,consumed:1,scheduled:3}}});
  expect(openStream).toHaveBeenCalledTimes(2);expect(read).toHaveBeenCalledTimes(2);
  expect(newRead.mock.calls.map(c=>c[0].start)).toEqual([25*16000,50*16000]);
  expect(fake.transcribe).toHaveBeenCalledTimes(3);expect(saved.segments).toHaveLength(3);
