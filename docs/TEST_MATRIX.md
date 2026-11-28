@@ -242,3 +242,7 @@ Added comparison against pinned Whisper timestamp processor, mock GPU output own
 
 ## ENGINE-03
 Opt-in #backend-compare=1 runs the first four identical full-decoded windows on WASM then WebGPU, fresh session per backend, no transcript/checkpoint commits or speaker pass. Export benchmark.backendComparison; initialization separate, text equality only, first window cold, no automatic winner. Fast timestamp experiment disabled by default after regression. Decoder evidence optional. Local gates/hardware NOT TESTED.
+
+
+## COMPUTE-MAX-01
+Local opt-in iScribe-Compute.cmd builds the existing web target and serves it at 127.0.0.1:4175 with isolation headers. Existing standalone HTML remains unchanged. Browser origin storage is separate; model cache and jobs may need reloading. Existing WASM policy allows up to eight configured threads when prerequisites are met; actual runtime thread pool and performance NOT TESTED. No Actions dispatch.
