@@ -27,16 +27,17 @@ it('PIPE-14 separates artifact saves/reuse/cleanup and recovery reservations',()
 });
 it('PIPE-14 keeps cumulative counts beyond the recent event ring',()=>{
  let p=fold([run,stage('asr','running')]);
- for(let i=0;i<6000;i++)p=observePipeline(p,{code:'window-attempt',backend:i%2?'webgpu':'wasm'});
+ for(let i=0;i<6000;i++)p=observePipeline(p,{code:'asr-dispatched',backend:i%2?'webgpu':'wasm'});
  const r=pipelineObservationReport(p)!;expect(r.asrAttemptsByInitializedBackend).toMatchObject({webgpu:3000,wasm:3000});expect(JSON.stringify(p).length).toBeLessThan(500);expect(r.unfinishedStage).toBe('asr');
 });
 it('PIPE-14 redacts arbitrary values and represents unmeasured resource utilization as null',()=>{
- const p=fold([run,{code:'window-attempt',backend:'SECRET'},stage('decode','running'),stage('decode','failed',NaN,'SECRET'),{code:'checkpoint-artifact',artifactStage:'SECRET',artifactState:'saved'}])!;
+ const p=fold([run,{code:'asr-dispatched',backend:'SECRET'},stage('decode','running'),stage('decode','failed',NaN,'SECRET'),{code:'checkpoint-artifact',artifactStage:'SECRET',artifactState:'saved'}])!;
  const r=pipelineObservationReport({...p,private:'SECRET',lastStage:'SECRET'} as unknown as PipelineObservations)!;
  expect(r.asrAttemptsByInitializedBackend.unknown).toBe(1);expect(r.stageFailures.other).toBe(1);expect(r.stages.find(s=>s.stage==='decode')?.totalMs).toBeNull();
  expect(JSON.stringify(r)).not.toContain('SECRET');expect(r.lastStage).toBeNull();expect(Object.values(r.resourceMeasurementLimits).every(v=>v===null)).toBe(true);
 });
 it('PIPE-14 does not reconstruct missing historical evidence',()=>{
+ expect(pipelineObservationReport(fold([run,{code:'window-attempt',backend:'webgpu'}]))?.asrAttemptsByInitializedBackend.webgpu).toBe(0);
  expect(pipelineObservationReport(undefined)).toBeNull();expect(observePipeline(undefined,{code:'audio-start'})).toBeUndefined();
  const p=emptyPipelineObservations();expect(observePipeline(p,{code:'audio-start'})).toBe(p);expect(pipelineObservationReport({revision:2} as unknown as PipelineObservations)).toBeNull();
 });
