@@ -258,3 +258,8 @@ DEC runtime follow-up: main 918d0f1 local CI PASS (239 unit, 22 browser); real f
 - SPK-11-01 word splits and original text partition, strict overlap/unknowns, source bounds, deterministic replay, summary/rollback — exact compiled helper + 6/6 Node synthetic checks PASS; Vitest NOT TESTED.
 - SPK-11-02 word result/RAW reuse, flags off, missing RAW and empty-map baseline, atomic speaker storage and diagnostic privacy — project tests authored, NOT TESTED.
 - SPK-11-03 real Pyannote/WeSpeaker and CTC, DER/word assignment coverage and accuracy, long input/memory, full mandatory local CI and #76 reconciliation — NOT TESTED. Streaming global identity research only.
+
+## PIPE-12 candidate gates
+- QUEUE-01 active preservation, high/normal FIFO, demotion, corrupt rank/control and revision/overflow — exact helper strict tsc + 5/5 Node PASS; Vitest NOT TESTED.
+- QUEUE-02 pause after current job, persisted priority/paused reload, explicit resume, remove without data loss, failed resume storage and retry, independent control — JobRunner/JobStore tests authored, NOT TESTED.
+- QUEUE-03 browser pause/reload and priority order, existing mandatory FIFO/ASR replay/worker failure isolation, five-recording actual queue, build/local CI and #76 reconciliation — NOT TESTED.
