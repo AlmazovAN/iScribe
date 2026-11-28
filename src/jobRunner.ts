@@ -49,6 +49,7 @@ export class JobRunner{
  private readonly resources:ResourceManager;
  private readonly idleModelLease=new IdleModelLease();
  private resourceBlocked=false;
+ private finalReadbackBlocked=false;
  private readonly backendPolicy:BackendPolicy;
  private readonly boundaryWait:typeof waitAtBoundary;
  private store:JobStore;
@@ -234,7 +235,7 @@ export class JobRunner{
   }
  }
  async remove(id:string){
-  if(this.state.activeId===id||this.queue.includes(id)||this.removing.has(id))return;
+  if(this.finalReadbackBlocked||this.state.activeId===id||this.queue.includes(id)||this.removing.has(id))return;
   this.removing.add(id);
   try{
    await this.ensureQueueSaved();
@@ -246,7 +247,7 @@ export class JobRunner{
  }
  enqueue(id:string,params?:JobParams){
   const job=this.job(id);
-  if(!this.queueLoaded||this.state.activeId===id||this.removing.has(id))return;
+  if(!this.queueLoaded||this.finalReadbackBlocked||this.state.activeId===id||this.removing.has(id))return;
   if(this.queue.includes(id)){if(!this.state.queuePaused)void this.drain();return}
   // Parameters are captured on the first start. Resume retains the original.
   if(job.stage==='waiting'&&params&&!job.decoderIdentity&&!job.recoveryLedger&&job.nextWindow===0&&!job.asrComplete)this.patch(id,{params:{...params}});
@@ -259,7 +260,7 @@ export class JobRunner{
  }
  dequeue(id:string){
   const index=this.queue.indexOf(id);
-  if(index<0||this.state.activeId===id)return;
+  if(this.finalReadbackBlocked||index<0||this.state.activeId===id)return;
   const job=this.job(id);
   this.queue.splice(index,1);
   // Keep the file and any checkpoints so the user can rejoin the queue later.
@@ -273,7 +274,7 @@ export class JobRunner{
   this.queue=orderQueue(this.state.jobs.filter(j=>ids.has(j.id)),this.state.activeId).map(j=>j.id);
  }
  setQueuePriority(id:string,priority:QueuePriority){
-  if(!this.queue.includes(id)||this.state.activeId===id||this.removing.has(id)||!['normal','high'].includes(priority))return;
+  if(this.finalReadbackBlocked||!this.queue.includes(id)||this.state.activeId===id||this.removing.has(id)||!['normal','high'].includes(priority))return;
   if(queuePriority(this.job(id).queuePriority)===priority)return;
   this.patch(id,{queuePriority:priority});this.sortQueue();this.saveQueueChange(id);
  }
@@ -295,6 +296,7 @@ export class JobRunner{
  }
  pauseQueue(){this.requestQueueControl(true)}
  resumeQueue(){
+  if(this.finalReadbackBlocked){this.set({notice:'Итоговое сохранение не подтверждено. Обновите страницу для проверки контрольной точки.'});return}
   if(!this.state.ready||!this.queueLoaded)return;
   this.requestQueueControl(false);
   if(!this.state.busy&&this.queue.length)void this.drain();
@@ -366,7 +368,7 @@ export class JobRunner{
   }
  }
  private async drain(){
-  if(this.state.busy||!this.queueLoaded||(this.state.queuePaused&&this.state.speakerDownload!=='pending'))return;
+  if(this.finalReadbackBlocked||this.state.busy||!this.queueLoaded||(this.state.queuePaused&&this.state.speakerDownload!=='pending'))return;
   if(this.lifecycleBlocked){this.blockResources();return}
   this.idleModelLease.cancel();
   this.set({busy:true});
@@ -412,7 +414,7 @@ export class JobRunner{
       const failure=createFailureDiagnostic(job,this.cancelled?'cancelled':'execution-error',message(error),job.backend??this.state.backend,this.committedWindows.get(id)??job.nextWindow);
       this.traceEvent(id,this.cancelled?'job-cancelled':'job-error','job',{errorKind:this.cancelled?'cancelled':traceErrorKind(error),committedWindows:job.nextWindow,backend:traceBackend(job.backend??this.state.backend)});
       this.patch(id,{stage:this.cancelled?'cancelled':job.asrComplete?'partial':'error',status:this.cancelled?'Отменено. Полученный текст сохранён.':finalBlocked?'Итоговая проверка не пройдена. Проверьте сохранённый текст.':job.asrComplete?'Текст готов. Разделение говорящих не завершено.':error instanceof RecoveryExhaustedError?'Лимит восстановления исчерпан. Сохранённый текст доступен.':'Обработка прервана. Можно продолжить.',error:this.cancelled?undefined:message(error),percent:null,failure,queueOrder:undefined});
-      if(readbackFailed){this.pauseQueue();/* Do not rewrite an unverified durable result. */}
+      if(readbackFailed){this.finalReadbackBlocked=true;this.pauseQueue();/* Do not rewrite an unverified durable result. */}
       else try{await this.persist(id)}catch{this.pauseQueue();/* Do not dispatch another job after an uncertain terminal write. */}
       if(!this.cancelled&&!finalBlocked&&this.job(id).asrComplete){try{this.export(id,'plain');this.set({notice:'Разделение говорящих не завершено. Автоскачивание готового текста запрошено; ручные кнопки доступны.'})}catch{/* Manual exports remain available. */}}
      }finally{
@@ -530,7 +532,7 @@ export class JobRunner{
  private check(){if(this.cancelled)throw new Error('Отменено.')}
  private async execute(id:string){
   const disk=await this.store.get(id);this.check();
-  if(disk&&(disk.asrComplete||disk.nextWindow>this.job(id).nextWindow||disk.decoderIdentity!==undefined||disk.fullDecodeRecoveries!==undefined||disk.sourceFingerprint!==undefined||disk.recoveryLedger!==undefined||disk.windowPlan!==undefined||disk.asrQuality!==undefined||disk.alignmentCheckpoint!==undefined||disk.wordSpeakerStats!==undefined)){
+  if(disk&&(disk.asrComplete||disk.nextWindow>this.job(id).nextWindow||disk.decoderIdentity!==undefined||disk.fullDecodeRecoveries!==undefined||disk.sourceFingerprint!==undefined||disk.recoveryLedger!==undefined||disk.windowPlan!==undefined||disk.asrQuality!==undefined||disk.alignmentCheckpoint!==undefined||disk.wordSpeakerStats!==undefined||disk.finalizationPending!==undefined||disk.finalQuality!==undefined)){
    this.patch(id,{...disk,stage:'queued'});this.committedWindows.set(id,disk.nextWindow);
   }
   const resumed=this.job(id).nextWindow>0||this.job(id).asrComplete;
@@ -798,6 +800,8 @@ export class JobRunner{
   this.check();
   this.set({operation:'Подготовка модели'});
   const params={...this.job(id).params};
+  const finalizationPending=this.job(id).finalizationPending===true;
+  if(finalizationPending&&!this.job(id).asrComplete)throw new FinalQualityError();
   if(!this.job(id).asrComplete){
    let speech:VadReport|undefined;
    if(pinned)pipeline.skip({stage:'vad',reason:'segmentation-plan-pinned'});
@@ -831,6 +835,11 @@ export class JobRunner{
    pipeline.skip({stage:'segmentation',reason:'asr-already-committed'});
    pipeline.skip({stage:'asr',reason:'asr-already-committed'});
   }
+  if(finalizationPending){
+   pipeline.skip({stage:'alignment',reason:'final-output-committed'});
+   pipeline.skip({stage:'diarization',reason:'final-output-committed'});
+   pipeline.skip({stage:'speaker-assignment',reason:'final-output-committed'});
+  }else{
   if(this.job(id).alignmentCheckpoint&&(!(audio instanceof Float32Array)||!checkpoints))throw new CheckpointIntegrityError();
   if(!this.alignmentEnabled&&!this.job(id).alignmentCheckpoint)pipeline.skip({stage:'alignment',reason:'alignment-disabled'});
   else if(!(audio instanceof Float32Array))pipeline.skip({stage:'alignment',reason:'alignment-streaming-unavailable'});
@@ -876,7 +885,8 @@ export class JobRunner{
    const reason=params.diarize?'streaming-speakers-unavailable':'speakers-disabled';
    pipeline.skip({stage:'diarization',reason});
    pipeline.skip({stage:'speaker-assignment',reason});
-   this.patch(id,{stage:'done',status:streamed&&params.diarize?'Текст готов · потоковый режим без спикеров':'Текст готов',percent:100});
+   this.patch(id,{finalizationPending:true,status:'Текст сохранён · итоговая проверка',percent:100});
+  }
   }
   let final:FinalQualityReport|undefined;
   await pipeline.run('finalize',async()=>{
@@ -885,7 +895,7 @@ export class JobRunner{
    const report=inspectFinal(this.job(id),audio.length,expected,streamed);
    this.traceEvent(id,'final-quality','job',{finalQuality:report});
    if(report.status==='blocked'){
-    this.patch(id,{finalQuality:report});throw new FinalQualityError();
+    this.patch(id,{finalQuality:report,finalizationPending:undefined});throw new FinalQualityError();
    }
    // Publish output (including the speaker table), then read it back from
    // IndexedDB. Do not equate an in-memory object with a durable result.
@@ -894,7 +904,7 @@ export class JobRunner{
    try{
     const disk=await this.store.get(id,false);
     this.check();
-    if(!disk||disk.duration!==memory.duration||!sameFinalOutput(memory,disk)||
+    if(!disk||disk.finalizationPending!==true||disk.duration!==memory.duration||!sameFinalOutput(memory,disk)||
       JSON.stringify(disk.windowPlan)!==JSON.stringify(memory.windowPlan)||
       JSON.stringify(disk.alignmentCheckpoint)!==JSON.stringify(memory.alignmentCheckpoint))throw new Error('Final output mismatch');
    }catch(error){
@@ -904,7 +914,9 @@ export class JobRunner{
     throw Object.assign(new Error('Не удалось подтвердить сохранённый итоговый результат. Не очищайте данные браузера.'),{code:'final-readback-failed',cause:error});
    }
    this.traceEvent(id,'job-complete','job',{committedWindows:memory.nextWindow});
-   await this.commit(id,{finalQuality:report,queueOrder:undefined,...(memory.stage==='done'?{failure:undefined}:{})});
+   const partial=params.diarize&&!streamed&&report.speakerState!=='complete';
+   const status=partial?report.speakerState==='missing'?'Текст готов · спикеры отсутствуют':`Текст готов · без спикера: ${report.unknownSpeakerSegments} из ${report.outputSpeakerSegments}`:params.diarize?(streamed?'Текст готов · потоковый режим без спикеров':'Текст и спикеры готовы'):'Текст готов';
+   await this.commit(id,{finalQuality:report,finalizationPending:undefined,queueOrder:undefined,stage:partial?'partial':'done',status,percent:100,...(!partial?{failure:undefined}:{})});
    this.check();final=report;
   });
   await pipeline.run('export',()=>{
@@ -1280,7 +1292,7 @@ export class JobRunner{
    // Mapping diagnostics are numeric, contain no audio, speaker identifiers,
    // transcript text or source filename. ASR checkpoints remain untouched.
    this.traceEvent(id,'speaker-alignment','speaker',{segmentCount:stats.segments,unlabeled:stats.unlabeled,ambiguous:stats.ambiguous,uncovered:stats.uncovered,boundaryMatches:stats.boundaryMatches});
-   const patch:Partial<Job>={speakerSegments,diagnostics:stats,stage:stats.unlabeled?'partial':'done',status:stats.unlabeled?`Текст готов · без спикера: ${stats.unlabeled} из ${stats.segments}`:'Текст и спикеры готовы',percent:100};
+   const patch:Partial<Job>={speakerSegments,diagnostics:stats,stage:'speakers',status:'Разметка сохранена · итоговая проверка',percent:100,finalizationPending:true};
    if(wordResult){await this.commit(id,{...patch,wordSpeakerStats:wordResult.wordStats});this.check()}
    else this.patch(id,patch);
  }
