@@ -7,6 +7,7 @@ import {audioDuration} from './audioMetadata';
 import {inspectDecodedPcm,AudioValidationError,type AudioInspectionReport} from './audioValidation';
 import {JobStore} from './jobStore';
 import {orderQueue,validQueueOrder,nextQueueOrder,queuePriority,type QueuePriority} from './queueManager';
+import {inspectFinal,sameFinalOutput,safeExportVariant,FinalQualityError,type FinalQualityReport} from './finalQuality';
 import {createJob,audioWindows,absoluteSegments,recoverJob,type Job,type JobParams} from './jobs';
 import {createFailureDiagnostic,consumePageExit} from './jobDiagnostics';
 import {appendTrace,pcmValidationFields,diagnosticReport,downloadDiagnosticJson,traceBackend,traceErrorKind,traceHeapBytes,type StreamStage,type TraceCode,type TracePhase,type TraceEvent} from './jobTrace';
@@ -251,7 +252,7 @@ export class JobRunner{
   if(job.stage==='waiting'&&params&&!job.decoderIdentity&&!job.recoveryLedger&&job.nextWindow===0&&!job.asrComplete)this.patch(id,{params:{...params}});
   let order:number;try{order=nextQueueOrder(this.nextQueueOrder)}catch(error){this.set({notice:message(error)});return}this.nextQueueOrder=order;
   this.queue.push(id);
-  this.patch(id,{stage:'queued',status:'В очереди',error:undefined,queueOrder:order,queuePriority:queuePriority(job.queuePriority)});
+  this.patch(id,{stage:'queued',status:'В очереди',error:undefined,queueOrder:order,queuePriority:queuePriority(job.queuePriority),finalQuality:undefined});
   this.sortQueue();this.set({queueCount:this.queue.length});
   this.saveQueueChange(id);
   void this.drain();
@@ -406,11 +407,14 @@ export class JobRunner{
       this.releaseIdleModel(id);
       this.bench(id,b=>({...addBenchmarkTiming(b,'runMs',runTimeRecorded?0:benchmarkNow()-runStarted),failedRuns:b.failedRuns+1}));
       const job=this.job(id);
+      const readbackFailed=Boolean(error&&typeof error==='object'&&'code' in error&&error.code==='final-readback-failed');
+      const finalBlocked=error instanceof FinalQualityError||readbackFailed;
       const failure=createFailureDiagnostic(job,this.cancelled?'cancelled':'execution-error',message(error),job.backend??this.state.backend,this.committedWindows.get(id)??job.nextWindow);
       this.traceEvent(id,this.cancelled?'job-cancelled':'job-error','job',{errorKind:this.cancelled?'cancelled':traceErrorKind(error),committedWindows:job.nextWindow,backend:traceBackend(job.backend??this.state.backend)});
-      this.patch(id,{stage:this.cancelled?'cancelled':job.asrComplete?'partial':'error',status:this.cancelled?'Отменено. Полученный текст сохранён.':job.asrComplete?'Текст готов. Разделение говорящих не завершено.':error instanceof RecoveryExhaustedError?'Лимит восстановления исчерпан. Сохранённый текст доступен.':'Обработка прервана. Можно продолжить.',error:this.cancelled?undefined:message(error),percent:null,failure,queueOrder:undefined});
-      try{await this.persist(id)}catch{this.pauseQueue();/* Do not dispatch another job after an uncertain terminal write. */}
-      if(!this.cancelled&&this.job(id).asrComplete){try{this.export(id,'plain');this.set({notice:'Разделение говорящих не завершено. Автоскачивание готового текста запрошено; ручные кнопки доступны.'})}catch{/* Manual exports remain available. */}}
+      this.patch(id,{stage:this.cancelled?'cancelled':job.asrComplete?'partial':'error',status:this.cancelled?'Отменено. Полученный текст сохранён.':finalBlocked?'Итоговая проверка не пройдена. Проверьте сохранённый текст.':job.asrComplete?'Текст готов. Разделение говорящих не завершено.':error instanceof RecoveryExhaustedError?'Лимит восстановления исчерпан. Сохранённый текст доступен.':'Обработка прервана. Можно продолжить.',error:this.cancelled?undefined:message(error),percent:null,failure,queueOrder:undefined});
+      if(readbackFailed){this.pauseQueue();/* Do not rewrite an unverified durable result. */}
+      else try{await this.persist(id)}catch{this.pauseQueue();/* Do not dispatch another job after an uncertain terminal write. */}
+      if(!this.cancelled&&!finalBlocked&&this.job(id).asrComplete){try{this.export(id,'plain');this.set({notice:'Разделение говорящих не завершено. Автоскачивание готового текста запрошено; ручные кнопки доступны.'})}catch{/* Manual exports remain available. */}}
      }finally{
       this.suppressedProgress.delete(id);this.progressGate.reset();this.activeDecoder=undefined;
       this.manager.resourcePolicy=null;this.queue=this.queue.filter(queuedId=>queuedId!==id);this.set({activeId:null,activeResourcePolicy:null,queueCount:this.queue.length});
@@ -541,7 +545,7 @@ export class JobRunner{
   },benchmarkNow);
   let checkpoints:CheckpointManager|undefined;
   const file=await pipeline.run('preflight',async()=>{
-  this.patch(id,{stage:'preparing',status:'Подготовка аудио',percent:null,error:undefined,volatileSegments:undefined});await this.persist(id);this.check();
+  this.patch(id,{stage:'preparing',status:'Подготовка аудио',percent:null,error:undefined,volatileSegments:undefined,finalQuality:undefined});await this.persist(id);this.check();
   const file=await this.store.audio(id);this.check();if(!file)throw new Error('Исходное аудио недоступно. Добавьте файл заново; сохранённый текст можно скачать.');
   const requested=this.requestedDecoder;
    const identity=resolveJobDecoder(this.job(id).decoderIdentity,resumed,requested,usesStreamedAudio(file.size)?'windowed':'full');
@@ -874,17 +878,43 @@ export class JobRunner{
    pipeline.skip({stage:'speaker-assignment',reason});
    this.patch(id,{stage:'done',status:streamed&&params.diarize?'Текст готов · потоковый режим без спикеров':'Текст готов',percent:100});
   }
+  let final:FinalQualityReport|undefined;
   await pipeline.run('finalize',async()=>{
-  if(this.job(id).stage==='done')this.patch(id,{failure:undefined});
-  this.traceEvent(id,'job-complete','job',{committedWindows:this.job(id).nextWindow});
-  // Closing the FIFO slot is part of the successful terminal job commit.
-  this.patch(id,{queueOrder:undefined});
-  await this.persist(id);this.check();
+   this.set({operation:'Итоговая проверка сохранённых результатов'});
+   const expected=pinned?.windows.length??this.job(id).windowPlan?.windows.length??Math.max(1,Math.ceil((audio.length-480000)/400000)+1);
+   const report=inspectFinal(this.job(id),audio.length,expected,streamed);
+   this.traceEvent(id,'final-quality','job',{finalQuality:report});
+   if(report.status==='blocked'){
+    this.patch(id,{finalQuality:report});throw new FinalQualityError();
+   }
+   // Publish output (including the speaker table), then read it back from
+   // IndexedDB. Do not equate an in-memory object with a durable result.
+   await this.persist(id);this.check();
+   const memory=this.job(id);
+   try{
+    const disk=await this.store.get(id,false);
+    this.check();
+    if(!disk||disk.duration!==memory.duration||!sameFinalOutput(memory,disk)||
+      JSON.stringify(disk.windowPlan)!==JSON.stringify(memory.windowPlan)||
+      JSON.stringify(disk.alignmentCheckpoint)!==JSON.stringify(memory.alignmentCheckpoint))throw new Error('Final output mismatch');
+   }catch(error){
+    this.check();
+    this.traceEvent(id,'final-readback-error','checkpoint',{errorKind:'storage'});
+    throw Object.assign(new Error('Не удалось подтвердить сохранённый итоговый результат. Не очищайте данные браузера.'),{code:'final-readback-failed',cause:error});
+   }
+   this.traceEvent(id,'job-complete','job',{committedWindows:memory.nextWindow});
+   await this.commit(id,{finalQuality:report,queueOrder:undefined,...(memory.stage==='done'?{failure:undefined}:{})});
+   this.check();final=report;
   });
   await pipeline.run('export',()=>{
    this.set({operation:'Формирование TXT'});
+   const variant=final?safeExportVariant(final):null;
+   if(!variant){
+    this.set({notice:'Текст для автоматического скачивания отсутствует. Проверьте итоговый контроль.'});
+    return 'manual';
+   }
    // A browser download request is not proof of a saved file.
-   try{this.export(id,params.diarize&&!streamed?'speakers':'plain');this.set({notice:'Автоскачивание TXT запрошено. Если файл не появился, используйте кнопки справа от записи.'});return 'requested'}
+   try{this.export(id,variant);this.set({notice:'Автоскачивание TXT запрошено. Если файл не появился, используйте кнопки справа от записи.'});return 'requested'}
    catch(error){this.set({notice:'Используйте ручное скачивание TXT. '+message(error)});return 'manual'}
   });
  }
@@ -1301,8 +1331,9 @@ export class JobRunner{
  export(id:string,variant:'plain'|'time'|'speakers'){
   const job=this.job(id);const segments:TranscriptSegment[]=variant==='speakers'?(job.speakerSegments??job.volatileSegments??job.segments):(job.volatileSegments??job.segments);
   const text=formatTranscript(segments,{timestamps:variant!=='plain',diarize:variant==='speakers'});
+  if(!text.trim())throw new Error('Текст для скачивания отсутствует.');
   const suffix=variant==='plain'?'text':variant==='time'?'time':'time_speakers';
-  const partial=!job.asrComplete||(variant==='speakers'&&job.stage!=='done');
+  const partial=!job.asrComplete||job.finalQuality?.status==='blocked'||(variant==='speakers'&&job.stage!=='done');
   this.download(text,job.name.replace(/\.[^.]+$/,'')+'_'+suffix+(partial?'_partial':'')+'.txt');
  }
 }
