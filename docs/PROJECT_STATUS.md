@@ -174,3 +174,6 @@ Final structural quality report, durable output readback before terminal commit,
 
 ## PIPE-14 candidate
 Bounded cumulative stage timings/outcomes, artifact reuse, recovery reservation and engine-reported ASR backend counts in existing durable job metadata; unified JSON and expandable diagnostics panel. Exact helper strict tsc + 7/7 Node PASS including 6000 events; full CI/IndexedDB/Playwright/hardware NOT TESTED. CPU/GPU utilization, system RAM/VRAM/WASM usage remain unmeasured. Fix legacy empty-ASR guard for PIPE-13 warning path. See [PIPE-14](PIPE-14_OBSERVABILITY.md).
+
+## PIPE-15 integration candidate
+PIPE-00–14 stack ancestry verified against audited main; prepare history-preserving integration branch and draft final PR. Fix backend telemetry at actual ASR dispatch after recovery setup. #76 decoder acceptance/reconciliation BLOCKED; integrated npm/TypeScript/lint/Vitest/Playwright/build, real-device and optional-model acceptance NOT TESTED (DNS failures). See [PIPE-15](PIPE-15_BUSINESS_PIPELINE_RELEASE.md).
