@@ -5,7 +5,8 @@ import {isRunning,audioWindows} from './jobs';
 import {checkpointProgress} from './recognitionProgress';
 import {validateSpeechPlan} from './speechSegmentation';
 import {formatTime} from './formatTranscript';
-export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,onPreview,queuePosition}:{job:Job;active:boolean;onStart:(id:string)=>void;onExport:(id:string,variant:'plain'|'time'|'speakers')=>void;onTrash:(id:string)=>void;onPreview:(id:string)=>void;queuePosition?:number}){
+import {queuePriority,type QueuePriority} from './queueManager';
+export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,onPreview,queuePosition,onPriority}:{job:Job;active:boolean;onStart:(id:string)=>void;onExport:(id:string,variant:'plain'|'time'|'speakers')=>void;onTrash:(id:string)=>void;onPreview:(id:string)=>void;queuePosition?:number;onPriority?:(id:string,priority:QueuePriority)=>void}){
  const queued=queuePosition!==undefined&&!active,running=isRunning(job.stage);
  const textSegments=job.volatileSegments??job.segments;
  const hasText=useMemo(()=>textSegments.some(s=>s.text.trim()),[textSegments]);
@@ -46,6 +47,7 @@ export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,on
     {queuePosition!==undefined&&<span className="file-queue-number" aria-label={'Место в очереди: '+queuePosition}>{queuePosition}</span>}
     <strong>{status}</strong>
     <span className="file-model">{job.params.model.replace('whisper-','Whisper ')}</span>
+    {queuePosition!==undefined&&job.queuePriority==='high'&&<small>Высокий приоритет</small>}
    </div>
    {detail&&status!==detail&&<span className="file-state-detail" role="status" aria-live="polite">{detail}</span>}
    {hasMeter&&<>
@@ -61,6 +63,7 @@ export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,on
    <small>{job.params.language}{job.backend?' · '+job.backend:''}{job.decoderIdentity?' · '+(job.decoderIdentity.kind==='ffmpeg'?'FFmpeg':job.decoderIdentity.route==='windowed'?'MediaBunny':'Web Audio'):''}{job.windowPlan?' · адаптивные окна':''}{!job.asrComplete&&hasText?' · промежуточный текст':''}</small>
   </div>
   <div className="file-actions">
+   {queued&&onPriority&&<button type="button" className="secondary" aria-pressed={job.queuePriority==='high'} title="Изменить приоритет ожидающей записи" onClick={()=>onPriority(job.id,queuePriority(job.queuePriority)==='high'?'normal':'high')}>{job.queuePriority==='high'?'Обычный приоритет':'Повысить приоритет'}</button>}
    {(!active&&!running&&(!queued||job.stage==='interrupted')&&(job.stage==='waiting'||retry))&&<button className="start" onClick={()=>onStart(job.id)}>{job.asrComplete?'Повторить спикеров':job.nextWindow>0?'Продолжить':'Начать'}</button>}
    <button disabled={!hasText} onClick={()=>onExport(job.id,'plain')}>Скачать TXT</button>
    <button disabled={!hasText} onClick={()=>onExport(job.id,'time')}>TXT + time</button>
