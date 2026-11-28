@@ -32,7 +32,7 @@ function readEngineMetrics(value:unknown):EngineMetrics|null{
 export type EngineWindowMetrics=EngineMetrics&{window:number};
 export type GpuProfileSummary={requestedWindows:number;reportedWindows:number;events:number;timedEvents:number;rawDurationSum:number;rawDurationMax:number;engine?:EngineMetrics;engineWindows?:EngineWindowMetrics[]};
 export function mergeGpuProfile(previous:GpuProfileSummary|undefined,sample:GpuKernelSample|null,window?:number):GpuProfileSummary{
- const p=previous??{requestedWindows:0,reportedWindows:0,...emptyGpuKernelSample()};
+ const p:GpuProfileSummary=previous??{requestedWindows:0,reportedWindows:0,...emptyGpuKernelSample()};
  const prior=p.engine??emptyEngineMetrics(),next=sample?.engine;
  const existing=p.engineWindows??[];
  const engineWindows=next&&typeof window==='number'&&Number.isSafeInteger(window)&&window>0&&existing.length<150?[...existing,{window,...next}]:existing;
