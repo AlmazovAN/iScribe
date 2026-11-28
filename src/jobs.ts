@@ -12,6 +12,7 @@ import type {AlignmentCheckpoint} from './ml/forcedAlignment';
 import type {WordSpeakerStats} from './ml/speakers';
 import type {QueuePriority} from './queueManager';
 import type {FinalQualityReport} from './finalQuality';
+import type {PipelineObservations} from './pipelineObservability';
 import type {DecoderIdentity} from './decoderDiagnostics';
 export type JobParams={model:WhisperId;language:'ru'|'en';diarize:boolean};
 export type AudioCheck={status:'passed';checkedAt:number;report:AudioInspectionReport}|{status:'failed';checkedAt:number;problem:string};
@@ -19,7 +20,7 @@ export type SpeakerDiagnostics={turns:number;unlabeled:number;segments:number;ze
 export type WindowInspectionStrategy='whole'|'split';
 export type WindowInspection={window:number;strategy:WindowInspectionStrategy;status:'passed'|'failed'|'cancelled';checkedAt:number;elapsedMs:number;startSample?:number;endSample?:number;totalWindows?:number;report?:AudioInspectionReport;errorKind?:TraceErrorKind;failureStage?:StreamStage;completedParts:number};
 export type JobStage='waiting'|'queued'|'preparing'|'recognizing'|'speakers'|'done'|'partial'|'interrupted'|'cancelled'|'error';
-export type Job={id:string;name:string;size:number;duration?:number;params:JobParams;stage:JobStage;status:string;percent:number|null;segments:TranscriptSegment[];volatileSegments?:TranscriptSegment[];speakerSegments?:TranscriptSegment[];asrComplete:boolean;nextWindow:number;updated:number;queueOrder?:number;queuePriority?:QueuePriority;backend?:string;failure?:JobFailure;error?:string;trace?:TraceEvent[];streamRecovery?:StreamRecoveryState;recoveryLedger?:RecoveryLedger;windowPlan?:SpeechWindowPlan;asrQuality?:AsrQualitySummary;alignmentCheckpoint?:AlignmentCheckpoint;wordSpeakerStats?:WordSpeakerStats;finalQuality?:FinalQualityReport;finalizationPending?:boolean;decoderIdentity?:DecoderIdentity;sourceFingerprint?:string;artifactContract?:string;fullDecodeRecoveries?:number;audioCheck?:AudioCheck;windowInspections?:WindowInspection[];benchmark?:JobBenchmark;diagnostics?:SpeakerDiagnostics;};
+export type Job={id:string;name:string;size:number;duration?:number;params:JobParams;stage:JobStage;status:string;percent:number|null;segments:TranscriptSegment[];volatileSegments?:TranscriptSegment[];speakerSegments?:TranscriptSegment[];asrComplete:boolean;nextWindow:number;updated:number;queueOrder?:number;queuePriority?:QueuePriority;backend?:string;failure?:JobFailure;error?:string;trace?:TraceEvent[];streamRecovery?:StreamRecoveryState;recoveryLedger?:RecoveryLedger;windowPlan?:SpeechWindowPlan;asrQuality?:AsrQualitySummary;alignmentCheckpoint?:AlignmentCheckpoint;wordSpeakerStats?:WordSpeakerStats;finalQuality?:FinalQualityReport;pipelineObservations?:PipelineObservations;finalizationPending?:boolean;decoderIdentity?:DecoderIdentity;sourceFingerprint?:string;artifactContract?:string;fullDecodeRecoveries?:number;audioCheck?:AudioCheck;windowInspections?:WindowInspection[];benchmark?:JobBenchmark;diagnostics?:SpeakerDiagnostics;};
 export const isRunning=(stage:JobStage)=>['preparing','recognizing','speakers'].includes(stage);
 export function recoverJob(job:Job,observedExit:PageExitEvent|null=null):Job{
  // Queued work is durable intent, not an interrupted inference. A legacy
