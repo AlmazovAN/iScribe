@@ -119,3 +119,7 @@ The 100 ms / three-miss thresholds are engineering hypotheses, not validated thr
 
 ## GPU-MAX-01
 GPU callback delivery can be delayed or incomplete; raw timestamp units are unverified. No operator assignment, CPU fallback, adapter identity, token count or utilization is established. Profiling overhead affects timings.
+
+
+## GPU-MAX-02
+Adapter hint is not actual GPU utilization, clock control or verified adapter selection. Exact installed engine sources could not be retrieved; encoder graph capture, decoder KV cache and tensor residency changes remain blocked pending source audit and real hardware evidence.
