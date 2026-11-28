@@ -64,3 +64,11 @@ it('PIPE-11 diagnostic JSON keeps only validated numeric word-speaker summary',(
  expect(result.wordSpeakerAssignment).toMatchObject({alignedWords:2,labeledWords:1,unknownWords:1});
  expect(JSON.stringify(result)).not.toContain('SECRET');
 });
+
+it('PIPE-13 diagnostic summary exposes closed counts and issue codes only',()=>{
+ const j=createJob(new File(['private audio'],'private.wav'),{model:'whisper-small',language:'ru',diarize:false});
+ const finalQuality={revision:1 as const,status:'warnings' as const,samples:16000,expectedWindows:1,committedWindows:1,sourceSegments:1,textSegments:1,outputSpeakerSegments:0,unknownSpeakerSegments:0,asrExaminedWindows:1,asrWarningWindows:1,speakerState:'disabled' as const,issues:['asr-warnings' as const],private:'SECRET'};
+ const report=diagnosticReport({...j,finalQuality,segments:[{start:0,end:1,text:'SECRET'}]});
+ expect(report.finalQuality).toMatchObject({status:'warnings',committedWindows:1,issues:['asr-warnings']});
+ expect(JSON.stringify(report)).not.toContain('SECRET');
+});
