@@ -740,7 +740,8 @@ export class JobRunner{
       const added=pipeline.fill(index+1,depth,(next,signal)=>prepareStreamWindow(decoder,windows[next],next,signal,{decode:this.streamDecodeIdleMs,resample:this.streamResampleIdleMs,pcm:this.streamPcmIdleMs}));
       if(added){
        prefetchScheduledAt=benchmarkNow();
-       this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...b,audioPipeline:{...prev,scheduled:prev.scheduled+added,peakQueued:Math.max(prev.peakQueued,pipeline.size)}}});
+       const queuedWindows=pipeline.size;
+       this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...b,audioPipeline:{...prev,scheduled:prev.scheduled+added,peakQueued:Math.max(prev.peakQueued,queuedWindows)}}});
       }
      }
      // Save the in-flight window metadata before invoking the Worker.
