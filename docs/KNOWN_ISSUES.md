@@ -123,3 +123,11 @@ GPU callback delivery can be delayed or incomplete; raw timestamp units are unve
 
 ## GPU-MAX-02
 Adapter hint is not actual GPU utilization, clock control or verified adapter selection. Exact installed engine sources could not be retrieved; encoder graph capture, decoder KV cache and tensor residency changes remain blocked pending source audit and real hardware evidence.
+
+
+## ENGINE-02
+Exact installed 4.3.1 bundle anchor unverified; if absent transform is skipped with build warning. Graph capture may reject CPU inputs, dynamic shapes or unsupported operators; remove #encoder-capture=1 and reload if failure. No automatic optimization or speedup claimed.
+
+
+### ENGINE-02 implementation
+Encoder residency is experimental; enable only with #encoder-gpu=1, not graph capture simultaneously. Unsupported distribution anchor leaves GPU option inactive. Encoder prepare elapsed time includes host and GPU work. Standalone WASM remains single-threaded; Transformers serializes ONNX sessions. Actual speed, resource utilization and quality NOT TESTED.

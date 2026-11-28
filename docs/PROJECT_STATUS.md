@@ -158,3 +158,11 @@ Optional GPU kernel callback aggregates now flow from the actual ASR worker to j
 
 ## GPU-MAX-02
 GPU-MAX-02 requests advisory high-performance WebGPU adapter selection before new ASR worker initialization in effective max mode; resident sessions remain unchanged.
+
+
+## ENGINE-02
+ENGINE-02: optional encoder-only graph capture experiment via guarded build transform; default unchanged.
+
+
+### ENGINE-02 implementation
+Pinned Transformers.js 4.3.1 source audited. Maximum mode uses equivalent Float32 Whisper timestamp mask fast path; optional encoder output residency and separate graph capture experiments. Export bounded encoder/fast-path counters per successful window.
