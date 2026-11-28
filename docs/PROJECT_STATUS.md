@@ -165,3 +165,6 @@ Opt-in full PCM Wav2Vec2 CTC word alignment (RU/EN pinned q8 candidates), origin
 
 ## PIPE-11 candidate
 Production turn bounds/unknown-label handling plus opt-in word speaker assignment via validated CTC intervals. Preserve full-pass global clusters on word-mode replay; atomic speaker rows/numeric summary, no change to model clustering. Exact helper/dependencies strict tsc + 6/6 Node smoke PASS; full CI/real acoustic quality NOT TESTED. Streamed route remains without speakers. See [PIPE-11](PIPE-11_SPEAKER_DIARIZATION.md).
+
+## PIPE-12 candidate
+Non-preemptive high/normal priority with FIFO within each level; persistent queue pause, explicit resume, shared UI/scheduler order and storage guards. Exact queueManager.ts strict tsc + 5/5 Node smoke PASS; JobRunner/IndexedDB/Playwright/build/full CI NOT TESTED. See [PIPE-12](PIPE-12_QUEUE_MANAGEMENT.md).
