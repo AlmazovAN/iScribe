@@ -6,6 +6,7 @@ import {assertSpeechPlanForward} from './speechSegmentation';
 import {assertQualityForward} from './ml/asrQuality';
 import {assertAlignmentForward} from './ml/forcedAlignment';
 import {assertWordSpeakerForward} from './ml/speakers';
+import {readQueueControl,nextQueueControl,type QueueControl} from './queueManager';
 
 // Version 2 adds append-only ASR chunks. The legacy jobs/audio stores remain
 // in the same database; a transaction commits text and nextWindow atomically.
@@ -15,6 +16,8 @@ const DB_VERSION=3;
 const ARTIFACTS='stage-artifacts-v3';
 const ASR='asr-chunks-v2';
 const SPEAKERS='speaker-results-v2';
+// Reserved namespace, outside the UUID job namespace. No database migration.
+const QUEUE_CONTROL_KEY=['@iscribe-queue','control-v1'];
 type StoredJob=Omit<Job,'segments'|'speakerSegments'> & {
  segments?:TranscriptSegment[];
  speakerSegments?:TranscriptSegment[];
@@ -161,6 +164,24 @@ export class JobStore{
    tx.oncomplete=()=>resolve();
    tx.onerror=()=>reject(integrityError??tx.error);
    tx.onabort=()=>reject(integrityError??tx.error??new Error('Сохранение отменено.'));
+  });
+ }
+ async queueControl():Promise<QueueControl>{
+  const db=await this.open();return new Promise((resolve,reject)=>{
+   const tx=db.transaction(ARTIFACTS,'readonly'),request=tx.objectStore(ARTIFACTS).get(QUEUE_CONTROL_KEY);
+   tx.oncomplete=()=>{try{resolve(readQueueControl((request.result as ArtifactRecord|undefined)?.value))}catch(error){reject(error)}};
+   tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error??new Error('Чтение очереди прервано.'));
+  });
+ }
+ async setQueuePaused(paused:boolean):Promise<QueueControl>{
+  const db=await this.open();return new Promise((resolve,reject)=>{
+   const tx=db.transaction(ARTIFACTS,'readwrite'),store=tx.objectStore(ARTIFACTS),request=store.get(QUEUE_CONTROL_KEY);
+   let result:QueueControl|undefined,problem:unknown;
+   request.onsuccess=()=>{try{
+    result=nextQueueControl(readQueueControl((request.result as ArtifactRecord|undefined)?.value),paused);
+    store.put({id:QUEUE_CONTROL_KEY[0],key:QUEUE_CONTROL_KEY[1],value:result} satisfies ArtifactRecord);
+   }catch(error){problem=error;tx.abort()}};
+   tx.oncomplete=()=>resolve(result!);tx.onerror=()=>reject(problem??tx.error);tx.onabort=()=>reject(problem??tx.error??new Error('Сохранение очереди прервано.'));
   });
  }
  async audio(id:string):Promise<File|undefined>{
