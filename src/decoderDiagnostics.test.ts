@@ -78,3 +78,10 @@ it('rejects recovered PCM with unexplained errors, excessive diagnostics or dura
  expect(()=>validateFrameRecovery(160000,160000,safeFfmpegDetails(['damaged-frame'],21))).toThrow();
  expect(()=>validateFrameRecovery(160000,160000,undefined)).toThrow();
 });
+
+it('DEC-FRAME reports expected and actual samples on validation rejection',()=>{
+ const diag=safeFfmpegDetails(['damaged-frame'],2);
+ let failure:unknown;
+ try{validateFrameRecovery(31104,26000,diag)}catch(error){failure=error}
+ expect(failure).toMatchObject({failure:'recovery-rejected',recoverySamples:{expected:31104,actual:26000},diagnostic:diag});
+});
