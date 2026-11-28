@@ -29,14 +29,17 @@ function readEngineMetrics(value:unknown):EngineMetrics|null{
  if(typeof encoderCalls!=='number'||!Number.isSafeInteger(encoderCalls)||encoderCalls<0||typeof encoderMs!=='number'||!Number.isFinite(encoderMs)||encoderMs<0||typeof gpuEncoderOutputs!=='number'||!Number.isSafeInteger(gpuEncoderOutputs)||gpuEncoderOutputs<0||gpuEncoderOutputs>encoderCalls||typeof timestampFastCalls!=='number'||!Number.isSafeInteger(timestampFastCalls)||timestampFastCalls<0)return null;
  return {encoderCalls,encoderMs,gpuEncoderOutputs,timestampFastCalls};
 }
-export type GpuProfileSummary={requestedWindows:number;reportedWindows:number;events:number;timedEvents:number;rawDurationSum:number;rawDurationMax:number;engine?:EngineMetrics};
-export function mergeGpuProfile(previous:GpuProfileSummary|undefined,sample:GpuKernelSample|null):GpuProfileSummary{
+export type EngineWindowMetrics=EngineMetrics&{window:number};
+export type GpuProfileSummary={requestedWindows:number;reportedWindows:number;events:number;timedEvents:number;rawDurationSum:number;rawDurationMax:number;engine?:EngineMetrics;engineWindows?:EngineWindowMetrics[]};
+export function mergeGpuProfile(previous:GpuProfileSummary|undefined,sample:GpuKernelSample|null,window?:number):GpuProfileSummary{
  const p=previous??{requestedWindows:0,reportedWindows:0,...emptyGpuKernelSample()};
  const prior=p.engine??emptyEngineMetrics(),next=sample?.engine;
+ const existing=p.engineWindows??[];
+ const engineWindows=next&&typeof window==='number'&&Number.isSafeInteger(window)&&window>0&&existing.length<150?[...existing,{window,...next}]:existing;
  const engine=next?{encoderCalls:prior.encoderCalls+next.encoderCalls,encoderMs:prior.encoderMs+next.encoderMs,gpuEncoderOutputs:prior.gpuEncoderOutputs+next.gpuEncoderOutputs,timestampFastCalls:prior.timestampFastCalls+next.timestampFastCalls}:p.engine;
  return {requestedWindows:p.requestedWindows+1,reportedWindows:p.reportedWindows+(sample?1:0),
  events:p.events+(sample?.events??0),timedEvents:p.timedEvents+(sample?.timedEvents??0),
- rawDurationSum:p.rawDurationSum+(sample?.rawDurationSum??0),rawDurationMax:Math.max(p.rawDurationMax,sample?.rawDurationMax??0),...(engine?{engine}:{})};
+ rawDurationSum:p.rawDurationSum+(sample?.rawDurationSum??0),rawDurationMax:Math.max(p.rawDurationMax,sample?.rawDurationMax??0),...(engine?{engine}:{}),...(engineWindows.length?{engineWindows}:{})};
 }
 export function gpuProfileRequested():boolean{
  return import.meta.env.VITE_GPU_PROFILE==='1'||(typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('gpu-profile')==='1');
