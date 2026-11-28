@@ -168,3 +168,6 @@ Production turn bounds/unknown-label handling plus opt-in word speaker assignmen
 
 ## PIPE-12 candidate
 Non-preemptive high/normal priority with FIFO within each level; persistent queue pause, explicit resume, shared UI/scheduler order and storage guards. Exact queueManager.ts strict tsc + 5/5 Node smoke PASS; JobRunner/IndexedDB/Playwright/build/full CI NOT TESTED. See [PIPE-12](PIPE-12_QUEUE_MANAGEMENT.md).
+
+## PIPE-13 candidate
+Final structural quality report, durable output readback before terminal commit, pending-finalization replay without neural inference, controlled automatic/manual TXT and recovery export. Exact finalQuality.ts strict tsc + 8/8 Node PASS; full CI/IndexedDB/Playwright/build NOT TESTED. See [PIPE-13](PIPE-13_FINAL_QUALITY_EXPORT.md).
