@@ -6,6 +6,7 @@ import type {StreamedAudio} from './streamedAudio';
 import {audioDuration} from './audioMetadata';
 import {inspectDecodedPcm,AudioValidationError,type AudioInspectionReport} from './audioValidation';
 import {JobStore} from './jobStore';
+import {orderQueue,validQueueOrder,nextQueueOrder,queuePriority,type QueuePriority} from './queueManager';
 import {createJob,audioWindows,absoluteSegments,recoverJob,type Job,type JobParams} from './jobs';
 import {createFailureDiagnostic,consumePageExit} from './jobDiagnostics';
 import {appendTrace,pcmValidationFields,diagnosticReport,downloadDiagnosticJson,traceBackend,traceErrorKind,traceHeapBytes,type StreamStage,type TraceCode,type TracePhase,type TraceEvent} from './jobTrace';
@@ -36,7 +37,7 @@ import {inspectRawAsr,inspectOwnedAsr,addAsrQuality,AsrQualityError} from './ml/
 import {ALIGNMENT_CONTRACT,ALIGNMENT_MAX_SEGMENTS,alignmentInputs,alignmentMatches,alignmentSummary,alignmentExport,validateAlignmentReport,validateAlignmentCheckpoint,type AlignmentCheckpoint,type AlignmentReport} from './ml/forcedAlignment';
 import {boundaryPauseMs,observeResourcePause,observeWindowPolicy} from './performance/resourcePolicy';
 import type {PerformanceMode,ResourcePolicy} from './performance/types';
-export type RunnerSnapshot={jobs:Job[];busy:boolean;ready:boolean;activeId:string|null;notice:string;backend:string;enginePhase:EnginePhase;operation:string;queueCount:number;speakerDownload:'idle'|'pending'|'loading';performanceMode:PerformanceMode;activeResourcePolicy:ResourcePolicy|null};
+export type RunnerSnapshot={jobs:Job[];busy:boolean;ready:boolean;activeId:string|null;notice:string;backend:string;enginePhase:EnginePhase;operation:string;queueCount:number;queuePaused:boolean;queuePausePending:boolean;speakerDownload:'idle'|'pending'|'loading';performanceMode:PerformanceMode;activeResourcePolicy:ResourcePolicy|null};
 type StreamSession={audio:StreamedAudio;windows:number;rotations:number;closed:boolean};
 type SplitPart={part:number;totalParts:number};
 type SpeechPlan={windows:AudioWindow[];initial:CheckpointProgress};
@@ -50,12 +51,15 @@ export class JobRunner{
  private readonly backendPolicy:BackendPolicy;
  private readonly boundaryWait:typeof waitAtBoundary;
  private store:JobStore;
- private state:RunnerSnapshot={jobs:[],busy:false,ready:false,activeId:null,notice:'',backend:'Не инициализировано',enginePhase:'idle',operation:'',queueCount:0,speakerDownload:'idle',performanceMode:'medium',activeResourcePolicy:null};
+ private state:RunnerSnapshot={jobs:[],busy:false,ready:false,activeId:null,notice:'',backend:'Не инициализировано',enginePhase:'idle',operation:'',queueCount:0,queuePaused:false,queuePausePending:false,speakerDownload:'idle',performanceMode:'medium',activeResourcePolicy:null};
  private listeners=new Set<()=>void>();
  private queue:string[]=[];
  private nextQueueOrder=0;
  private queueWrites:Promise<void>=Promise.resolve();
  private queueChanges=new Map<string,symbol>();
+ private pendingQueueControl:{paused:boolean;revision:symbol}|undefined;
+ private queueControlEpoch=0;
+ private queueLoaded=false;
  private removing=new Set<string>();
  private cancelled=false;
  private abort:AbortController|null=null;
@@ -185,18 +189,18 @@ export class JobRunner{
    const jobs=disk.map(j=>recoverJob(j,exit?.jobId===j.id?exit.event:null));
    // Only explicitly enqueued work is automatically restored; in-flight ASR
    // becomes interrupted but retains its position for one-click resume.
-   const ordered=jobs.filter(j=>typeof j.queueOrder==='number'&&Number.isSafeInteger(j.queueOrder)&&j.queueOrder>0&&
-    (j.stage==='queued'||j.stage==='interrupted'))
-    .sort((a,b)=>a.queueOrder!-b.queueOrder!||a.id.localeCompare(b.id));
+   const ordered=orderQueue(jobs.filter(j=>j.stage==='queued'||j.stage==='interrupted'));
    this.queue=ordered.map(j=>j.id);
-   this.nextQueueOrder=Math.max(0,...disk.map(j=>typeof j.queueOrder==='number'&&Number.isSafeInteger(j.queueOrder)?j.queueOrder:0));
+   this.nextQueueOrder=disk.reduce((max,j)=>validQueueOrder(j.queueOrder)?Math.max(max,j.queueOrder):max,0);
    for(const job of disk)this.committedWindows.set(job.id,job.nextWindow);
    this.set({jobs,queueCount:this.queue.length});
+   const control=await this.store.queueControl();
+   this.queueLoaded=true;this.set({queuePaused:control.paused});
    // Store the reconstructed stop diagnostic after reload, not in an unload handler.
    for(let i=0;i<jobs.length;i++)if(disk[i].stage!==jobs[i].stage){
     try{await this.store.save(jobs[i])}catch(error){this.set({notice:'Не удалось сохранить диагностику восстановления: '+message(error)})}
    }
-  }catch(error){this.set({notice:'Не удалось открыть сохранённые задания: '+message(error)})}
+  }catch(error){this.set({queuePaused:true,notice:'Не удалось открыть сохранённые задания или очередь: '+message(error)})}
   finally{this.set({ready:true})}
  })()}
  private async persist(id:string){
@@ -242,13 +246,13 @@ export class JobRunner{
  enqueue(id:string,params?:JobParams){
   const job=this.job(id);
   if(this.state.activeId===id||this.removing.has(id))return;
-  if(this.queue.includes(id)){this.resumeQueue();return}
+  if(this.queue.includes(id)){if(!this.state.queuePaused)void this.drain();return}
   // Parameters are captured on the first start. Resume retains the original.
-  if(job.stage==='waiting'&&params)this.patch(id,{params:{...params}});
-  const order=++this.nextQueueOrder;
+  if(job.stage==='waiting'&&params&&!job.decoderIdentity&&!job.recoveryLedger&&job.nextWindow===0&&!job.asrComplete)this.patch(id,{params:{...params}});
+  let order:number;try{order=nextQueueOrder(this.nextQueueOrder)}catch(error){this.set({notice:message(error)});return}this.nextQueueOrder=order;
   this.queue.push(id);
-  this.patch(id,{stage:'queued',status:'В очереди',error:undefined,queueOrder:order});
-  this.set({queueCount:this.queue.length});
+  this.patch(id,{stage:'queued',status:'В очереди',error:undefined,queueOrder:order,queuePriority:queuePriority(job.queuePriority)});
+  this.sortQueue();this.set({queueCount:this.queue.length});
   this.saveQueueChange(id);
   void this.drain();
  }
@@ -258,14 +262,44 @@ export class JobRunner{
   const job=this.job(id);
   this.queue.splice(index,1);
   // Keep the file and any checkpoints so the user can rejoin the queue later.
-  const hasProgress=job.nextWindow>0||job.asrComplete||job.stage==='interrupted';
+  const hasProgress=job.nextWindow>0||job.asrComplete||job.stage==='interrupted'||Boolean(job.decoderIdentity||job.recoveryLedger);
   this.patch(id,{queueOrder:undefined,stage:hasProgress?'interrupted':'waiting',status:'Убрано из очереди'});
   this.set({queueCount:this.queue.length});
   this.saveQueueChange(id);
  }
- resumeQueue(){if(this.state.ready&&!this.state.busy&&this.queue.length)void this.drain()}
+ private sortQueue(){
+  const ids=new Set(this.queue);
+  this.queue=orderQueue(this.state.jobs.filter(j=>ids.has(j.id)),this.state.activeId).map(j=>j.id);
+ }
+ setQueuePriority(id:string,priority:QueuePriority){
+  if(!this.queue.includes(id)||this.state.activeId===id||this.removing.has(id)||!['normal','high'].includes(priority))return;
+  if(queuePriority(this.job(id).queuePriority)===priority)return;
+  this.patch(id,{queuePriority:priority});this.sortQueue();this.saveQueueChange(id);
+ }
+ private requestQueueControl(paused:boolean){
+  if(!this.state.ready||!this.queueLoaded)return;
+  const change={paused,revision:Symbol()};
+  this.pendingQueueControl=change;this.queueControlEpoch++;
+  this.set({queuePaused:paused,queuePausePending:true});
+  this.queueWrites=this.queueWrites.catch(()=>{}).then(()=>this.persistQueueControl(change));
+  void this.queueWrites.catch(()=>{this.set({queuePaused:true,notice:'Не удалось сохранить состояние очереди. Новые задания остановлены; повторите продолжение очереди.'})});
+ }
+ private async persistQueueControl(change:{paused:boolean;revision:symbol}){
+  if(this.pendingQueueControl?.revision!==change.revision)return;
+  await this.store.setQueuePaused(change.paused);
+  if(this.pendingQueueControl?.revision===change.revision){
+   this.pendingQueueControl=undefined;
+   this.set({queuePaused:change.paused,queuePausePending:false});
+  }
+ }
+ pauseQueue(){this.requestQueueControl(true)}
+ resumeQueue(){
+  if(!this.state.ready||!this.queueLoaded)return;
+  this.requestQueueControl(false);
+  if(!this.state.busy&&this.queue.length)void this.drain();
+ }
  private continuePending(){
-  if(this.queue.length||this.state.speakerDownload==='pending')void this.drain();
+  if((this.queue.length&&!this.state.queuePaused)||this.state.speakerDownload==='pending')void this.drain();
  }
  private async persistQueueChange(id:string,revision:symbol){
   await this.persist(id);
@@ -285,9 +319,10 @@ export class JobRunner{
    pending=this.queueWrites;
    await pending.catch(()=>{});
    if(pending!==this.queueWrites)continue;
-   if(!this.queueChanges.size)return;
-   const changes=[...this.queueChanges];
+   if(!this.queueChanges.size&&!this.pendingQueueControl)return;
+   const changes=[...this.queueChanges],control=this.pendingQueueControl;
    this.queueWrites=this.queueWrites.catch(()=>{}).then(async()=>{
+    if(control&&this.pendingQueueControl?.revision===control.revision)await this.persistQueueControl(control);
     for(const [id,revision] of changes){
      if(this.queueChanges.get(id)===revision)await this.persistQueueChange(id,revision);
     }
@@ -329,7 +364,7 @@ export class JobRunner{
   }
  }
  private async drain(){
-  if(this.state.busy)return;
+  if(this.state.busy||!this.queueLoaded||(this.state.queuePaused&&this.state.speakerDownload!=='pending'))return;
   if(this.lifecycleBlocked){this.blockResources();return}
   this.idleModelLease.cancel();
   this.set({busy:true});
@@ -343,7 +378,14 @@ export class JobRunner{
       await this.downloadSpeakers();
       continue;
      }
-     const id=this.queue[0];
+     if(this.state.queuePaused)break;
+     // Read the durable pause under the processing lease before dispatch.
+     // A concurrent local control change must win over the stale read.
+     const epoch=this.queueControlEpoch,control=await this.store.queueControl();
+     if(epoch!==this.queueControlEpoch||this.pendingQueueControl)continue;
+     if(control.paused){this.set({queuePaused:true});break}
+     if(this.queueChanges.size)continue;
+     this.sortQueue();const id=this.queue[0];
      if(!id)break;
      if(!this.state.jobs.some(j=>j.id===id&&j.queueOrder!==undefined)){
       this.queue.shift();this.set({queueCount:this.queue.length});continue;
@@ -355,7 +397,7 @@ export class JobRunner{
       if(shouldReleaseBeforeJob(this.resources.selected,this.manager.active,upcoming.params.model,upcoming.asrComplete))this.releaseIdleModel(id);
       if(this.lifecycleBlocked)throw new WorkerDisposalError();
       await this.execute(id);
-      if(this.queue.length<=1&&shouldReleaseAfterQueue(this.resources.selected,collectDeviceHints().deviceMemoryGiB,this.manager.active))this.releaseIdleModel(id);
+      if((this.queue.length<=1||this.state.queuePaused)&&shouldReleaseAfterQueue(this.resources.selected,collectDeviceHints().deviceMemoryGiB,this.manager.active))this.releaseIdleModel(id);
       this.bench(id,b=>addBenchmarkTiming(b,'runMs',benchmarkNow()-runStarted));runTimeRecorded=true;
       await this.persist(id);
      }catch(error){
@@ -366,11 +408,11 @@ export class JobRunner{
       const failure=createFailureDiagnostic(job,this.cancelled?'cancelled':'execution-error',message(error),job.backend??this.state.backend,this.committedWindows.get(id)??job.nextWindow);
       this.traceEvent(id,this.cancelled?'job-cancelled':'job-error','job',{errorKind:this.cancelled?'cancelled':traceErrorKind(error),committedWindows:job.nextWindow,backend:traceBackend(job.backend??this.state.backend)});
       this.patch(id,{stage:this.cancelled?'cancelled':job.asrComplete?'partial':'error',status:this.cancelled?'Отменено. Полученный текст сохранён.':job.asrComplete?'Текст готов. Разделение говорящих не завершено.':error instanceof RecoveryExhaustedError?'Лимит восстановления исчерпан. Сохранённый текст доступен.':'Обработка прервана. Можно продолжить.',error:this.cancelled?undefined:message(error),percent:null,failure,queueOrder:undefined});
-      try{await this.persist(id)}catch{/* Keep available text in memory and the storage error visible. */}
+      try{await this.persist(id)}catch{this.pauseQueue();/* Do not dispatch another job after an uncertain terminal write. */}
       if(!this.cancelled&&this.job(id).asrComplete){try{this.export(id,'plain');this.set({notice:'Разделение говорящих не завершено. Автоскачивание готового текста запрошено; ручные кнопки доступны.'})}catch{/* Manual exports remain available. */}}
      }finally{
       this.suppressedProgress.delete(id);this.progressGate.reset();this.activeDecoder=undefined;
-      this.manager.resourcePolicy=null;this.queue.shift();this.set({activeId:null,activeResourcePolicy:null,queueCount:this.queue.length});
+      this.manager.resourcePolicy=null;this.queue=this.queue.filter(queuedId=>queuedId!==id);this.set({activeId:null,activeResourcePolicy:null,queueCount:this.queue.length});
      }
     }
    });await this.lease;
