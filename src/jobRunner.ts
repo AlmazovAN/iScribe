@@ -1344,6 +1344,7 @@ export class JobRunner{
  }
  export(id:string,variant:'plain'|'time'|'speakers'){
   const job=this.job(id);
+  if(variant!=='plain'&&job.finalQuality?.issues.includes('invalid-asr-rows'))throw new Error('Временные метки не прошли итоговую проверку. Скачайте обычный TXT.');
   if(variant==='speakers'&&(!job.speakerSegments||job.finalQuality?.issues.some(x=>x==='speaker-text-mismatch'||x==='invalid-speaker-rows')))throw new Error('Проверенный результат со спикерами отсутствует. Скачайте обычный TXT.');
   const segments:TranscriptSegment[]=variant==='speakers'?job.speakerSegments!:(job.volatileSegments??job.segments);
   const rescue=variant==='plain'&&job.finalQuality?.status==='blocked'&&job.finalQuality.issues.includes('invalid-asr-rows');
