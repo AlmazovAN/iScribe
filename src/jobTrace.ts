@@ -3,6 +3,7 @@ import {qualitySummary,type AsrWindowQuality} from './ml/asrQuality';
 import {validateAlignmentCheckpoint} from './ml/forcedAlignment';
 import {wordSpeakerSummary} from './ml/speakers';
 import {finalQualitySummary,type FinalQualityReport} from './finalQuality';
+import {pipelineObservationReport} from './pipelineObservability';
 import {recoveryReport,type RecoveryOperation} from './recoveryManager';
 import {expectedWindows} from './jobDiagnostics';
 import {benchmarkReport} from './benchmark';
@@ -162,6 +163,7 @@ export function diagnosticReport(job:Job){
   recoveryLedger:recoveryReport(job.recoveryLedger),
   asrQuality:qualitySummary(job.asrQuality),
   finalQuality:finalQualitySummary(job.finalQuality),
+  pipelineObservability:pipelineObservationReport(job.pipelineObservations),
   wordSpeakerAssignment:wordSpeakerSummary(job.wordSpeakerStats),
   wordAlignment:validateAlignmentCheckpoint(job.alignmentCheckpoint)?{alignedSegments:job.alignmentCheckpoint.alignedSegments,unalignedSegments:job.alignmentCheckpoint.segmentCount-job.alignmentCheckpoint.alignedSegments,alignedWords:job.alignmentCheckpoint.alignedWords}:null,
   streamRecovery:job.streamRecovery?{window:job.streamRecovery.window,windowRecoveries:job.streamRecovery.windowRecoveries,totalRecoveries:job.streamRecovery.totalRecoveries}:null,
@@ -187,6 +189,6 @@ export function downloadDiagnosticJson(report:ReturnType<typeof diagnosticReport
  const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json;charset=utf-8'});
  const url=URL.createObjectURL(blob);
  const link=document.createElement('a');link.href=url;link.download=filename;
- document.body.appendChild(link);link.click();link.remove();
- setTimeout(()=>URL.revokeObjectURL(url),30000);
+ try{document.body.appendChild(link);link.click()}
+ finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
 }
