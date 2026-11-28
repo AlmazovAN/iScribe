@@ -103,3 +103,15 @@ DEC runtime follow-up: main 918d0f1 local CI PASS (239 unit, 22 browser); real f
 
 
 DEC frame recovery candidate: actual full-route failure classified damaged-frame/other twice. One durable timestamp-compensated recovery before any checkpoint, strict default and validation/diagnostic gate; streaming unchanged. Native synthetic damaged MP3 experiment PASS; new browser regression and real recording NOT TESTED. See DEC-06_FRAME_RECOVERY.md.
+
+
+## PERF-MAX-01
+PERF-MAX-01: actual GPU kernel time, system free RAM and operator placement remain unmeasured; host dispatch is not GPU transfer time. Real-device baseline is pending.
+
+
+## PERF-MAX-02
+Previously a speculative decoder failure permanently disabled lookahead for the job. The candidate recreates the queue only after successful recovery. Hardware speedup and GPU operator placement remain unverified.
+
+
+## PERF-MAX-03
+The 100 ms / three-miss thresholds are engineering hypotheses, not validated throughput or memory measurements. Browser memory hints do not report free RAM; standalone WASM remains single-threaded.

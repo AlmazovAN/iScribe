@@ -138,3 +138,15 @@ DEC runtime follow-up: main 918d0f1 local CI PASS (239 unit, 22 browser); real f
 
 
 DEC frame recovery candidate: actual full-route failure classified damaged-frame/other twice. One durable timestamp-compensated recovery before any checkpoint, strict default and validation/diagnostic gate; streaming unchanged. Native synthetic damaged MP3 experiment PASS; new browser regression and real recording NOT TESTED. See DEC-06_FRAME_RECOVERY.md.
+
+
+## PERF-MAX-01
+PERF-MAX-01 extends the existing profiler with host dispatch and prefetch wait observations. Resource policy and FFmpeg remain unchanged.
+
+
+## PERF-MAX-02
+Restore bounded read-only lookahead after successful foreground decoder recovery. Keep one producer and one ASR inference; no changes to FFmpeg, model or WASM configuration.
+
+
+## PERF-MAX-03
+Max mode may trial a second bounded PCM slot when the browser memory hint is 8 to less than 16 GiB, WebGPU API exists, and three consecutive prefetch waits exceed or equal 100 ms. Three consecutive further misses lock back to one; recovery caps remain.

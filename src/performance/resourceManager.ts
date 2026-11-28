@@ -13,6 +13,10 @@ export class ResourceManager{
  private cap:PerformanceMode='max';
  private hints:DeviceHints;
  private readonly adaptive=new AdaptivePrefetch();
+ private maxTrial:'observe'|'expanded'|'locked-one'='observe';
+ private misses=0;
+ private resetTrial(){this.maxTrial='observe';this.misses=0}
+ private canTrial(){const m=this.hints.deviceMemoryGiB;return this.mode==='max'&&this.cap==='max'&&m!==null&&Number.isFinite(m)&&m>=8&&m<16&&this.hints.webGpuApi===true}
  constructor(private readonly storage:ModeStorage|null=browserStorage(),hints:DeviceHints=collectDeviceHints()){
   this.hints=hints;
   try{const saved=storage?.getItem(RESOURCE_MODE_KEY);if(isPerformanceMode(saved))this.mode=saved}catch{/* Storage optional. */}
@@ -20,22 +24,30 @@ export class ResourceManager{
  get selected():PerformanceMode{return this.mode}
  select(mode:PerformanceMode):void{
   if(!isPerformanceMode(mode))return;
-  if(this.mode!==mode)this.adaptive.reset();
+  if(this.mode!==mode){this.adaptive.reset();this.resetTrial()}
   this.mode=mode;
   try{this.storage?.setItem(RESOURCE_MODE_KEY,mode)}catch{/* Keep session preference. */}
  }
- beginRun():void{this.adaptive.reset();this.cap='max';this.hints=collectDeviceHints()}
+ beginRun():void{this.adaptive.reset();this.resetTrial();this.cap='max';this.hints=collectDeviceHints()}
  // Only existing retryable worker/GPU failure handling invokes this. It does
  // not add retries or interpret unknown failures as proof of memory pressure.
- restrictAfterRecovery():void{this.cap=this.cap==='max'?'medium':'eco'}
+ restrictAfterRecovery():void{this.cap=this.cap==='max'?'medium':'eco';this.maxTrial='locked-one';this.misses=0}
  observePrefetch(ready:boolean,waitMs:number):void{
+  if(this.canTrial()&&this.maxTrial==='observe'){
+   this.misses=!ready&&Number.isFinite(waitMs)&&waitMs>=100?this.misses+1:0;
+   if(this.misses>=3){this.maxTrial='expanded';this.misses=0}
+  }else if(this.canTrial()&&this.maxTrial==='expanded'){
+   this.misses=!ready&&Number.isFinite(waitMs)&&waitMs>=100?this.misses+1:0;
+   if(this.misses>=3){this.maxTrial='locked-one';this.misses=0}
+  }
   this.adaptive.observe(resolveResourcePolicy(this.mode,this.hints,this.cap).targetPrefetchWindows,ready,waitMs);
  }
  policy():ResourcePolicy{
   const base=resolveResourcePolicy(this.mode,this.hints,this.cap);
-  const target=this.adaptive.target(base.targetPrefetchWindows);
-  return {...base,targetPrefetchWindows:target,prefetchAdaptation:this.adaptive.snapshot(),
-   reasons:target!==base.targetPrefetchWindows?[...base.reasons,'prefetch-adaptive']:base.reasons};
+  const expanded=this.canTrial()&&this.maxTrial==='expanded'&&base.targetPrefetchWindows===1;
+  const target=expanded?2:this.adaptive.target(base.targetPrefetchWindows);
+  return {...base,targetPrefetchWindows:target,maxPrefetchTrial:this.maxTrial,prefetchAdaptation:this.adaptive.snapshot(),
+   reasons:expanded?[...base.reasons,'prefetch-max-trial']:target!==base.targetPrefetchWindows?[...base.reasons,'prefetch-adaptive']:base.reasons};
  }
 }
 export function waitAtBoundary(ms:number,signal:AbortSignal):Promise<void>{

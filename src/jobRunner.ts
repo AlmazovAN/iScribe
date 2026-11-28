@@ -652,7 +652,7 @@ export class JobRunner{
    this.set({operation:'Распознавание'});
    this.patch(id,{stage:'recognizing',status:checkpointLabel(initial),percent:initial.percent,backend:this.manager.capabilities?.active??this.state.backend});
    let previousAttemptEnd:number|undefined,previousInferenceMs=0;
-   const pipeline=session?new AudioPipeline<PreparedStreamWindow>(this.abort!.signal):undefined;
+   let pipeline=session?new AudioPipeline<PreparedStreamWindow>(this.abort!.signal):undefined;
    const payloadPool=new AsrPayloadPool();
    try{for(let index=initial.completedWindows;index<windows.length;index++){
     this.check();const window=windows[index];
@@ -689,6 +689,7 @@ export class JobRunner{
      const waitStarted=benchmarkNow(),prefetched=await pipeline.take(index);this.check();
      if(prefetched){
       const waitMs=benchmarkNow()-waitStarted;
+      this.perf(id,'prefetchWait',waitMs);
       this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...b,audioPipeline:{...prev,
        consumed:prev.consumed+(prefetched.result.ok?1:0),readyHits:prev.readyHits+(prefetched.ready&&prefetched.result.ok?1:0),
        failed:prev.failed+(prefetched.result.ok?0:1),waitMs:prev.waitMs+waitMs}}});
@@ -715,6 +716,9 @@ export class JobRunner{
        // after the preceding ASR window has been durably committed.
        await pipeline.dispose();this.check();
        pcm=(await this.readRecoverableStreamWindow(id,session,file,window,index,windows.length,{error:prefetched.result.error})).pcm;
+       // Recovery replaced the decoder. Restart bounded lookahead only after
+       // the foreground read succeeds; no stale PCM crosses decoder identities.
+       pipeline=new AudioPipeline<PreparedStreamWindow>(this.abort!.signal);
       }
      }else pcm=(await this.readRecoverableStreamWindow(id,session,file,window,index,windows.length)).pcm;
     }else if(audio instanceof Float32Array)pcm=audio.subarray(window.start,window.end);
@@ -736,7 +740,8 @@ export class JobRunner{
       const added=pipeline.fill(index+1,depth,(next,signal)=>prepareStreamWindow(decoder,windows[next],next,signal,{decode:this.streamDecodeIdleMs,resample:this.streamResampleIdleMs,pcm:this.streamPcmIdleMs}));
       if(added){
        prefetchScheduledAt=benchmarkNow();
-       this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...b,audioPipeline:{...prev,scheduled:prev.scheduled+added,peakQueued:Math.max(prev.peakQueued,pipeline.size)}}});
+       const queuedWindows=pipeline.size;
+       this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...b,audioPipeline:{...prev,scheduled:prev.scheduled+added,peakQueued:Math.max(prev.peakQueued,queuedWindows)}}});
       }
      }
      // Save the in-flight window metadata before invoking the Worker.
@@ -759,7 +764,8 @@ export class JobRunner{
         const copyStarted=benchmarkNow();const {payload,reused}=payloadPool.acquire(pcm);dispatched=payload;
         this.perf(id,'pcmCopy',benchmarkNow()-copyStarted);
         this.bench(id,b=>({...b,memory:observePayload(b.memory,reused,payload.byteLength)}));
-        return this.manager.transcribe(payload,false,()=>{},params.language);
+        const dispatchStarted=benchmarkNow();
+        try{return this.manager.transcribe(payload,false,()=>{},params.language)}finally{this.perf(id,'asrHostDispatch',benchmarkNow()-dispatchStarted)}
        },{
         timeoutMs:this.asrIdleMs,pollMs:Math.min(1000,Math.max(5,this.asrIdleMs/4)),signal:this.abort!.signal,
         onTimeout:()=>this.manager.cancel()
@@ -782,7 +788,7 @@ export class JobRunner{
       this.check();
       this.backendPolicy.invalidate(params.model,params.language,attemptBackend);
       if(!shouldRetryAsrWindow(error,attempt))throw error;
-      if(traceErrorKind(error)==='worker'||(typeof error==='object'&&error!==null&&'code' in error&&(error.code==='gpu-device-lost'||error.code==='webgpu-device-lost')))this.resources.restrictAfterRecovery();
+      if(resourceFailure(error)||traceErrorKind(error)==='worker'||(typeof error==='object'&&error!==null&&'code' in error&&(error.code==='gpu-device-lost'||error.code==='webgpu-device-lost')))this.resources.restrictAfterRecovery();
       const next=attempt+1,wasmOnly=preferWasmAfterFailure(attemptBackend);
       // A retry never increases compute pressure, and the rest of this run
       // stays at one WASM thread even when the user selects maximum.
