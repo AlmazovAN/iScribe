@@ -115,3 +115,7 @@ Previously a speculative decoder failure permanently disabled lookahead for the 
 
 ## PERF-MAX-03
 The 100 ms / three-miss thresholds are engineering hypotheses, not validated throughput or memory measurements. Browser memory hints do not report free RAM; standalone WASM remains single-threaded.
+
+
+## GPU-MAX-01
+GPU callback delivery can be delayed or incomplete; raw timestamp units are unverified. No operator assignment, CPU fallback, adapter identity, token count or utilization is established. Profiling overhead affects timings.

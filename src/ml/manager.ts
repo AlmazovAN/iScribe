@@ -1,3 +1,4 @@
+import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
 import {EngineClient,type CapabilityReport,type TranscriptSegment,type SpeakerTurn,type BackendId} from '@yourdevice/engine';
 import EngineWorker from './worker?worker';
 import {postSpeakerAudio} from './workerTransfer';
@@ -39,9 +40,24 @@ export class ModelManager{
  }
  private client:EngineClient|null=null;
  private asrWorker:Worker|null=null;
+ readonly gpuProfilingEnabled=gpuProfileRequested();
+ lastGpuProfile:{sample:GpuKernelSample|null}|null=null;
+ private gpuProfileId=0;
+ private gpuProfilePending:{id:number;finish:(sample:GpuKernelSample|null)=>void}|null=null;
+ private readGpuProfile(id:number):Promise<GpuKernelSample|null>{
+  const worker=this.asrWorker;
+  if(!worker)return Promise.resolve(null);
+  return new Promise(resolve=>{
+   const finish=(sample:GpuKernelSample|null)=>{clearTimeout(timer);if(this.gpuProfilePending?.id===id)this.gpuProfilePending=null;resolve(sample)};
+   const timer=setTimeout(()=>finish(null),300);
+   this.gpuProfilePending={id,finish};
+   try{worker.postMessage({type:'iscribe:gpu-profile-end',id})}catch{finish(null)}
+  });
+ }
  // Always clear references first and terminate the owned Worker even if
  // EngineClient disposal throws. Worker.terminate is idempotent.
  private disposeAsr(){
+  this.gpuProfilePending?.finish(null);this.lastGpuProfile=null;
   const client=this.client,worker=this.asrWorker;
   this.client=null;this.asrWorker=null;this.active=null;this.capabilities=null;
   this.sessionWasmThreads=null;this.wasmThreadConfiguration=null;
@@ -115,6 +131,11 @@ export class ModelManager{
     worker.addEventListener('message',(event:MessageEvent<unknown>)=>{
      const d=event.data;
      if(generation!==this.generation||expired||!d||typeof d!=='object'||!('type' in d))return;
+     if(d.type==='iscribe:gpu-profile-result'){
+      const pending=this.gpuProfilePending;
+      if(pending&&'id' in d&&d.id===pending.id)pending.finish(readGpuKernelSample('sample' in d?d.sample:null));
+      return;
+     }
      if(d.type==='iscribe:wasm-thread-config'){
       const verified=validWasmConfiguration(d,targetThreads);
       if(verified)this.wasmThreadConfiguration=verified;
@@ -128,6 +149,7 @@ export class ModelManager{
     });
     // Worker FIFO: configuration precedes EngineClient.init. Optional call
     // also tolerates deterministic Worker test doubles without postMessage.
+    if(this.gpuProfilingEnabled)try{worker.postMessage?.({type:'iscribe:gpu-profile-enable'})}catch{/* Optional telemetry. */}
     worker.postMessage?.({type:'iscribe:wasm-threads',requested:targetThreads});
     return worker;
    });
@@ -231,10 +253,18 @@ export class ModelManager{
    throw new Error('Некорректный размер окна ASR. Передавайте не более 30 секунд аудио.');
   this.busy=true;const generation=this.generation;
   this.phase('transcribing');
+  this.lastGpuProfile=null;
+  const profileId=this.gpuProfilingEnabled&&this.capabilities?.active==='webgpu'?++this.gpuProfileId:null;
   try{
+   if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId})}catch{/* Optional telemetry. */}
    this.onProgress(language==='ru'?'Распознавание русской речи…':'Распознавание английской речи…',null);
    const result=await this.client.transcribe(audio,{language,task:'transcribe',diarize},{onDiarizationProgress:(processed,total)=>{if(generation===this.generation)this.onProgress(`Разделение говорящих (WASM): ${processed} / ${total}`,total?processed/total*100:null)},onPartial:(segments,processed,total)=>{if(generation!==this.generation)return;onPartial(segments);this.onProgress(`Распознано ${processed.toFixed(0)} / ${total.toFixed(0)} с`,total?processed/total*100:null)}});
    if(generation!==this.generation)throw new Error('Операция отменена.');
+   if(profileId!==null){
+    const sample=await this.readGpuProfile(profileId);
+    if(generation!==this.generation)throw new Error('Операция отменена.');
+    this.lastGpuProfile={sample};
+   }
    this.phase('ready');
    return result;
   }catch(error){if(generation===this.generation)this.phase('error');throw error}

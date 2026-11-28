@@ -222,3 +222,7 @@ Existing speculative decoder failure regression now requires resumed scheduling 
 
 ## PERF-MAX-03
 Added unit cases for expansion, rollback, lower profiles, unknown memory and recovery caps. NOT TESTED: local npm gates, Playwright, real hardware.
+
+
+## GPU-MAX-01
+GPU-MAX-01: numeric aggregate privacy and simulated manager handshake tests added. Local npm/Playwright gates and real-device callback delivery NOT TESTED.

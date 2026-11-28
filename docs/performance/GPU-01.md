@@ -7,3 +7,7 @@ Open browser DevTools, enable worker console messages, run a short Whisper recor
 This draft is only the first instrumentation increment. Still required: verify callback types against pinned dependencies, adapter identity from actual ORT device, bounded aggregation, encoder/decoder attribution, generated token count, per-window timing and JSON export through diagnostics, CPU operator audit, failure isolation and hardware acceptance. Do not merge until typecheck, lint, tests, build and appropriate browser acceptance pass. No tests or hardware runs performed in this change session.
 
 Reference: https://onnxruntime.ai/docs/tutorials/web/performance-diagnosis.html
+
+
+## GPU-MAX-01
+GPU-MAX-01 replaces per-kernel console logging with bounded aggregate export. Append #gpu-profile=1 to the standalone HTML address and reload to opt in (or use existing VITE_GPU_PROFILE=1 build flag). Remove the fragment and reload to disable. Download Logging JSON after a new successful job. Compare unprofiled throughput separately.
