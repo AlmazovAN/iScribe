@@ -150,3 +150,11 @@ Restore bounded read-only lookahead after successful foreground decoder recovery
 
 ## PERF-MAX-03
 Max mode may trial a second bounded PCM slot when the browser memory hint is 8 to less than 16 GiB, WebGPU API exists, and three consecutive prefetch waits exceed or equal 100 ms. Three consecutive further misses lock back to one; recovery caps remain.
+
+
+## GPU-MAX-01
+Optional GPU kernel callback aggregates now flow from the actual ASR worker to job diagnostic JSON. Default builds remain unprofiled unless opted in at launch.
+
+
+## GPU-MAX-02
+GPU-MAX-02 requests advisory high-performance WebGPU adapter selection before new ASR worker initialization in effective max mode; resident sessions remain unchanged.
