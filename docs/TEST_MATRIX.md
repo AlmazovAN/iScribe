@@ -263,3 +263,8 @@ DEC runtime follow-up: main 918d0f1 local CI PASS (239 unit, 22 browser); real f
 - QUEUE-01 active preservation, high/normal FIFO, demotion, corrupt rank/control and revision/overflow — exact helper strict tsc + 5/5 Node PASS; Vitest NOT TESTED.
 - QUEUE-02 pause after current job, persisted priority/paused reload, explicit resume, remove without data loss, failed resume storage and retry, independent control — JobRunner/JobStore tests authored, NOT TESTED.
 - QUEUE-03 browser pause/reload and priority order, existing mandatory FIFO/ASR replay/worker failure isolation, five-recording actual queue, build/local CI and #76 reconciliation — NOT TESTED.
+
+## PIPE-13 candidate gates
+- FINAL-01 structural completion, invalid/empty output, timestamp advisory, speaker text partition, readback mismatch, privacy — exact helper strict tsc + 8/8 Node PASS; Vitest NOT TESTED.
+- FINAL-02 pending output replay after reload, storage failure pause, export failure/manual download without inference, empty text and recovery TXT — project tests authored, NOT TESTED.
+- FINAL-03 actual file downloads, local UI, complete local CI, readback overhead and #76 reconciliation — NOT TESTED.
