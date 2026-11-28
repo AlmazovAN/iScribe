@@ -71,6 +71,7 @@ export function performanceReport(profile:PerformanceProfile|undefined){
    operatorAssignment:null,
    gpuKernelEvents:profile.gpuProfile&&profile.gpuProfile.events>0?profile.gpuProfile.events:null,
    gpuKernelProfile:profile.gpuProfile?{requestedWindows:numeric(profile.gpuProfile.requestedWindows),reportedWindows:numeric(profile.gpuProfile.reportedWindows),events:numeric(profile.gpuProfile.events),timedEvents:numeric(profile.gpuProfile.timedEvents),rawDurationSum:numeric(profile.gpuProfile.rawDurationSum),rawDurationMax:numeric(profile.gpuProfile.rawDurationMax),timestampUnit:'unverified',scope:'successful ASR windows; callback delivery may be delayed or incomplete'}:null,
+   engineMetrics:profile.gpuProfile?.engine?{encoderCalls:numeric(profile.gpuProfile.engine.encoderCalls),encoderMs:numeric(profile.gpuProfile.engine.encoderMs),gpuEncoderOutputs:numeric(profile.gpuProfile.engine.gpuEncoderOutputs),timestampFastCalls:numeric(profile.gpuProfile.engine.timestampFastCalls)}:null,
    cpuFallbackOperators:null,
    actualAdapter:null,
    status:profile.gpuProfile&&profile.gpuProfile.events>0?'kernel-events-observed' as const:'unverified' as const,
