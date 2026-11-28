@@ -37,7 +37,7 @@ if ($errors.Count -ne 0) {
 }
 Write-Host 'PASS PowerShell parser'
 $script:Pass++
-$wanted=@('Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages')
+$wanted=@('Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
 # Load only named top-level function definitions, never the main script.
 foreach ($name in $wanted) {
     $nodes=@($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name })
@@ -359,6 +359,49 @@ Check 'CI-08 retains only known DEC-FRAME identity and closed diagnostic fields'
         Equal $report.lines[0].message 'DEC-FRAME eligible=1 failure=recovery-rejected exit=na expected=31104 actual=29952 finite=na errorLines=2 detailMask=288'
         if (($report|ConvertTo-Json -Depth 6) -match 'PRIVATE RAW STDERR') { throw 'Private line leaked' }
     } finally { Remove-Item -LiteralPath $raw -Force -ErrorAction SilentlyContinue }
+}
+
+
+# CI-09: normal launch is Local and needs no YES; only manifest-ready PRs.
+$script:Mode='Auto'
+$script:PullRequest=0
+$script:Integrate=$false
+$script:ExpectedHeadSha=$null
+$script:SelectedManifest=Get-ReleaseManifest $script:FakePR
+function Read-Host { throw 'Unexpected interactive prompt' }
+Check 'CI-09 ordinary mode is always local; cloud requires explicit mode' {
+    Equal (Resolve-IntegrationRoute 'Auto') 'Local'
+    Equal (Resolve-IntegrationRoute 'Local') 'Local'
+    Equal (Resolve-IntegrationRoute 'Online') 'Online'
+    Throws { Resolve-IntegrationRoute 'MainOnly' } 'Invalid integration route.'
+}
+Check 'CI-09 manifest-backed launch authorizes local CI without a prompt' {
+    Assert-IntegrationAuthorization 'Local'
+    $saved=$script:SelectedManifest
+    $script:SelectedManifest=$null
+    try { Throws { Assert-IntegrationAuthorization 'Local' } 'Unattended integration requires a manifest.' }
+    finally { $script:SelectedManifest=$saved }
+}
+Check 'CI-09 pinned unattended mode retains explicit PR and SHA requirement' {
+    $script:Integrate=$true
+    try {
+        Throws { Assert-IntegrationAuthorization 'Local' }
+        $script:PullRequest=99
+        $script:ExpectedHeadSha=$script:PinnedSha
+        Assert-IntegrationAuthorization 'Local'
+    } finally { $script:Integrate=$false; $script:PullRequest=0; $script:ExpectedHeadSha=$null }
+}
+$legacy=@{number=98;state='open';draft=$false;head=@{ref='codex/legacy-release-candidate';sha=('d'*40);repo=@{full_name=$Repository}};base=@{ref='main';sha=$script:BaseSha;repo=@{full_name=$Repository}};body='no manifest';labels=@()}
+$script:Inventory=@($script:FakePR,$legacy)
+function Gh-Json([string[]]$CliArgs) { return $script:Inventory }
+Check 'CI-09 one ready manifest is selected automatically even with legacy PRs' {
+    Equal (Find-Candidate).number 99
+    Equal $script:SelectedManifest.Data.release_id 'TEST-001'
+}
+Check 'CI-09 only legacy PRs never integrate automatically' {
+    $saved=$script:Inventory
+    try { $script:Inventory=@($legacy); Equal (Find-Candidate) $null }
+    finally { $script:Inventory=$saved }
 }
 
 Write-Host "CI-06 OFFLINE: $script:Pass passed, $script:Fail failed"
