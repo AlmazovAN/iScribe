@@ -7,12 +7,15 @@ const state=vi.hoisted(()=>({
  pendingInit:false,
  resolveInit:null as null|((value:{active:string})=>void),
  terminatedWorkers:0,
- threadRequests:[] as number[],speakerMessages:[] as string[],finishSpeaker:false
+ powerRequests:[] as string[],threadRequests:[] as number[],speakerMessages:[] as string[],finishSpeaker:false
 }));
 vi.mock('./worker?worker',()=>({default:class{
  private handler:((event:MessageEvent<unknown>)=>void)|undefined;
  addEventListener(type:string,handler:(event:MessageEvent<unknown>)=>void){if(type==='message')this.handler=handler}
  postMessage(data:{type?:string;requested?:number;requestId?:string}){
+  if(data.type==='iscribe:gpu-power-preference'){
+   state.powerRequests.push((data as {preference?:string}).preference??'');return;
+  }
   if(data.type==='iscribe:gpu-profile-end'){
    this.handler?.({data:{type:'iscribe:gpu-profile-result',id:(data as {id?:number}).id,sample:{events:2,timedEvents:2,rawDurationSum:5,rawDurationMax:3}}} as MessageEvent<unknown>);return;
   }
@@ -219,4 +222,16 @@ it('collects optional GPU telemetry without changing the transcription result',a
   expect(manager.lastGpuProfile?.sample).toEqual({events:2,timedEvents:2,rawDurationSum:5,rawDurationMax:3});
   manager.cancel();expect(manager.lastGpuProfile).toBeNull();
  }finally{vi.unstubAllEnvs()}
+});
+
+it('requests high-performance adapter only when creating a maximum-mode session',async()=>{
+ state.powerRequests=[];state.backends=['webgpu','webgpu'];
+ const manager=new ModelManager();
+ manager.resourcePolicy={requested:'max',effective:'max',targetWasmThreads:1,targetPrefetchWindows:1,pauseRatio:0,maxPauseMs:0,reasons:[]};
+ await manager.prepare('whisper-small');
+ await manager.prepare('whisper-small');
+ expect(state.powerRequests).toEqual(['high-performance']);
+ manager.cancel();manager.resourcePolicy=null;
+ await manager.prepare('whisper-small');
+ expect(state.powerRequests).toEqual(['high-performance']);manager.cancel();
 });
