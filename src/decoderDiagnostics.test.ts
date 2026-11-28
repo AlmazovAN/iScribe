@@ -85,3 +85,13 @@ it('DEC-FRAME reports expected and actual samples on validation rejection',()=>{
  try{validateFrameRecovery(31104,26000,diag)}catch(error){failure=error}
  expect(failure).toMatchObject({failure:'recovery-rejected',recoverySamples:{expected:31104,actual:26000},diagnostic:diag});
 });
+
+it('treats browser duration as advisory only before any ASR checkpoint',()=>{
+ const diag=safeFfmpegDetails(['damaged-frame'],2);
+ expect(()=>validateFrameRecovery(11828192,12000000,diag,true)).not.toThrow();
+ expect(()=>validateFrameRecovery(11828192,12000000,diag)).toThrow();
+ expect(()=>validateFrameRecovery(11828192,0,diag,true)).toThrow();
+ expect(()=>validateFrameRecovery(11828192,12000000,safeFfmpegDetails(['other'],1),true)).toThrow();
+ expect(()=>validateFrameRecovery(11828192,12000000,safeFfmpegDetails(['damaged-frame'],21),true)).toThrow();
+ expect(ffmpegFailureFields(new FfmpegDecoderError('recovery-rejected','decode',undefined,diag,{expected:11828192,actual:12000000}))).toMatchObject({decoderExpectedSamples:11828192,decoderActualSamples:12000000});
+});

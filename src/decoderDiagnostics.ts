@@ -35,7 +35,7 @@ export function safeExitCode(value:unknown):number|undefined{
  return typeof value==='number'&&Number.isInteger(value)&&value>=-255&&value<=255?value:undefined;
 }
 export function ffmpegFailureFields(error:unknown){
- return error instanceof FfmpegDecoderError?{decoderFailure:error.failure,decoderFailureStage:error.stage,decoderExitCode:safeExitCode(error.exitCode),...(error.diagnostic?{decoderDetails:error.diagnostic.details,decoderErrorLines:error.diagnostic.errorLines}:{})}:{};
+ return error instanceof FfmpegDecoderError?{decoderFailure:error.failure,decoderFailureStage:error.stage,decoderExitCode:safeExitCode(error.exitCode),...(error.diagnostic?{decoderDetails:error.diagnostic.details,decoderErrorLines:error.diagnostic.errorLines}:{}),...(error.recoverySamples?{decoderExpectedSamples:error.recoverySamples.expected,decoderActualSamples:error.recoverySamples.actual}:{})}:{};
 }
 export function canRetryFfmpeg(error:unknown,route:DecoderRoute):boolean{
  if(!(error instanceof FfmpegDecoderError)||error.stage!=='decode')return false;
@@ -54,10 +54,10 @@ export function frameRecoveryExpectedSamples(seconds:number|undefined):number|un
  const samples=Math.round(seconds*16000);
  return samples>0?samples:undefined;
 }
-export function validateFrameRecovery(expected:number,actual:number,diagnostic:FfmpegDetails|undefined):void{
+export function validateFrameRecovery(expected:number,actual:number,diagnostic:FfmpegDetails|undefined,estimateOnly=false):void{
  if(!Number.isSafeInteger(expected)||expected<1||expected>57600000||
     !Number.isSafeInteger(actual)||actual<1||actual>57600000||
-    Math.abs(actual-expected)>MAX_FRAME_RECOVERY_DRIFT_SAMPLES||
+    (!estimateOnly&&Math.abs(actual-expected)>MAX_FRAME_RECOVERY_DRIFT_SAMPLES)||
     !diagnostic||diagnostic.errorLines>MAX_FRAME_RECOVERY_ERROR_LINES||
     diagnostic.details.some(code=>code!=='damaged-frame')||
     (diagnostic.errorLines>0&&!diagnostic.details.includes('damaged-frame')))
