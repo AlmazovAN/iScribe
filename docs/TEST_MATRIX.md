@@ -273,3 +273,9 @@ DEC runtime follow-up: main 918d0f1 local CI PASS (239 unit, 22 browser); real f
 - OBS-01 measured stage totals, unknown/interrupted time, failures, retries/artifact reuse, 6000-event bound and closed projection — exact helper strict tsc + 7/7 Node PASS; Vitest NOT TESTED.
 - OBS-02 durable resume, final export outcome persistence, diagnostics privacy, empty transcript warning and expandable UI — tests authored, full integration NOT TESTED.
 - OBS-03 real hardware/backend evidence and overhead, full mandatory local CI, previous model acceptance and #76 reconciliation — NOT TESTED.
+
+## PIPE-15 integrated release gates
+- RELEASE-01 verify all 16 stage heads as ancestors, base current, no unrelated workflow/dependency changes, exact final PR manifest — verify via GitHub compare and review.
+- RELEASE-02 #76 actual damaged-frame acceptance/rejection and overlapping change reconciliation — BLOCKED.
+- RELEASE-03 stable local mandatory CI, exact tested commit and standalone artifact — NOT TESTED (DNS).
+- RELEASE-04 real device T01–T15, paired quality and resource comparison, migration and rollback — NOT TESTED. See PIPE-15 release document.
