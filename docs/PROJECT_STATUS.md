@@ -142,3 +142,7 @@ DEC frame recovery candidate: actual full-route failure classified damaged-frame
 
 ## PERF-MAX-01
 PERF-MAX-01 extends the existing profiler with host dispatch and prefetch wait observations. Resource policy and FFmpeg remain unchanged.
+
+
+## PERF-MAX-02
+Restore bounded read-only lookahead after successful foreground decoder recovery. Keep one producer and one ASR inference; no changes to FFmpeg, model or WASM configuration.
