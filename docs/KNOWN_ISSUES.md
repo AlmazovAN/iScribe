@@ -107,3 +107,7 @@ DEC frame recovery candidate: actual full-route failure classified damaged-frame
 
 ## PERF-MAX-01
 PERF-MAX-01: actual GPU kernel time, system free RAM and operator placement remain unmeasured; host dispatch is not GPU transfer time. Real-device baseline is pending.
+
+
+## PERF-MAX-02
+Previously a speculative decoder failure permanently disabled lookahead for the job. The candidate recreates the queue only after successful recovery. Hardware speedup and GPU operator placement remain unverified.
