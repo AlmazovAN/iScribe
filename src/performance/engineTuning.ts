@@ -2,9 +2,9 @@
 // Float32 rounding at the same two points as log_softmax().map(Math.exp).
 // No sampling, timestamp rules or model weights are changed.
 export function timestampMassWins(logits:Float32Array,begin:number):boolean{
- let maximum=logits[0],textMax=logits[0],hasTimestamp=false;
+ let textMax=logits[0],hasTimestamp=false;
  for(let i=1;i<begin;i++)if(logits[i]>textMax)textMax=logits[i];
- maximum=textMax;
+ let maximum=textMax;
  for(let i=begin;i<logits.length;i++){
   const value=logits[i];
   if(value!==-Infinity)hasTimestamp=true;
@@ -37,7 +37,7 @@ export function fastWhisperTimestamp(logits:Float32Array,ids:readonly (bigint|nu
 export type EngineMetrics={encoderCalls:number;encoderMs:number;gpuEncoderOutputs:number;timestampFastCalls:number};
 export const emptyEngineMetrics=():EngineMetrics=>({encoderCalls:0,encoderMs:0,gpuEncoderOutputs:0,timestampFastCalls:0});
 type TensorLike={location?:string;dispose?:()=>void};
-type WhisperModel={};
+type WhisperModel=object;
 type TimestampCall=(this:TimestampRules,ids:readonly (readonly (number|bigint)[])[],logits:unknown)=>unknown;
 type ModelCall=(this:WhisperModel,...args:unknown[])=>Promise<unknown>;
 // The real exported Whisper classes are patched once, inside the ASR Worker.
