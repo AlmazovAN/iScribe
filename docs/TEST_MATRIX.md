@@ -230,3 +230,7 @@ GPU-MAX-01: numeric aggregate privacy and simulated manager handshake tests adde
 
 ## GPU-MAX-02
 Added simulated manager test for maximum-mode adapter hint and session reuse. Local npm/Playwright gates and actual acceleration NOT TESTED.
+
+
+## ENGINE-02
+Added transform unit tests; local gates and hardware NOT TESTED. Compare baseline and #encoder-capture=1 on identical new jobs. Do not enable by default.
