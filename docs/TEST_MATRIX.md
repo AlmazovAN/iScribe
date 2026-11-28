@@ -210,3 +210,7 @@ DEC runtime follow-up: main 918d0f1 local CI PASS (239 unit, 22 browser); real f
 
 
 DEC frame recovery candidate: actual full-route failure classified damaged-frame/other twice. One durable timestamp-compensated recovery before any checkpoint, strict default and validation/diagnostic gate; streaming unchanged. Native synthetic damaged MP3 experiment PASS; new browser regression and real recording NOT TESTED. See DEC-06_FRAME_RECOVERY.md.
+
+
+## PERF-MAX-01
+PERF-MAX-01: added profiler unit coverage for prefetch wait and host dispatch, including null GPU metrics. NOT TESTED: local npm gates, Playwright and hardware baseline.

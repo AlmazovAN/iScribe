@@ -689,6 +689,7 @@ export class JobRunner{
      const waitStarted=benchmarkNow(),prefetched=await pipeline.take(index);this.check();
      if(prefetched){
       const waitMs=benchmarkNow()-waitStarted;
+      this.perf(id,'prefetchWait',waitMs);
       this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...b,audioPipeline:{...prev,
        consumed:prev.consumed+(prefetched.result.ok?1:0),readyHits:prev.readyHits+(prefetched.ready&&prefetched.result.ok?1:0),
        failed:prev.failed+(prefetched.result.ok?0:1),waitMs:prev.waitMs+waitMs}}});
@@ -759,7 +760,8 @@ export class JobRunner{
         const copyStarted=benchmarkNow();const {payload,reused}=payloadPool.acquire(pcm);dispatched=payload;
         this.perf(id,'pcmCopy',benchmarkNow()-copyStarted);
         this.bench(id,b=>({...b,memory:observePayload(b.memory,reused,payload.byteLength)}));
-        return this.manager.transcribe(payload,false,()=>{},params.language);
+        const dispatchStarted=benchmarkNow();
+        try{return this.manager.transcribe(payload,false,()=>{},params.language)}finally{this.perf(id,'asrHostDispatch',benchmarkNow()-dispatchStarted)}
        },{
         timeoutMs:this.asrIdleMs,pollMs:Math.min(1000,Math.max(5,this.asrIdleMs/4)),signal:this.abort!.signal,
         onTimeout:()=>this.manager.cancel()
