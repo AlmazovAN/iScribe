@@ -8,7 +8,7 @@ export const FFMPEG_CORE_ASSET='assets/ffmpeg-core-0.12.10.js';
 export const FFMPEG_WASM_ASSET='assets/ffmpeg-core-0.12.10.wasm.gz.bin';
 const MAX_SAMPLES=MAX_SECONDS*PCM_SAMPLE_RATE;
 const DEADLINE_MS=10*60*1000;
-export type FfmpegFrameRecovery={expectedSamples:number;onRecovered?:(diagnostic:FfmpegDetails)=>void};
+export type FfmpegFrameRecovery={expectedSamples:number;estimateOnly?:boolean;onRecovered?:(diagnostic:FfmpegDetails,actualSamples?:number)=>void};
 type Reply={kind:'pcm';buffer:ArrayBuffer;details?:unknown;errorLines?:unknown}|{kind:'error';code:string;status?:number;details?:unknown;errorLines?:unknown};
 export function assetURL(name:string):string{
  const embedded=(globalThis as typeof globalThis&{__iscribeAssets?:Record<string,string>}).__iscribeAssets?.[name];
@@ -76,9 +76,9 @@ export async function decodeFfmpegAudio(file:File,signal?:AbortSignal,recovery?:
   active.terminate();worker=undefined;
   signal?.throwIfAborted();
   const pcm=readFfmpegPcm(buffer);
-  if(recovery)validateFrameRecovery(recovery.expectedSamples,pcm.length,recoveredDiagnostic);
+  if(recovery)validateFrameRecovery(recovery.expectedSamples,pcm.length,recoveredDiagnostic,recovery.estimateOnly===true);
   await inspectDecodedPcm(pcm,{signal});
-  if(recovery&&recoveredDiagnostic)recovery.onRecovered?.(recoveredDiagnostic);
+  if(recovery&&recoveredDiagnostic)recovery.onRecovered?.(recoveredDiagnostic,pcm.length);
   return pcm;
  }finally{worker?.terminate();URL.revokeObjectURL(source)}
 }
