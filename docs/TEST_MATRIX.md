@@ -268,3 +268,8 @@ DEC runtime follow-up: main 918d0f1 local CI PASS (239 unit, 22 browser); real f
 - FINAL-01 structural completion, invalid/empty output, timestamp advisory, speaker text partition, readback mismatch, privacy — exact helper strict tsc + 8/8 Node PASS; Vitest NOT TESTED.
 - FINAL-02 pending output replay after reload, storage failure pause, export failure/manual download without inference, empty text and recovery TXT — project tests authored, NOT TESTED.
 - FINAL-03 actual file downloads, local UI, complete local CI, readback overhead and #76 reconciliation — NOT TESTED.
+
+## PIPE-14 candidate gates
+- OBS-01 measured stage totals, unknown/interrupted time, failures, retries/artifact reuse, 6000-event bound and closed projection — exact helper strict tsc + 7/7 Node PASS; Vitest NOT TESTED.
+- OBS-02 durable resume, final export outcome persistence, diagnostics privacy, empty transcript warning and expandable UI — tests authored, full integration NOT TESTED.
+- OBS-03 real hardware/backend evidence and overhead, full mandatory local CI, previous model acceptance and #76 reconciliation — NOT TESTED.
