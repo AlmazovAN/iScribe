@@ -39,3 +39,26 @@ it('DEC-FRAME prioritizes memory and I/O over generic decode errors',()=>{
   collector.observe({type:'stderr',message});
  expect(collector.snapshot()).toEqual({details:['io','memory'],errorLines:2});
 });
+
+it('DEC-FRAME separates the exact single terminal WASM exit marker only after exit 0',()=>{
+ const collector=runInContext(source+'\nglobalThis.createFfmpegErrorCollector()',createContext({}));
+ for(const message of ['[mp3float @ 0x1234] big_values too big','Error while decoding MPEG audio frame.','Error while decoding stream #0:0: Invalid data found when processing input','Aborted()'])
+  collector.observe({type:'stderr',message});
+ expect(collector.snapshot()).toEqual({details:['damaged-frame','other'],errorLines:4});
+ expect(collector.snapshot(1)).toEqual({details:['damaged-frame','other'],errorLines:4});
+ expect(collector.snapshot(-1)).toEqual({details:['damaged-frame','other'],errorLines:4});
+ expect(collector.snapshot(0)).toEqual({details:['damaged-frame'],errorLines:3});
+});
+it('DEC-FRAME preserves real aborts, other errors, duplicate and nonterminal markers',()=>{
+ const classify=messages=>{
+  const collector=runInContext(source+'\nglobalThis.createFfmpegErrorCollector()',createContext({}));
+  for(const message of messages)collector.observe({type:'stderr',message});
+  return collector.snapshot(0);
+ };
+ for(const messages of [['Aborted(OOM)'],['Aborted(assertion failed)'],['Aborted'],['Aborted()','Aborted()'],['Aborted()','Header missing'],['Unknown error','Aborted()']])
+  expect(classify(messages).details).toContain('other');
+ expect(classify(['Cannot allocate memory','Aborted()'])).toEqual({details:['memory'],errorLines:1});
+ expect(classify(['Aborted()'])).toEqual({details:[],errorLines:0});
+ expect(classify(['Unknown error','Aborted()']).errorLines).toBe(1);
+ expect(classify([...Array(9999).fill('Header missing'),'Aborted()']).errorLines).toBe(10000);
+});
