@@ -44,6 +44,10 @@ let preloading=false;
 addEventListener('message',(event:MessageEvent<unknown>)=>{
  const data=event.data;
  if(data&&typeof data==='object'&&'type' in data){
+  if(data.type==='iscribe:encoder-experiment'){
+   if(!threadsConfigured)(globalThis as typeof globalThis&{__iscribeEncoderGraphCapture?:boolean}).__iscribeEncoderGraphCapture=true;
+   return;
+  }
   if(data.type==='iscribe:gpu-profile-enable'){enableGpuProfiling();return}
   if(data.type==='iscribe:gpu-power-preference'){
    if(!threadsConfigured&&'preference' in data&&data.preference==='high-performance')try{
