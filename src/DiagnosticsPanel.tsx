@@ -29,9 +29,11 @@ export function DiagnosticsPanel({job,jobs,onSelect,onLog,onAlignment}:{
    <summary>Этапы и ресурсы</summary>
    <span className="diagnostics-window">Последний этап: {observations.lastStage??'—'} · {observations.lastOutcome??'—'}</span>
    <table><thead><tr><th>Этап</th><th>Время, с</th><th>Запуски</th><th>Отказы</th></tr></thead><tbody>
-    {observations.stages.filter(s=>s.starts||Object.values(s.outcomes).some(Boolean)).map(s=><tr key={s.stage}><td>{s.stage}</td><td>{s.totalMs===null?'—':(s.totalMs/1000).toFixed(2)}</td><td>{s.starts}</td><td>{'failed' in s.outcomes?s.outcomes.failed:0}</td></tr>)}
+    {observations.stages.filter(s=>s.starts||Object.values(s.outcomes).some(Boolean)).map(s=><tr key={s.stage}><td>{s.stage}</td><td>{s.totalMs===null?'—':(s.totalMs/1000).toFixed(2)}</td><td>{s.starts}</td><td>{s.outcomes.failed}</td></tr>)}
    </tbody></table>
    <span className="diagnostics-window">Повторных резервирований: {Object.values(observations.recovery).reduce((n,r)=>n+r.retryReserved,0)} · повторное использование: {Object.values(observations.artifacts).reduce((n,a)=>n+a.reused,0)}</span>
+   <span className="diagnostics-window">Попытки ASR (backend движка): WebGPU {observations.asrAttemptsByInitializedBackend.webgpu} · WASM {observations.asrAttemptsByInitializedBackend.wasm} · WebNN {observations.asrAttemptsByInitializedBackend.webnn} · неизвестно {observations.asrAttemptsByInitializedBackend.unknown}</span>
+   {observations.lastStageFailure&&<span className="diagnostics-window">Последний отказ этапа: {observations.lastStageFailure.stage} · {observations.lastStageFailure.kind}</span>}
    <span className="diagnostics-window">JS heap: {job?.benchmark?.mainThreadHeapPeakBytes!==undefined?(job.benchmark.mainThreadHeapPeakBytes/1048576).toFixed(1)+' МБ (выборочный максимум)':'нет измерения'} · CPU/GPU загрузка и VRAM: недоступно</span>
   </details>}
   <button type="button" disabled={!job} onClick={()=>{if(job)onLog(job.id)}}>Логирование JSON</button>
