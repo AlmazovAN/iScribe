@@ -21,7 +21,7 @@ let fastTimestamp=false;
 let tuningInstalled=false;
 function ensureTuning(){
  if(tuningInstalled)return;
- try{installWhisperTuning(WhisperTimeStampLogitsProcessor,WhisperForConditionalGeneration,()=>gpuSample?.value.engine??null,()=>fastTimestamp);tuningInstalled=true}catch{/* Keep the original inference route if unsupported. */}
+ try{installWhisperTuning(WhisperTimeStampLogitsProcessor,WhisperForConditionalGeneration,()=>gpuSample?.value.engine??null,()=>fastTimestamp,()=>((globalThis as typeof globalThis&{__iscribeEncoderGpuOutput?:boolean}).__iscribeEncoderGpuOutput===true));tuningInstalled=true}catch{/* Keep the original inference route if unsupported. */}
 }
 function enableGpuProfiling(){
  if(gpuProfiling)return;
