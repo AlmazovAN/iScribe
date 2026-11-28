@@ -1181,7 +1181,7 @@ it('PIPE-14 restores cumulative observations from a committed checkpoint without
  observations=observePipeline(observations,{code:'pipeline-stage',pipelineStage:'decode',pipelineState:'running'});
  observations=observePipeline(observations,{code:'pipeline-stage',pipelineStage:'decode',pipelineState:'completed',elapsedMs:50});
  observations=observePipeline(observations,{code:'pipeline-stage',pipelineStage:'asr',pipelineState:'running'});
- observations=observePipeline(observations,{code:'window-attempt',backend:'wasm'});
+ observations=observePipeline(observations,{code:'asr-dispatched',backend:'wasm'});
  await store.save({...j,stage:'recognizing',duration:60,nextWindow:1,queueOrder:1,segments:[{start:3,end:4,text:'saved'}],pipelineObservations:observations},file);
  const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download});
  await runner.init();runner.resumeQueue();await finished(runner);
