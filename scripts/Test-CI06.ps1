@@ -341,6 +341,26 @@ Check 'diagnostics reconstruct known test source without local path' {
     Equal (ConvertTo-SafeLogLine 'At C:\Users\Example\Temp\scripts\private.ps1:4 char:56') $null
 }
 
+Check 'CI-08 retains only known DEC-FRAME identity and closed diagnostic fields' {
+    Equal (ConvertTo-SafeLogLine '  1) tests\e2e\ffmpeg-core.spec.mjs:105:1 › DEC-FRAME bounded recovery of a damaged synthetic MP3 preserves PCM duration') 'Failed test: tests/e2e/ffmpeg-core.spec.mjs:105:1 / DEC-FRAME'
+    Equal (ConvertTo-SafeLogLine 'at C:\Users\Example\Temp\tests\e2e\ffmpeg-core.spec.mjs:66:17') 'Source: tests/e2e/ffmpeg-core.spec.mjs:66:17'
+    Equal (ConvertTo-SafeLogLine 'Error: expect(received).toMatchObject(expected)') 'Test assertion: toMatchObject'
+    $marker='ISCRIBE_DEC_FRAME_V1 eligible=1 failure=recovery-rejected exit=na expected=31104 actual=29952 finite=na errorLines=2 detailMask=288'
+    Equal (ConvertTo-SafeLogLine $marker) 'DEC-FRAME eligible=1 failure=recovery-rejected exit=na expected=31104 actual=29952 finite=na errorLines=2 detailMask=288'
+    Equal (ConvertTo-SafeLogLine ($marker+' PRIVATE')) $null
+    Equal (ConvertTo-SafeLogLine ($marker.Replace('recovery-rejected','PRIVATE'))) $null
+    Equal (ConvertTo-SafeLogLine 'tests\e2e\ffmpeg-core.spec.mjs:105:1 › arbitrary private test title') $null
+    Equal (ConvertTo-SafeLogLine 'ISCRIBE_DEC_FRAME_V1 eligible=1 failure=decode exit=1 expected=31104 actual=na finite=na errorLines=2 detailMask=32 token=SECRET') $null
+    $raw=Join-Path ([IO.Path]::GetTempPath()) ('iscribe-ci08-'+[guid]::NewGuid().ToString('N')+'.log')
+    try {
+        [IO.File]::WriteAllLines($raw,@($marker,'PRIVATE RAW STDERR','  1) tests\e2e\ffmpeg-core.spec.mjs:105:1 › DEC-FRAME bounded recovery of a damaged synthetic MP3 preserves PCM duration'),[Text.UTF8Encoding]::new($false))
+        $report=Get-SafeLogExcerpt $raw
+        Equal $report.lines.Count 2
+        Equal $report.lines[0].message 'DEC-FRAME eligible=1 failure=recovery-rejected exit=na expected=31104 actual=29952 finite=na errorLines=2 detailMask=288'
+        if (($report|ConvertTo-Json -Depth 6) -match 'PRIVATE RAW STDERR') { throw 'Private line leaked' }
+    } finally { Remove-Item -LiteralPath $raw -Force -ErrorAction SilentlyContinue }
+}
+
 Write-Host "CI-06 OFFLINE: $script:Pass passed, $script:Fail failed"
 if ($script:Fail -ne 0) { exit 1 }
 exit 0
