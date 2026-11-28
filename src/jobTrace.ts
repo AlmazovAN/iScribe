@@ -2,6 +2,7 @@ import type {Job} from './jobs';
 import {qualitySummary,type AsrWindowQuality} from './ml/asrQuality';
 import {validateAlignmentCheckpoint} from './ml/forcedAlignment';
 import {wordSpeakerSummary} from './ml/speakers';
+import {finalQualitySummary,type FinalQualityReport} from './finalQuality';
 import {recoveryReport,type RecoveryOperation} from './recoveryManager';
 import {expectedWindows} from './jobDiagnostics';
 import {benchmarkReport} from './benchmark';
@@ -22,7 +23,7 @@ export type TraceCode=
  'stream-read-start'|'stream-samples'|'stream-read-end'|'stream-resample-start'|'stream-resample-end'|'stream-pcm-check-start'|'stream-pcm-check-end'|'checkpoint-start'|
  'window-start'|'window-attempt'|'window-result'|'window-error'|'window-retry'|
  'checkpoint-committed'|'checkpoint-error'|'speaker-start'|'speaker-result'|'speaker-alignment'|'speaker-error'|
- 'job-complete'|'job-error'|'job-cancelled';
+ 'job-complete'|'job-error'|'job-cancelled'|'final-quality'|'final-readback-error';
 export type TraceErrorKind='worker'|'timeout'|'inference'|'network'|'storage'|'cancelled'|'invalid-audio'|'decoder'|'other';
 export type TraceBackend='webgpu'|'webnn'|'wasm'|'unknown';
 export type StreamStage='open'|'decode'|'resample'|'pcm-check';
@@ -37,6 +38,7 @@ export type TraceEvent={
  segmentationMode?:'fixed'|'pause-aware';
  adjustedCuts?:number;
  asrQuality?:AsrWindowQuality;
+ finalQuality?:FinalQualityReport;
  vadFrames?:number;
  vadSpeechSamples?:number;
  vadIntervals?:number;
@@ -109,7 +111,7 @@ export function traceErrorKind(error:unknown):TraceErrorKind{
   const value=error as {code?:unknown;name?:unknown};
   if(value.name==='WorkerStalledError'||value.name==='StreamDecodeStalledError')return 'timeout';
   if(value.code==='audio-validation-failed')return 'invalid-audio';
-  if(value.code==='checkpoint-integrity')return 'storage';
+  if(value.code==='checkpoint-integrity'||value.code==='final-readback-failed')return 'storage';
   if(value.code==='worker-failed'||value.code==='worker-disposal-failed')return 'worker';
   if(value.code==='transcribe-failed'||value.code==='asr-quality-invalid')return 'inference';
   if(value.name==='AbortError')return 'cancelled';
@@ -159,6 +161,7 @@ export function diagnosticReport(job:Job){
   fullDecodeRecoveries:job.fullDecodeRecoveries??0,
   recoveryLedger:recoveryReport(job.recoveryLedger),
   asrQuality:qualitySummary(job.asrQuality),
+  finalQuality:finalQualitySummary(job.finalQuality),
   wordSpeakerAssignment:wordSpeakerSummary(job.wordSpeakerStats),
   wordAlignment:validateAlignmentCheckpoint(job.alignmentCheckpoint)?{alignedSegments:job.alignmentCheckpoint.alignedSegments,unalignedSegments:job.alignmentCheckpoint.segmentCount-job.alignmentCheckpoint.alignedSegments,alignedWords:job.alignmentCheckpoint.alignedWords}:null,
   streamRecovery:job.streamRecovery?{window:job.streamRecovery.window,windowRecoveries:job.streamRecovery.windowRecoveries,totalRecoveries:job.streamRecovery.totalRecoveries}:null,
