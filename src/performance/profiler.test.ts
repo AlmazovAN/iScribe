@@ -52,3 +52,14 @@ it('reports queue wait and synchronous host dispatch separately without inferrin
  expect(r.workerTransferMs).toBeNull();
  expect(r.executionEvidence.gpuKernelEvents).toBeNull();
 });
+
+import {emptyGpuKernelSample,readGpuKernelSample,mergeGpuProfile} from './gpuProfile';
+import {emptyEngineMetrics} from './engineTuning';
+it('exports real compute option and invocation counters separately from GPU outputs',()=>{
+ const sample=readGpuKernelSample({...emptyGpuKernelSample(),engine:{...emptyEngineMetrics(),encoderCalls:2,gpuEncoderOutputs:0,singleChunkRequested:1,singleChunkApplied:1,asrPipelineCalls:1,generateCalls:2,encoderGpuRequested:1,encoderGpuOptionApplied:1}});
+ expect(sample?.engine).toMatchObject({singleChunkApplied:1,generateCalls:2});
+ const first=mergeGpuProfile(undefined,sample,1),p={...emptyPerformanceProfile(),gpuProfile:mergeGpuProfile(first,sample,2)};
+ const report=performanceReport(p);
+ expect(report?.executionEvidence.engineMetrics).toMatchObject({singleChunkRequested:2,singleChunkApplied:2,asrPipelineCalls:2,generateCalls:4,encoderGpuOptionApplied:2,gpuEncoderOutputs:0,encoderGpuInitFallbacks:null});
+ expect(report?.executionEvidence.engineWindows?.[0]).toMatchObject({singleChunkApplied:1,asrPipelineCalls:1,generateCalls:2});
+});
