@@ -934,7 +934,7 @@ export class JobRunner{
   if(params.diarize&&audio instanceof Float32Array){
    const turns=await pipeline.run('diarization',async()=>{
     if(!checkpoints)return (await this.joinSpeakerOverlap(id))??this.runDiarization(id,audio);
-    const inputs=[this.checkpointProfile(id),await checkpoints.pcmInput(audio),'speaker-engine-0.1.1-wasm-v1',...(this.manager.computeTrial&&!useWords?['d04-compute-trial-v1']:[])];
+    const inputs=[this.checkpointProfile(id),await checkpoints.pcmInput(audio),'speaker-engine-0.1.1-wasm-v1',...(this.manager.computeTrial&&!useWords?['d04-compute-fix-v2']:[])];
     // In word mode, keep the same global speaker clusters across explicit
     // resume; an independent pass cannot be assumed to share identities.
     // Legacy segment mode retains explicit rerun behavior.
@@ -1226,7 +1226,7 @@ export class JobRunner{
      await checkpoints.saveWindow(profile,window.start,window.end,pcm);
      this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'window-pcm',artifactState:'saved',window:index+1});
     }
-    const rawInputs=checkpoints?[profile,window.start,window.end,await checkpoints.pcmInput(pcm),params.model,params.language,'engine-0.1.1-transformers-4.3.1-asr-v1',...(this.manager.computeTrial?['d04-compute-trial-v1']:[]),...(this.job(id).windowPlan?[SEGMENTATION_CONTRACT]:[])]:undefined;
+    const rawInputs=checkpoints?[profile,window.start,window.end,await checkpoints.pcmInput(pcm),params.model,params.language,'engine-0.1.1-transformers-4.3.1-asr-v1',...(this.manager.computeTrial?['d04-compute-fix-v2']:[]),...(this.job(id).windowPlan?[SEGMENTATION_CONTRACT]:[])]:undefined;
     const raw=checkpoints&&rawInputs?await checkpoints.loadRaw('asr',rawInputs):undefined;
     this.set({operation:'Распознавание'});
     let result:TranscriptSegment[]|undefined=raw as TranscriptSegment[]|undefined,successfulAttemptMs=0;
