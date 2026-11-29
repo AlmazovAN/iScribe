@@ -1,4 +1,5 @@
 import type {WasmThreadConfiguration} from './wasmThreads';
+import {readSpeakerCompute,type SpeakerComputeObservation} from './computePolicy';
 export type SpeakerStage='preparation'|'speech-search'|'speaker-search';
 export type SpeakerPassObservation={
  version:1;requestedBackend:'wasm';dtype:'q8';threads:WasmThreadConfiguration;
@@ -6,6 +7,7 @@ export type SpeakerPassObservation={
  transfer:'transferred'|'cloned'|null;
  progressEvents:number;preparationToFirstSpeechMs:number|null;
  firstSpeechToFirstSpeakerMs:number|null;firstSpeakerToEndMs:number|null;totalMs:number|null;
+ compute?:SpeakerComputeObservation;
 };
 export function createSpeakerObservation(requested:number,audioSamples:number):SpeakerPassObservation{
  return {version:1,requestedBackend:'wasm',dtype:'q8',threads:{requested,configured:null},audioSeconds:audioSamples/16000,
@@ -48,6 +50,6 @@ export function speakerPerformanceReport(value:SpeakerPerformance|undefined){
  const p=value.lastPass;
  return {version:1,passes:value.passes,failedPasses:value.failedPasses,alignmentMs:Math.round(value.alignmentMs*100)/100,alignmentQueries:value.alignmentQueries,alignmentCandidates:value.alignmentCandidates,
   lastPass:p?{requestedBackend:p.requestedBackend,dtype:p.dtype,threads:{requested:p.threads.requested,configured:p.threads.configured},audioSeconds:p.audioSeconds,status:p.status,transfer:p.transfer,progressEvents:p.progressEvents,
-   preparationToFirstSpeechMs:p.preparationToFirstSpeechMs,firstSpeechToFirstSpeakerMs:p.firstSpeechToFirstSpeakerMs,firstSpeakerToEndMs:p.firstSpeakerToEndMs,totalMs:p.totalMs}:null,
-  limitation:'Intervals are host-observed progress milestones, not exact individual model inference times. WASM/q8 is the pinned engine policy, not provider telemetry. Active thread count, embedding batch behavior, RAM and GPU use are not measured.'};
+   preparationToFirstSpeechMs:p.preparationToFirstSpeechMs,firstSpeechToFirstSpeakerMs:p.firstSpeechToFirstSpeakerMs,firstSpeakerToEndMs:p.firstSpeakerToEndMs,totalMs:p.totalMs,...(p.compute?{compute:readSpeakerCompute(p.compute)}:{})}:null,
+  limitation:'Intervals are host-observed progress milestones, not exact individual model inference times. WASM/q8 is the pinned engine policy, not provider telemetry. Batch counters are worker-reported logical calls, not kernel timings; active thread count, RAM and GPU use are not measured.'};
 }

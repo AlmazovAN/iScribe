@@ -1,6 +1,7 @@
 import {memoryEnabled,memoryMark,memoryWorkerCreated,memoryWorkerMessage} from '../performance/memoryProfiler';
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
 import {timestampFastRequested} from '../performance/engineTuning';
+import {computeTrialEnabled,readSpeakerCompute} from '../performance/computePolicy';
 import {readRenderMode} from '../performance/renderIsolation';
 import {EngineClient,type CapabilityReport,type TranscriptSegment,type SpeakerTurn,type BackendId} from '@yourdevice/engine';
 import EngineWorker from './worker?worker';
@@ -59,7 +60,11 @@ export class ModelManager{
  private client:EngineClient|null=null;
  private asrWorker:Worker|null=null;
  readonly gpuProfilingEnabled=gpuProfileRequested();
- readonly computeTrial=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('compute-trial')==='1';
+ private computeDisabled=false;
+ private gpuOptionApplied=false;
+ private gpuInitFallbacks=0;
+ get computeTrial(){return typeof location!=='undefined'&&computeTrialEnabled(location.hash,this.resourcePolicy?.effective,this.computeDisabled)}
+
  private readonly encoderGpuOutput=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-gpu')==='1';
  private readonly encoderCapture=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-capture')==='1';
  lastGpuProfile:{sample:GpuKernelSample|null}|null=null;
@@ -116,6 +121,27 @@ export class ModelManager{
  onProgress:(text:string,percent:number|null)=>void=()=>{};
  async cached(id:WhisperId){return checkWhisperCache(repos[id])}
  async prepare(id:WhisperId,options:{wasmOnly?:boolean;backend?:BackendId}={}):Promise<{cached:boolean,backend:string}>{
+  const before=this.generation;
+  const canRetry=()=>this.generation===before+1&&this.gpuOptionApplied&&!this.computeDisabled&&!this.resourceBlocked&&!this.busy;
+  let prepared:{cached:boolean,backend:string};
+  try{prepared=await this.prepareOnce(id,options)}
+  catch(error){
+   if(!canRetry()||this.lifecycle.phase!=='error')throw error;
+   this.computeDisabled=true;this.gpuInitFallbacks++;
+   memoryMark('compute-encoder-init-fallback');
+   return this.prepareOnce(id,options);
+  }
+  // An experimental GPU session may have made the engine select its WASM
+  // fallback. Give the original provider ladder one bounded fresh attempt.
+  if(prepared.backend!=='webgpu'&&canRetry()){
+   this.computeDisabled=true;this.gpuInitFallbacks++;
+   memoryMark('compute-encoder-init-fallback');
+   this.disposeAsr();
+   return this.prepareOnce(id,options);
+  }
+  return prepared;
+ }
+ private async prepareOnce(id:WhisperId,options:{wasmOnly?:boolean;backend?:BackendId}={}):Promise<{cached:boolean,backend:string}>{
   this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
   const required=options.wasmOnly?'wasm':options.backend;
@@ -131,7 +157,7 @@ export class ModelManager{
    this.onWhisperProgress(id,{phase:'ready',cachedBefore:cached,cachedAfter:cached,httpRequests:0});
    return {cached,backend};
   }
-  this.disposeAsr();
+  this.disposeAsr();this.gpuOptionApplied=false;
   this.busy=true;this.preparingId=id;const generation=++this.generation;
   this.requestedBackend=required??'auto';
   this.sessionWasmThreads=targetThreads;this.wasmThreadConfiguration={requested:targetThreads,configured:null};
@@ -154,6 +180,7 @@ export class ModelManager{
     worker.addEventListener('message',(event:MessageEvent<unknown>)=>{
      const d=event.data;
      if(generation!==this.generation||expired||!d||typeof d!=='object'||!('type' in d))return;
+     if(d.type==='iscribe:encoder-option-applied'){this.gpuOptionApplied=true;return}
      if(d.type==='iscribe:gpu-profile-result'){
       const pending=this.gpuProfilePending;
       if(pending&&'id' in d&&d.id===pending.id)pending.finish(readGpuKernelSample('sample' in d?d.sample:null));
@@ -172,8 +199,8 @@ export class ModelManager{
     });
     // Worker FIFO: configuration precedes EngineClient.init. Optional call
     // also tolerates deterministic Worker test doubles without postMessage.
-    const trialGpu=this.computeTrial&&id==='whisper-small'&&this.resourcePolicy?.effective==='max'&&!this.encoderCapture;
-    if(!this.forceSingleWasmThread&&(this.encoderGpuOutput||this.encoderCapture||trialGpu))try{worker.postMessage?.({type:'iscribe:encoder-experiment',gpuOutput:this.encoderGpuOutput||trialGpu})}catch{/* Optional experiment; never combine both modes. */}
+    const trialGpu=this.computeTrial&&id==='whisper-small'&&!this.encoderCapture&&required!=='wasm'&&(required==='webgpu'||typeof navigator!=='undefined'&&'gpu' in navigator);
+    if(!this.computeDisabled&&!this.forceSingleWasmThread&&(this.encoderGpuOutput||this.encoderCapture||trialGpu))try{worker.postMessage?.({type:'iscribe:encoder-experiment',gpuOutput:this.encoderGpuOutput||trialGpu})}catch{/* Optional experiment; never combine both modes. */}
     if(this.gpuProfilingEnabled)try{worker.postMessage?.({type:'iscribe:gpu-profile-enable'})}catch{/* Optional telemetry. */}
     if(this.resourcePolicy?.effective==='max')try{worker.postMessage?.({type:'iscribe:gpu-power-preference',preference:'high-performance'})}catch{/* Optional adapter hint. */}
     worker.postMessage?.({type:'iscribe:wasm-threads',requested:targetThreads});
@@ -235,6 +262,7 @@ export class ModelManager{
   // requests in that worker are not safe to reuse on the next attempt.
   if(this.busy)throw new Error('Невозможно восстановить Worker во время другой операции.');
   this.phase('recovering',id,null);
+  this.computeDisabled=true;
   this.disposeAsr();
   const prepared=await this.prepare(id,{wasmOnly});
   const backend=prepared.backend;
@@ -317,6 +345,7 @@ export class ModelManager{
     const sample=await this.readGpuProfile(profileId);
     if(generation!==this.generation)throw new Error('Операция отменена.');
     if(sample?.engine?.decoderTrace)sample.engine.decoderTrace.host={generation,visibilityStart,visibilityEnd:visibility(),visibilityChanges,visibilityDropped,renderStart,renderEnd:readRenderMode(doc),renderChanges:[],renderDropped:0};
+    if(sample?.engine&&this.gpuInitFallbacks){sample.engine.encoderGpuInitFallbacks=this.gpuInitFallbacks;this.gpuInitFallbacks=0}
     this.lastGpuProfile={sample};
    }
    this.phase('ready');
@@ -445,7 +474,7 @@ export class ModelManager{
   this.lastSpeakerPass=null;
   if(!Number.isSafeInteger(audio.length)||audio.length<1||audio.length>3600*16000)throw new Error('Некорректный размер PCM для диаризации.');
   this.disposeAsr();
-  const trial=this.computeTrial&&this.speakerComputeTrial&&this.forceSingleWasmThread;
+  const trial=this.speakerComputeTrial&&this.forceSingleWasmThread;
   const requested=trial?resolveWasmThreads(2,localWasmThreadEnvironment(import.meta.env.MODE==='standalone')):this.targetWasmThreads,meter=new SpeakerPassMeter(requested,audio.length,performance.now());
   this.lastSpeakerPass=meter.observation;
   this.busy=true;const generation=++this.generation;
@@ -464,6 +493,7 @@ export class ModelManager{
       const verified=validWasmConfiguration(d,requested);if(verified)meter.observation.threads=verified;return;
      }
      if(!('requestId' in d)||d.requestId!==requestId)return;
+     if(d.type==='iscribe:speaker-compute-result'&&'compute' in d){const compute=readSpeakerCompute(d.compute);if(compute)meter.observation.compute=compute;return}
      if(d.type==='iscribe:speaker-progress'&&'status' in d&&typeof d.status==='string'){
       heartbeat();meter.progress(d.status,performance.now());
       const stage=speakerStage(d.status);if(stage&&stage!==lastMemorySpeakerStage){lastMemorySpeakerStage=stage;memoryMark('speaker-'+stage)}

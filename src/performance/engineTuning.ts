@@ -45,7 +45,8 @@ export function fastWhisperTimestamp(logits:Float32Array,ids:readonly (bigint|nu
  return true;
 }
 import {recordDecoderCall,type DecoderTrace} from './decoderTrace';
-export type EngineMetrics={decoderTrace?:DecoderTrace;encoderCalls:number;encoderMs:number;gpuEncoderOutputs:number;timestampFastCalls:number;decoderCalls?:number;decoderMs?:number;cacheGpuTensors?:number;cacheCpuTensors?:number};
+import type {ComputeMetrics} from './computePolicy';
+export type EngineMetrics=ComputeMetrics&{decoderTrace?:DecoderTrace;encoderCalls:number;encoderMs:number;gpuEncoderOutputs:number;timestampFastCalls:number;decoderCalls?:number;decoderMs?:number;cacheGpuTensors?:number;cacheCpuTensors?:number};
 export const emptyEngineMetrics=():EngineMetrics=>({encoderCalls:0,encoderMs:0,gpuEncoderOutputs:0,timestampFastCalls:0});
 type TensorLike={location?:string;dispose?:()=>void};
 type WhisperModel=object;
@@ -152,5 +153,5 @@ export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,m
   if(tensor?.location==='gpu-buffer'){if(gpuOutputEnabled())owned.set(this,tensor);if(m)m.gpuEncoderOutputs++}
   return result;
  };
- model.generate=async function(...args){try{return await generate.apply(this,args)}finally{release(this)}};
+ model.generate=async function(...args){const m=metrics();if(m)m.generateCalls=(m.generateCalls??0)+1;try{return await generate.apply(this,args)}finally{release(this)}};
 }

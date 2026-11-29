@@ -20,7 +20,7 @@ it('uses original single results and disables batching after numerical mismatch'
  const model=vi.fn(async()=>({embeddings:new Tensor('float32',new Float32Array(4),[2,2])}));
  const stats=newSpeakerBatchStats();attachEmbeddingBatch(runner,processor,model,stats);
  expect(await runner.batch!(pair)).toEqual(pair);expect(await runner.batch!(pair)).toEqual(pair);
- expect(model).toHaveBeenCalledTimes(1);expect(stats.fallbacks).toBe(1);expect(stats.accepted).toBe(0);
+ expect(model).toHaveBeenCalledTimes(1);expect(stats.fallbacks).toBe(1);expect(stats.fallbackReason).toBe(3);expect(stats.accepted).toBe(0);
 });
 it('falls back on model rejection and keeps tail window ordering',async()=>{
  const runner:Runner=vi.fn(async(pcm:Float32Array)=>pcm.slice());
@@ -28,5 +28,5 @@ it('falls back on model rejection and keeps tail window ordering',async()=>{
  const stats=newSpeakerBatchStats();attachEmbeddingBatch(runner,processor,model,stats);
  expect(await runner.batch!(pair)).toEqual(pair);
  expect(await runner.batch!([pair[0]])).toEqual([pair[0]]);
- expect(stats.singleCalls).toBe(3);expect(stats.fallbacks).toBe(1);expect(model).toHaveBeenCalledTimes(1);
+ expect(stats.singleCalls).toBe(3);expect(stats.fallbacks).toBe(1);expect(stats.fallbackReason).toBe(2);expect(model).toHaveBeenCalledTimes(1);
 });
