@@ -1323,7 +1323,7 @@ it('D-02 never dispatches detached PCM after failed Speakers transfer; explicit 
  await store.remove(id);
 });
 
-function overlapFixture(availableMiB=4096){
+function overlapFixture(availableMiB:number|null=4096){
  const {store,fake,decode,download}=setup();
  fake.prepare.mockImplementation(async(id:string)=>{fake.active=id;return {cached:true,backend:'webgpu'}});
  const primary={...fake,get active(){return fake.active},capabilities:{active:'webgpu'},releaseIdle:vi.fn(()=>{fake.active=null;return true})};
@@ -1332,8 +1332,8 @@ function overlapFixture(availableMiB=4096){
  runner.setPerformanceMode('max');
  return {runner,store,fake,primary,auxiliary,decode,download};
 }
-it('D-03 overlaps one Speakers pass after the first durable ASR window and transfers only a bounded copy',async()=>{
- const {runner,store,fake,primary,auxiliary}=overlapFixture();
+it('D-03 AUTO overlaps Speakers without manual RAM input after the first durable ASR window and transfers only a bounded copy',async()=>{
+ const {runner,store,fake,primary,auxiliary}=overlapFixture(null);
  await runner.init();await runner.add([new File(['fixture'],'overlap.wav')],{model:'whisper-small',language:'ru',diarize:true});
  const id=runner.snapshot().jobs.at(-1)!.id;
  let finishSpeaker!:()=>void;
@@ -1352,7 +1352,7 @@ it('D-03 overlaps one Speakers pass after the first durable ASR window and trans
  expect(primary.diarize).not.toHaveBeenCalled();expect(auxiliary.diarize).toHaveBeenCalledOnce();
  expect(saved).toMatchObject({stage:'done',nextWindow:3,asrComplete:true,finalQuality:{samples:960000,speakerState:'complete'}});
  expect(saved.recoveryLedger?.operations.diarization).toMatchObject({attempts:1,done:true});
- expect(saved.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'speaker-overlap-decision',overlapReason:'admitted'}),expect.objectContaining({code:'speaker-overlap-join',segmentCount:1})]));
+ expect(saved.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'speaker-overlap-decision',overlapReason:'admitted',overlapHeadroomKnown:false}),expect.objectContaining({code:'speaker-overlap-join',segmentCount:1,overlapMs:expect.any(Number)})]));
  await store.remove(id);
 });
 it('D-03 defers Speakers to sequential processing when baseline RAM is insufficient',async()=>{
