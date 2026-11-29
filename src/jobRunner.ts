@@ -24,7 +24,7 @@ import {MAX_ASR_WINDOW_ATTEMPTS,shouldRetryAsrWindow,preferWasmAfterFailure,isRe
 import {initialLedger,reserveOperation,finishOperation,RecoveryExhaustedError,type RecoveryOperation} from './recoveryManager';
 import {DEFAULT_ASR_IDLE_MS,DEFAULT_STREAM_OPEN_IDLE_MS,DEFAULT_STREAM_DECODE_IDLE_MS,DEFAULT_STREAM_RESAMPLE_IDLE_MS,DEFAULT_STREAM_PCM_IDLE_MS,StreamDecodeStalledError,WorkerDisposalError,withActivityWatchdog} from './ml/activityWatchdog';
 import {ModelManager,type EnginePhase,type WhisperId} from './ml/manager';
-import {alignSpeakers,alignWordSpeakers,wordSpeakerSummary} from './ml/speakers';
+import {alignSpeakers,alignWordSpeakers,wordSpeakerSummary,diagnoseSpeakerTurns} from './ml/speakers';
 import {downloadTranscript,formatTranscript,formatRecoveryText} from './formatTranscript';
 import {addBenchmarkTiming,benchmarkNow,emptyBenchmark,recordWindowCommit,sampleMainThreadHeap,type JobBenchmark} from './benchmark';
 import {addPerfTiming,collectDeviceHints,emptyPerformanceProfile,observeBackend,type PerfTimingKey} from './performance/profiler';
@@ -190,7 +190,7 @@ export class JobRunner{
   const job=this.job(id);
   const decoder=this.activeDecoder??job.decoderIdentity;
    const event:TraceEvent={at:Date.now(),phase,code,...(decoder?{decoderKind:decoder.kind,decoderRoute:decoder.route}:{}),...fields};
-   if(['job-start','audio-start','audio-ready','model-start','model-ready','window-start','checkpoint-committed','speaker-start','speaker-result','speaker-error','job-complete','job-error','job-cancelled'].includes(code)){
+   if(['job-start','audio-start','audio-ready','model-start','model-ready','window-start','window-pcm-ready','asr-dispatched','window-result','checkpoint-committed','speaker-start','speaker-result','speaker-error','job-complete','job-error','job-cancelled'].includes(code)){
     memoryMark(code,{window:event.window,pcmBytes:typeof event.pcmSamples==='number'?event.pcmSamples*4:undefined});
    }
    const pipelineObservations=observePipeline(job.pipelineObservations,event);
@@ -1436,7 +1436,7 @@ export class JobRunner{
    const stats=aligned.stats;
    // Mapping diagnostics are numeric, contain no audio, speaker identifiers,
    // transcript text or source filename. ASR checkpoints remain untouched.
-   this.traceEvent(id,'speaker-alignment','speaker',{segmentCount:stats.segments,unlabeled:stats.unlabeled,ambiguous:stats.ambiguous,uncovered:stats.uncovered,boundaryMatches:stats.boundaryMatches});
+   this.traceEvent(id,'speaker-alignment','speaker',{segmentCount:stats.segments,unlabeled:stats.unlabeled,ambiguous:stats.ambiguous,uncovered:stats.uncovered,boundaryMatches:stats.boundaryMatches,speakerTurnShape:diagnoseSpeakerTurns(turns,duration)});
    const patch:Partial<Job>={speakerSegments,diagnostics:stats,stage:'speakers',status:'Разметка сохранена · итоговая проверка',percent:100,finalizationPending:true};
    if(wordResult){await this.commit(id,{...patch,wordSpeakerStats:wordResult.wordStats});this.check()}
    else this.patch(id,patch);
