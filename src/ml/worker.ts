@@ -1,4 +1,4 @@
-import {MemoryWindow,type MemoryFields} from '../performance/memoryProfiler';
+import {MemoryWindow,heapBytes,type MemoryFields} from '../performance/memoryProfiler';
 import {emptyGpuKernelSample,observeGpuKernel,type GpuKernelSample} from '../performance/gpuProfile';
 import {compressedWasmFetch,validatedModelFetch,observedWhisperHttpFetch,offlineModelFetch} from './runtimeFetch';
 import {env,WhisperForConditionalGeneration,WhisperTimeStampLogitsProcessor} from '@huggingface/transformers';
@@ -23,7 +23,7 @@ env.experimental_useCrossOriginStorage=false;
 let memoryEnabled=false;
 let memoryWindow:MemoryWindow|null=null;
 function memorySample(event:string,fields:MemoryFields={}){
- if(memoryEnabled)try{postMessage({type:'iscribe:memory-sample',event,atMs:Date.now(),...fields})}catch{/* optional */}
+ if(memoryEnabled)try{postMessage({type:'iscribe:memory-sample',event,atMs:Date.now(),workerHeapBytes:heapBytes(),...fields})}catch{/* optional */}
 }
 let gpuProfiling=false;
 let gpuSample:{id:number;value:GpuKernelSample}|null=null;
