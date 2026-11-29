@@ -8,8 +8,10 @@ const diagnostics=(job:Job)=>renderToStaticMarkup(<DiagnosticsPanel job={job} jo
 it('keeps both text exports enabled while speaker processing is running',()=>{
  const job={...createJob(new File(['a'],'meeting.wav'),{model:'whisper-small',language:'ru',diarize:true}),stage:'speakers' as const,asrComplete:true,duration:60,nextWindow:3,percent:50,segments:[{start:0,end:1,text:'Готовый текст'}]};
  const html=renderToStaticMarkup(<JobRow job={job} active onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}} onPreview={()=>{}}/>);
- expect(html).toContain('≈ 00:30 / 01:00');
- expect(html).toContain('data-processing="true"');
+ expect(html).toContain('— (≈ 00:30 / 01:00)');
+ expect(html).not.toContain('<progress');expect(html).not.toContain('file-progress-track');
+ expect(html).toContain('Сохранено:');expect(html).not.toContain('Encoder:');expect(html).toContain('50%');
+ expect(html.indexOf('file-queue-status')).toBeLessThan(html.indexOf('file-title'));
  expect(html).toContain('>Скачать TXT</button>');expect(html).toContain('>TXT + time</button>');expect(html).toContain('<button disabled="">TXT + time + speaker');
  expect(html).not.toContain('<button disabled="">Скачать TXT');expect(html).not.toContain('<button disabled="">TXT + time</button>');
 });
@@ -35,4 +37,20 @@ it('does not create an unsafe window plan when metadata claims more than one hou
  const job={...j,duration:Infinity};
  const html=renderToStaticMarkup(<JobRow job={job} active={false} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}} onPreview={()=>{}}/>);
  expect(html).toContain('Длительность уточняется');
+});
+
+it('shows actual saved counts and no invented total or completion for pending work',()=>{
+ const j=createJob(new File(['a'],'meeting.wav'),{model:'whisper-small',language:'ru',diarize:true});
+ const html=renderToStaticMarkup(<JobRow job={{...j,duration:60,stage:'recognizing',nextWindow:1,segments:[{start:0,end:10,text:'saved'}]}} active queuePosition={1} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}} onPreview={()=>{}}/>);
+ expect(html).toContain('1/3 (00:30 / 01:00)');expect(html).toContain('Окно Whisper:</dt><dd>2 / 3');expect(html).toContain('1 фрагм. (00:10 / 01:00)');expect(html).toContain('— (00:00 / 01:00)');expect(html).not.toContain('<progress');
+});
+
+it('shows the detected speaker cluster count only after diarization returns',()=>{
+ const j=createJob(new File(['a'],'meeting.wav'),{model:'whisper-small',language:'ru',diarize:true});
+ const speakerSegments=[{start:0,end:10,text:'saved',speaker:'SPEAKER_00'}];
+ const job={...j,duration:60,stage:'partial' as const,asrComplete:true,nextWindow:3,speakerSegments,diagnostics:{turns:59,unlabeled:4,segments:225,zeroDuration:0,speakerCount:12}};
+ const render=(value:Job)=>renderToStaticMarkup(<JobRow job={value} active={false} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}} onPreview={()=>{}}/>);
+ expect(render(job)).toContain('12 (01:00 / 01:00)');
+ expect(render({...job,stage:'speakers',percent:38})).toContain('— (≈ 00:22 / 01:00)');
+ expect(render({...job,diagnostics:undefined})).toContain('— (01:00 / 01:00)');
 });

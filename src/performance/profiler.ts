@@ -1,6 +1,8 @@
+import type {GpuProfileSummary} from './gpuProfile';
+import {summarizeDecoderTrace} from './decoderTrace';
 // Privacy-safe observations only. Never probe models, allocate GPU devices,
  // or change execution policy from the profiler.
-export const perfTimingKeys=['streamOpen','fullAudioPreparation','streamDecode','streamResample','metadataPersistence','pcmCopy','betweenAsrAttempts','workerRecovery','speakerPass'] as const;
+export const perfTimingKeys=['streamOpen','fullAudioPreparation','streamDecode','streamResample','metadataPersistence','pcmCopy','betweenAsrAttempts','workerRecovery','speakerPass','prefetchWait','asrHostDispatch'] as const;
 export type PerfTimingKey=typeof perfTimingKeys[number];
 export type BackendObservation='webgpu'|'webnn'|'wasm'|'unknown';
 export type BackendRequest='auto'|'wasm'|'webgpu'|'webnn'|'unknown';
@@ -15,6 +17,7 @@ export type PerformanceProfile={
  version:1;device:DeviceHints;timings:Partial<Record<PerfTimingKey,Timing>>;
  backendAttempts:Partial<Record<BackendObservation,number>>;
  requestedBackendAttempts:Partial<Record<BackendRequest,number>>;
+ gpuProfile?:GpuProfileSummary;
 };
 function finitePositive(value:unknown):number|null{
  return typeof value==='number'&&Number.isFinite(value)&&value>0?value:null;
@@ -67,17 +70,20 @@ export function performanceReport(profile:PerformanceProfile|undefined){
    scope:'ASR attempts',
    initializedBackendSource:'engine capability report',
    operatorAssignment:null,
-   gpuKernelEvents:null,
+   gpuKernelEvents:profile.gpuProfile&&profile.gpuProfile.events>0?profile.gpuProfile.events:null,
+   gpuKernelProfile:profile.gpuProfile?{requestedWindows:numeric(profile.gpuProfile.requestedWindows),reportedWindows:numeric(profile.gpuProfile.reportedWindows),events:numeric(profile.gpuProfile.events),timedEvents:numeric(profile.gpuProfile.timedEvents),rawDurationSum:numeric(profile.gpuProfile.rawDurationSum),rawDurationMax:numeric(profile.gpuProfile.rawDurationMax),timestampUnit:'unverified',scope:'successful ASR windows; callback delivery may be delayed or incomplete'}:null,
+   engineMetrics:profile.gpuProfile?.engine?{encoderCalls:numeric(profile.gpuProfile.engine.encoderCalls),encoderMs:numeric(profile.gpuProfile.engine.encoderMs),gpuEncoderOutputs:numeric(profile.gpuProfile.engine.gpuEncoderOutputs),timestampFastCalls:numeric(profile.gpuProfile.engine.timestampFastCalls),decoderCalls:numeric(profile.gpuProfile.engine.decoderCalls),decoderMs:numeric(profile.gpuProfile.engine.decoderMs),cacheGpuTensors:numeric(profile.gpuProfile.engine.cacheGpuTensors),cacheCpuTensors:numeric(profile.gpuProfile.engine.cacheCpuTensors)}:null,
+   engineWindows:profile.gpuProfile?.engineWindows?.slice(0,150).map(w=>({window:numeric(w.window),encoderCalls:numeric(w.encoderCalls),encoderMs:numeric(w.encoderMs),gpuEncoderOutputs:numeric(w.gpuEncoderOutputs),timestampFastCalls:numeric(w.timestampFastCalls),decoderCalls:numeric(w.decoderCalls),decoderMs:numeric(w.decoderMs),cacheGpuTensors:numeric(w.cacheGpuTensors),cacheCpuTensors:numeric(w.cacheCpuTensors),decoderTrace:w.decoderTrace?summarizeDecoderTrace(w.decoderTrace):null}))??null,
    cpuFallbackOperators:null,
    actualAdapter:null,
-   status:'unverified' as const,
+   status:profile.gpuProfile&&profile.gpuProfile.events>0?'kernel-events-observed' as const:'unverified' as const,
    limitation:'Initialized backend is not per-operator execution evidence. GPU API presence is not adapter identity. Null means not measured, not zero.'
   },
   workerTransferMs:null,
   limitations:['Device hints describe the first profiled run; API presence is not adapter or model compatibility.',
    'WASM thread prerequisites and configured threads are not measured effective threads. Device memory is a coarse browser hint, not free RAM.',
    'Timings are cumulative observed wall-clock intervals, may overlap, and exclude work not instrumented. Stream decoder callbacks may include logging waits. Full audio preparation is not separable into decode and resample.',
-   'PCM copy is host-side only; transfer time and GPU kernel time are unavailable. Between-attempt time is a host-observed gap, not GPU utilization.',
+   'PCM copy and ASR host dispatch are host-side wall time only; transfer time is unavailable. Optional GPU callback aggregates have unverified timestamp units and may omit delayed events. Prefetch wait includes queue access overhead. Between-attempt time is a host-observed gap, not GPU utilization.',
    'Metadata persistence covers selected critical-path writes, not all IndexedDB transactions. The profiler does not modify checkpoint semantics.',
    'Backend counts record attempted ASR calls, not successful windows. Legacy runs before PERF-01 have no profiler observations.']};
 }

@@ -16,13 +16,15 @@ import {decoderReport,FfmpegDecoderError,type AudioDecoderKind,type DecoderRoute
 export type TracePhase='job'|'audio'|'model'|'asr'|'checkpoint'|'speaker';
 export type TraceCode=
  'pipeline-stage'|'checkpoint-artifact'|'vad-result'|'vad-fallback'|'segmentation-plan'|'asr-quality'|'alignment-result'|'alignment-fallback'|'recovery-reserved'|'recovery-exhausted'|
- 'decoder-selected'|'decoder-full-retry'|'decoder-full-error'|'decoder-open-error'|'job-start'|'audio-start'|'audio-ready'|'audio-check-start'|'audio-check-pass'|'audio-check-error'|'model-start'|'model-ready'|
+ 'decoder-selected'|'decoder-full-retry'|'decoder-frame-recovered'|'decoder-duration-estimate-mismatch'|'decoder-full-error'|'decoder-open-error'|'job-start'|'audio-start'|'audio-ready'|'audio-check-start'|'audio-check-pass'|'audio-check-error'|'model-start'|'model-ready'|
  'window-inspection-start'|'window-inspection-pass'|'window-inspection-error'|'window-inspection-cancelled'|
  'stream-rotation-start'|'stream-rotation-ready'|'stream-rotation-error'|'stream-session-closed'|'stream-session-close-error'|
  'stream-split-start'|'stream-split-part-ready'|'stream-split-ready'|
  'stream-recovery-start'|'stream-reopen-ready'|'stream-recovered'|'stream-recovery-stop'|
  'stream-read-start'|'stream-samples'|'stream-read-end'|'stream-resample-start'|'stream-resample-end'|'stream-pcm-check-start'|'stream-pcm-check-end'|'checkpoint-start'|
  'window-start'|'window-attempt'|'asr-dispatched'|'window-result'|'window-error'|'window-retry'|
+ 'window-pcm-ready'|'window-dispatch'|'visibility-change'|
+ 'decoder-slow-sustained'|'decoder-speed-restart-ready'|'decoder-speed-restart-skipped'|'decoder-speed-restart-error'|
  'checkpoint-committed'|'checkpoint-error'|'speaker-start'|'speaker-result'|'speaker-alignment'|'speaker-error'|
  'job-complete'|'job-error'|'job-cancelled'|'final-quality'|'final-readback-error';
 export type TraceErrorKind='worker'|'timeout'|'inference'|'network'|'storage'|'cancelled'|'invalid-audio'|'decoder'|'other';
@@ -53,6 +55,11 @@ export type TraceEvent={
  window?:number;
  totalWindows?:number;
  attempt?:number;
+ workerGeneration?:number;
+ queuedAt?:number;
+ pcmReadyAt?:number;
+ pcmWaitMs?:number;
+ visibility?:DocumentVisibilityState;
  startSample?:number;
  endSample?:number;
  pcmSamples?:number;
@@ -69,6 +76,8 @@ export type TraceEvent={
  decoderExitCode?:number;
  decoderDetails?:FfmpegDetailCode[];
  decoderErrorLines?:number;
+ decoderExpectedSamples?:number;
+ decoderActualSamples?:number;
  recoveryCount?:number;
  recoveryOperation?:RecoveryOperation;
  recoveryLimit?:'operation'|'job';
@@ -84,12 +93,16 @@ export type TraceEvent={
  sourceSampleRate?:number;
  jsHeapBytes?:number;
  committedWindows?:number;
+ decoderMedianMs?:number;
+ decoderSlowFraction?:number;
+ decoderSteadyCalls?:number;
  segmentCount?:number;
  unlabeled?:number;
  ambiguous?:number;
  uncovered?:number;
  boundaryMatches?:number;
  errorKind?:TraceErrorKind;
+ recoveryReason?:TraceErrorKind|'gpu-device-lost'|'resource';
 };
 export function pcmValidationFields(error:unknown):Pick<TraceEvent,'pcmFailureReason'|'pcmFailureWindow'|'pcmFailureSample'>{
  if(!(error instanceof AudioValidationError))return {};
@@ -166,6 +179,7 @@ export function diagnosticReport(job:Job){
   pipelineObservability:pipelineObservationReport(job.pipelineObservations),
   wordSpeakerAssignment:wordSpeakerSummary(job.wordSpeakerStats),
   wordAlignment:validateAlignmentCheckpoint(job.alignmentCheckpoint)?{alignedSegments:job.alignmentCheckpoint.alignedSegments,unalignedSegments:job.alignmentCheckpoint.segmentCount-job.alignmentCheckpoint.alignedSegments,alignedWords:job.alignmentCheckpoint.alignedWords}:null,
+  frameRecoveryExpectedSamples:job.fullFrameRecoveryExpectedSamples??null,
   streamRecovery:job.streamRecovery?{window:job.streamRecovery.window,windowRecoveries:job.streamRecovery.windowRecoveries,totalRecoveries:job.streamRecovery.totalRecoveries}:null,
   lastFailure:failure,
   audioCheck:job.audioCheck?.status==='passed'?job.audioCheck:job.audioCheck?.status==='failed'?{status:'failed',checkedAt:job.audioCheck.checkedAt}:null,

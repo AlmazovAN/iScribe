@@ -128,3 +128,52 @@ PIPE-13: final QA is structural, not proof of speech accuracy or saved browser d
 PIPE-14: cumulative observations begin with this version, lost uncommitted events are not reconstructed, current in-memory report may exceed last checkpoint. Stage wall time and initialized backend do not establish hardware utilization. JS heap is sampled, not total RAM or GPU memory. Full-project tests, UI overhead and actual hardware measurements pending.
 
 PIPE-15 release blocker: #76 DEC-FRAME-001 remains separate and overlaps 12 files. PIPE-01 comparison does not fix strict decoding. Resolve with real reference evidence before making final PR eligible. Do not mix PCM checkpoint identities. Integrated full CI and actual hardware not tested; no claim that all authored stage tests pass.
+
+DEC frame recovery candidate: actual full-route failure classified damaged-frame/other twice. One durable timestamp-compensated recovery before any checkpoint, strict default and validation/diagnostic gate; streaming unchanged. Native synthetic damaged MP3 experiment PASS; new browser regression and real recording NOT TESTED. See DEC-06_FRAME_RECOVERY.md.
+
+
+## PERF-MAX-01
+PERF-MAX-01: actual GPU kernel time, system free RAM and operator placement remain unmeasured; host dispatch is not GPU transfer time. Real-device baseline is pending.
+
+
+## PERF-MAX-02
+Previously a speculative decoder failure permanently disabled lookahead for the job. The candidate recreates the queue only after successful recovery. Hardware speedup and GPU operator placement remain unverified.
+
+
+## PERF-MAX-03
+The 100 ms / three-miss thresholds are engineering hypotheses, not validated throughput or memory measurements. Browser memory hints do not report free RAM; standalone WASM remains single-threaded.
+
+
+## GPU-MAX-01
+GPU callback delivery can be delayed or incomplete; raw timestamp units are unverified. No operator assignment, CPU fallback, adapter identity, token count or utilization is established. Profiling overhead affects timings.
+
+
+## GPU-MAX-02
+Adapter hint is not actual GPU utilization, clock control or verified adapter selection. Exact installed engine sources could not be retrieved; encoder graph capture, decoder KV cache and tensor residency changes remain blocked pending source audit and real hardware evidence.
+
+
+## ENGINE-02
+Exact installed 4.3.1 bundle anchor unverified; if absent transform is skipped with build warning. Graph capture may reject CPU inputs, dynamic shapes or unsupported operators; remove #encoder-capture=1 and reload if failure. No automatic optimization or speedup claimed.
+
+
+### ENGINE-02 implementation
+Encoder residency is experimental; enable only with #encoder-gpu=1, not graph capture simultaneously. Unsupported distribution anchor leaves GPU option inactive. Encoder prepare elapsed time includes host and GPU work. Standalone WASM remains single-threaded; Transformers serializes ONNX sessions. Actual speed, resource utilization and quality NOT TESTED.
+
+
+## ENGINE-03
+Opt-in #backend-compare=1 runs the first four identical full-decoded windows on WASM then WebGPU, fresh session per backend, no transcript/checkpoint commits or speaker pass. Export benchmark.backendComparison; initialization separate, text equality only, first window cold, no automatic winner. Fast timestamp experiment disabled by default after regression. Decoder evidence optional. Local gates/hardware NOT TESTED.
+
+
+- ENGINE-04: Decoder wall-clock speed varies at fixed call counts. Root cause unverified; detailed trace is bounded, session hook may be unavailable, no direct GPU utilization or transfer telemetry.
+
+
+
+- ENGINE-05: actual root cause and static-UI performance gain remain unverified. Separate live encoder-window completion is unavailable; UI uses saved checkpoints.
+
+- Speaker progress reports weighted stage work; final cluster count is not available until diarization returns. Do not equate clusters with verified people or percentage with measured audio duration.
+
+- ENGINE-07: recovery can be costly or ineffective, thresholds are provisional. If recovery fails, resume from saved checkpoint. Missing/transitioning/truncated evidence does not trigger a restart. No proof of hardware cause or speedup yet.
+
+## PARALLEL-01
+
+Эффективность буфера на 2 и 4 окна, повторяемость WebGPU и качество на контрольной записи требуют аппаратной приёмки. Журнал не измеряет свободную RAM/VRAM и загрузку GPU. Для PARALLEL-02 нужна воспроизводимая последовательная контрольная точка.

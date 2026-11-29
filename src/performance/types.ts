@@ -5,7 +5,8 @@ export type ResourcePolicy={
  targetWasmThreads:number;targetPrefetchWindows:0|1|2;
  pauseRatio:number;maxPauseMs:number;
  prefetchAdaptation?:{phase:PrefetchPhase;readyStreak:number;missStreak:number};
- reasons:('prefetch-adaptive'|'recovery-cap'|'thread-prerequisites'|'memory-hint'|'cpu-hint')[];
+ maxPrefetchTrial?:'observe'|'expanded'|'locked-one';
+ reasons:('prefetch-adaptive'|'prefetch-max-trial'|'recovery-cap'|'thread-prerequisites'|'memory-hint'|'cpu-hint')[];
 };
 export type ResourceObservations={
  version:1;windowCounts:Record<PerformanceMode,number>;

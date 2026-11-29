@@ -60,6 +60,16 @@ it('bounds sample arrays and handles missing, nonfinite or zero-duration values 
  const job=createJob(new File(['audio'],'unstarted.wav'),{model:'whisper-tiny',language:'ru',diarize:false});
  const report=benchmarkReport(job);
  expect(report.asrRtf).toBeNull();
+ expect(report.asrWallRtf).toBeNull();
  expect(report.mainThreadHeap.observedPeakBytes).toBeNull();
  expect(report.asrWindowMs.count).toBe(0);
+});
+
+it('computes wall RTF for the measured suffix of a legacy checkpoint',()=>{
+ const job=createJob(new File(['audio'],'resume.wav'),{model:'whisper-small',language:'ru',diarize:false});
+ let b=recordWindowCommit(emptyBenchmark(),1,100,5,30);
+ b=recordWindowCommit(b,2,100,5,25,150);
+ b=recordWindowCommit(b,3,100,5,25,250);
+ const report=benchmarkReport({...job,benchmark:b,nextWindow:3});
+ expect(report).toMatchObject({asrWallMs:400,asrWallAudioSeconds:50,asrWallRtf:0.008,measuredUniqueAudioSeconds:80});
 });

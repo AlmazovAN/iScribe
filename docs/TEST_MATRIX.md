@@ -279,3 +279,61 @@ DEC runtime follow-up: main 918d0f1 local CI PASS (239 unit, 22 browser); real f
 - RELEASE-02 #76 actual damaged-frame acceptance/rejection and overlapping change reconciliation — BLOCKED.
 - RELEASE-03 stable local mandatory CI, exact tested commit and standalone artifact — NOT TESTED (DNS).
 - RELEASE-04 real device T01–T15, paired quality and resource comparison, migration and rollback — NOT TESTED. See PIPE-15 release document.
+
+DEC frame recovery candidate: actual full-route failure classified damaged-frame/other twice. One durable timestamp-compensated recovery before any checkpoint, strict default and validation/diagnostic gate; streaming unchanged. Native synthetic damaged MP3 experiment PASS; new browser regression and real recording NOT TESTED. See DEC-06_FRAME_RECOVERY.md.
+
+
+## PERF-MAX-01
+PERF-MAX-01: added profiler unit coverage for prefetch wait and host dispatch, including null GPU metrics. NOT TESTED: local npm gates, Playwright and hardware baseline.
+
+
+## PERF-MAX-02
+Existing speculative decoder failure regression now requires resumed scheduling and consumption after recovery. NOT TESTED: npm gates, Playwright, hardware throughput.
+
+
+## PERF-MAX-03
+Added unit cases for expansion, rollback, lower profiles, unknown memory and recovery caps. NOT TESTED: local npm gates, Playwright, real hardware.
+
+
+## GPU-MAX-01
+GPU-MAX-01: numeric aggregate privacy and simulated manager handshake tests added. Local npm/Playwright gates and real-device callback delivery NOT TESTED.
+
+
+## GPU-MAX-02
+Added simulated manager test for maximum-mode adapter hint and session reuse. Local npm/Playwright gates and actual acceleration NOT TESTED.
+
+
+## ENGINE-02
+Added transform unit tests; local gates and hardware NOT TESTED. Compare baseline and #encoder-capture=1 on identical new jobs. Do not enable by default.
+
+
+### ENGINE-02 implementation
+Added comparison against pinned Whisper timestamp processor, mock GPU output ownership/failure cleanup, bounded per-window observations. Local CI and physical hardware NOT TESTED.
+
+
+## ENGINE-03
+Opt-in #backend-compare=1 runs the first four identical full-decoded windows on WASM then WebGPU, fresh session per backend, no transcript/checkpoint commits or speaker pass. Export benchmark.backendComparison; initialization separate, text equality only, first window cold, no automatic winner. Fast timestamp experiment disabled by default after regression. Decoder evidence optional. Local gates/hardware NOT TESTED.
+
+
+- ENGINE-04: decoder trace bounds, validation, mock session run and cache observation; local test suite and real-device five-run comparison NOT TESTED at authoring.
+
+
+
+- ENGINE-05: text-only progress, real count semantics, no progress bar/control, status placement, visibility diagnostics; local full suite and device tests NOT TESTED at authoring.
+
+- ENGINE-06 speaker-counter: unit regression for final cluster count, unknown active/retry/legacy count, unchanged text exports. Local npm/Playwright and hardware NOT TESTED.
+
+- ENGINE-07: synthetic steady/slow/cold calls, missing evidence, visibility/generation transitions, one-restart budget, committed-checkpoint integration; full local CI and real hardware NOT TESTED at authoring.
+
+## PARALLEL-01
+
+| Проверка | Покрытие |
+|---|---|
+| Очередь PCM | FIFO, один производитель, лимит 2/4, запрет повторной выдачи, отмена и остановка после ошибки |
+| Последовательный диспетчер | Выдача и фиксация полного маршрута, готовность PCM, возобновление и монотонный прогресс по сохранённым окнам |
+| Диагностика | Раздельный wall-clock RTF и прежний RTF попыток, длительность измеренного хвоста задания, безопасный JSON |
+| Контрольная запись | Повторные реальные прогоны, ручная сверка таймкодов и говорящих, сравнение окон 14–19; статус в [PARALLEL-01](performance/PARALLEL-01.md) |
+
+Локально пройдены typecheck, lint, 18 сценариев Playwright E2E, 6 сценариев Playwright offline, сборки и обе проверки пакетов. Тест CI-06 проверяет точное совпадение байтов журнала до и после чтения. Это позволяет запускать проверку и в средах Windows PowerShell 5.1, где недоступен `Get-FileHash`.
+
+- ENGINE-06/07 local candidate 7e4a084: npm ci and TypeScript passed; ESLint exit 1, later checks not reached (sanitized diagnostic excludes lint rule/location). Removed unused mock parameter under typescript-eslint recommended rules; retained exact model-argument assertion and simplified speaker count narrowing. Revised candidate requires full local CI rerun; not yet verified.

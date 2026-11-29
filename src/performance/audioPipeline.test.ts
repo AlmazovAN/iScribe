@@ -13,6 +13,23 @@ it('serializes producer, bounds queue and consumes in FIFO order',async()=>{
  expect(load).toHaveBeenCalledTimes(2);expect(p.size).toBe(0);
  await p.dispose();
 });
+it('bounds the four-slot trial and rejects a second claim while reading',async()=>{
+ const p=new AudioPipeline<number>(new AbortController().signal,4);
+ let release:(value:number)=>void=()=>{};
+ const load=vi.fn((index:number)=>index===0?new Promise<number>(resolve=>{release=resolve}):Promise.resolve(index));
+ expect(p.fill(0,8,load)).toBe(4);
+ const pending=p.take(0);
+ await expect(p.take(0)).rejects.toThrow('последовательность');
+ expect(load).toHaveBeenCalledTimes(1);
+ release(0);
+ const first=await pending;
+ expect(first).toMatchObject({result:{ok:true,value:0},ready:false});
+ expect(first?.readyAt).toBeGreaterThanOrEqual(first!.queuedAt);
+ expect(p.fill(1,4,load)).toBe(1);
+ for(let index=1;index<=4;index++)expect((await p.take(index))?.result).toEqual({ok:true,value:index});
+ expect(load.mock.calls.map(([index])=>index)).toEqual([0,1,2,3,4]);
+ await p.dispose();
+});
 it('does not start another read after producer failure',async()=>{
  const p=new AudioPipeline<number>(new AbortController().signal);
  const load=vi.fn(async()=>{throw new Error('decode')});

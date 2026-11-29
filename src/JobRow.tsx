@@ -31,18 +31,18 @@ export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,on
   ?Math.min(progress.completedWindows+1,progress.totalWindows):progress?.completedWindows;
  const timeline=(seconds:number)=>progress
   ?`${formatTime(seconds)} / ${formatTime(progress.totalSeconds)}`:'—';
- const timeCodeEnd=job.asrComplete?progress?.totalSeconds??0:Math.min(progress?.seconds??0,
-  lastTextEnd);
- const speakerPercent=job.stage==='speakers'?Math.max(0,Math.min(job.percent??0,100)):job.speakerSegments?100:0;
- const speakerTime=(progress?.totalSeconds??0)*speakerPercent/100;
- const speakerStatus=!job.params.diarize?'Отключено':streamed?'Недоступно в потоковом режиме':
-  (job.stage==='speakers'&&speakerPercent>0&&speakerPercent<100?'≈ ':'')+timeline(speakerTime);
+ const timeCodeEnd=Math.min(progress?.seconds??0,lastTextEnd);
+ const speakerPercent=job.stage==='speakers'?(job.percent===null?null:Math.max(0,Math.min(job.percent,100))):job.speakerSegments?100:0;
+ const speakerTime=progress&&speakerPercent!==null?progress.totalSeconds*speakerPercent/100:null;
+ const detectedSpeakerCount=job.diagnostics?.speakerCount;
+ const speakerCount=job.stage!=='speakers'&&job.speakerSegments&&typeof detectedSpeakerCount==='number'&&Number.isSafeInteger(detectedSpeakerCount)&&detectedSpeakerCount>=0?detectedSpeakerCount:'—';
+ const percentText=(value:number|null)=>value===null||!Number.isFinite(value)?'—':Math.max(0,Math.min(100,value)).toLocaleString('ru-RU',{maximumFractionDigits:1})+'%';
+ const speakerStatus=!job.params.diarize?'Отключено':streamed?'Недоступно в потоковом режиме':null;
  const detail=job.stage==='recognizing'?(job.error?'Восстановление Worker · повтор окна':null):
   queued&&job.status==='В очереди'?null:job.status;
  const trashLabel=(queuePosition!==undefined||active?'Убрать из очереди':'Удалить запись')+' · '+job.name;
  return <article className={'file-row '+(active?'active':'')} aria-label={job.name}>
-  <div className="file-info"><span className="file-icon" aria-hidden="true">≋</span><div><button className="file-title" onClick={()=>onPreview(job.id)} title="Выбрать запись для диагностики">{job.name}</button><small>{validDuration?`${Math.floor(duration/60)} мин ${Math.floor(duration%60)} с`:'Длительность уточняется'} · {(job.size/1024/1024).toLocaleString('ru-RU',{maximumFractionDigits:1})} МБ{streamed?' · потоковый режим':''}</small></div></div>
-  <div className="file-state">
+  <div className="file-info"><span className="file-icon" aria-hidden="true">≋</span><div>
    <div className="file-queue-status">
     {queuePosition!==undefined&&<span className="file-queue-number" aria-label={'Место в очереди: '+queuePosition}>{queuePosition}</span>}
     <strong>{status}</strong>
@@ -50,17 +50,15 @@ export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,on
     {queuePosition!==undefined&&job.queuePriority==='high'&&<small>Высокий приоритет</small>}
    </div>
    {detail&&status!==detail&&<span className="file-state-detail" role="status" aria-live="polite">{detail}</span>}
-   {hasMeter&&<>
-    <dl className="file-progress-metrics">
-     <dt>Whisper</dt><dd title="Текущее окно и сохранённое время">{progress?`${currentWindow}/${progress.totalWindows} (${timeline(progress.seconds)})`:'—'}</dd>
-     <dt>Time codes</dt><dd title="Позиция последнего сохранённого таймкода">{timeline(timeCodeEnd)}</dd>
-     <dt>Speakers</dt><dd title={job.stage==='speakers'?'Оценка по прогрессу разделения говорящих':undefined}>{speakerStatus}</dd>
-    </dl>
-    <div className="file-progress-track" data-processing={active&&running}>
-     <progress max={100} value={job.stage==='speakers'?job.percent??undefined:progress?.percent} aria-label={`Обработка ${job.name}`}/>
-    </div>
-   </>}
-   <small>{job.params.language}{job.backend?' · '+job.backend:''}{job.decoderIdentity?' · '+(job.decoderIdentity.kind==='ffmpeg'?'FFmpeg':job.decoderIdentity.route==='windowed'?'MediaBunny':'Web Audio'):''}{job.windowPlan?' · адаптивные окна':''}{!job.asrComplete&&hasText?' · промежуточный текст':''}</small>
+   <button className="file-title" onClick={()=>onPreview(job.id)} title="Выбрать запись для диагностики">{job.name}</button><small>{validDuration?`${Math.floor(duration/60)} мин ${Math.floor(duration%60)} с`:'Длительность уточняется'} · {(job.size/1024/1024).toLocaleString('ru-RU',{maximumFractionDigits:1})} МБ{streamed?' · потоковый режим':''}</small></div></div>
+  <div className="file-state">
+   {hasMeter&&<dl className="file-progress-metrics">
+    <dt>Сохранено:</dt><dd title="Окна Whisper, записанные в контрольную точку">{progress?`${progress.completedWindows}/${progress.totalWindows} (${timeline(progress.seconds)})`:'—'} <span className="metric-percent">{percentText(progress?.percent??null)}</span></dd>
+    {progress&&job.stage==='recognizing'&&progress.completedWindows<progress.totalWindows&&<><dt>Окно Whisper:</dt><dd>{currentWindow} / {progress.totalWindows}</dd></>}
+    <dt>Time codes:</dt><dd title="Сохранённые текстовые фрагменты и позиция последней временной метки">{job.segments.length} фрагм. ({timeline(timeCodeEnd)})</dd>
+    <dt>Speakers:</dt><dd title="Число кластеров говорящих после завершения диаризации; до результата неизвестно. Время и процент во время работы — оценка по прогрессу стадий, не измеренная длительность обработанного аудио.">{speakerStatus??<>{speakerCount} ({speakerTime===null?'—':(job.stage==='speakers'&&speakerPercent!==null&&speakerPercent>0&&speakerPercent<100?'≈ ':'')+timeline(speakerTime)}) <span className="metric-percent">{percentText(speakerPercent)}</span></>}</dd>
+   </dl>}
+   <small>{job.params.language}{job.backend?' · '+job.backend:''}{job.decoderIdentity?' · '+(job.decoderIdentity.kind==='ffmpeg'?'FFmpeg':job.decoderIdentity.route==='windowed'?'MediaBunny':'Web Audio'):''}{job.fullFrameRecoveryExpectedSamples!==undefined?' · восстановление кадров':''}{job.windowPlan?' · адаптивные окна':''}{!job.asrComplete&&hasText?' · промежуточный текст':''}</small>
   </div>
   <div className="file-actions">
    {queued&&onPriority&&<button type="button" className="secondary" aria-pressed={job.queuePriority==='high'} title="Изменить приоритет ожидающей записи" onClick={()=>onPriority(job.id,queuePriority(job.queuePriority)==='high'?'normal':'high')}>{job.queuePriority==='high'?'Обычный приоритет':'Повысить приоритет'}</button>}

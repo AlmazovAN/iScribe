@@ -61,7 +61,7 @@ export function observePipeline(previous:PipelineObservations|undefined,e:Event)
   const op=e.recoveryOperation,r=p.recovery[op]??{reserved:0,retryReserved:0,exhausted:0};
   return {...p,recovery:{...p.recovery,[op]:e.code==='recovery-reserved'?{...r,reserved:inc(r.reserved),retryReserved:e.attempt===2?inc(r.retryReserved):r.retryReserved}:{...r,exhausted:inc(r.exhausted)}}};
  }
- if(e.code==='asr-dispatched'){
+ if(e.code==='asr-dispatched'||e.code==='window-dispatch'){
   const backend=inList(BACKENDS,e.backend)?e.backend:'unknown';
   return {...p,asrAttempts:{...p.asrAttempts,[backend]:inc(p.asrAttempts[backend]??0)}};
  }

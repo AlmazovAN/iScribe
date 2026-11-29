@@ -177,3 +177,54 @@ Bounded cumulative stage timings/outcomes, artifact reuse, recovery reservation 
 
 ## PIPE-15 integration candidate
 PIPE-00–14 stack ancestry verified against audited main; prepare history-preserving integration branch and draft final PR. Fix backend telemetry at actual ASR dispatch after recovery setup. #76 decoder acceptance/reconciliation BLOCKED; integrated npm/TypeScript/lint/Vitest/Playwright/build, real-device and optional-model acceptance NOT TESTED (DNS failures). See [PIPE-15](PIPE-15_BUSINESS_PIPELINE_RELEASE.md).
+
+DEC frame recovery candidate: actual full-route failure classified damaged-frame/other twice. One durable timestamp-compensated recovery before any checkpoint, strict default and validation/diagnostic gate; streaming unchanged. Native synthetic damaged MP3 experiment PASS; new browser regression and real recording NOT TESTED. See DEC-06_FRAME_RECOVERY.md.
+
+
+## PERF-MAX-01
+PERF-MAX-01 extends the existing profiler with host dispatch and prefetch wait observations. Resource policy and FFmpeg remain unchanged.
+
+
+## PERF-MAX-02
+Restore bounded read-only lookahead after successful foreground decoder recovery. Keep one producer and one ASR inference; no changes to FFmpeg, model or WASM configuration.
+
+
+## PERF-MAX-03
+Max mode may trial a second bounded PCM slot when the browser memory hint is 8 to less than 16 GiB, WebGPU API exists, and three consecutive prefetch waits exceed or equal 100 ms. Three consecutive further misses lock back to one; recovery caps remain.
+
+
+## GPU-MAX-01
+Optional GPU kernel callback aggregates now flow from the actual ASR worker to job diagnostic JSON. Default builds remain unprofiled unless opted in at launch.
+
+
+## GPU-MAX-02
+GPU-MAX-02 requests advisory high-performance WebGPU adapter selection before new ASR worker initialization in effective max mode; resident sessions remain unchanged.
+
+
+## ENGINE-02
+ENGINE-02: optional encoder-only graph capture experiment via guarded build transform; default unchanged.
+
+
+### ENGINE-02 implementation
+Pinned Transformers.js 4.3.1 source audited. Maximum mode uses equivalent Float32 Whisper timestamp mask fast path; optional encoder output residency and separate graph capture experiments. Export bounded encoder/fast-path counters per successful window.
+
+
+## ENGINE-03
+Opt-in #backend-compare=1 runs the first four identical full-decoded windows on WASM then WebGPU, fresh session per backend, no transcript/checkpoint commits or speaker pass. Export benchmark.backendComparison; initialization separate, text equality only, first window cold, no automatic winner. Fast timestamp experiment disabled by default after regression. Decoder evidence optional. Local gates/hardware NOT TESTED.
+
+
+### ENGINE-04 (candidate)
+Decoder per-call trace and optional session-run observations; diagnosis only. Real-device verification and local ADLS pending. See docs/performance/ENGINE-04.md.
+
+
+### ENGINE-05 (candidate)
+
+ENGINE-05: permanently static text-only progress; status/model moved above recording title. Local ADLS and hardware acceptance pending.
+
+ENGINE-06 speaker-counter candidate: remove stage fraction and display final detected speaker cluster count, unknown while a speaker pass runs. Local tests pending.
+
+ENGINE-07: bounded proactive WebGPU recovery at committed window boundaries in maximum mode; same-provider cached-model restart, once per execution. Hardware acceptance pending; RTF target not yet achieved.
+
+## PARALLEL-01
+
+Последовательный кандидат уточняет показ сохранённых окон, позицию Whisper и счётчик временных меток. В отчёте видны готовность PCM, выдача окна, поколение worker, фиксация и wall-clock ASR. Доступен ограниченный эксперимент с глубиной предварительной подготовки 2 или 4 для потокового маршрута. Архитектура, данные исторического прогона и статус аппаратной приёмки приведены в [PARALLEL-01](performance/PARALLEL-01.md).

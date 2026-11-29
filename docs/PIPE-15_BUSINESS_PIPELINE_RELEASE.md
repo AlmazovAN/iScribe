@@ -2,7 +2,13 @@
 
 Release ID: BUSINESS-PIPELINE-001.
 Audit base: main c60d3f028246cfef9de115becd2ff1380d527356.
-Status: INTEGRATION CANDIDATE / NOT ACCEPTED. The final main PR is intentionally draft until decoder dependency reconciliation. Do not select or merge this release using the local integration launcher while draft.
+Status: integration candidate reconciled with main. The original audit, dependency decision and proposed hardware gates are recorded below. The release PR manifest pins the current base and integrated head.
+
+## Reconciliation with main
+
+The integration brings in `f951614`, which already contains DEC-FRAME-001 (#76), the later engine changes and PARALLEL-01. FFmpeg frame recovery uses the durable decoder retry reservation. PCM, window plans and reusable artifacts retain the decoder profile and recovered sample-count identity. ASR dispatch timing feeds cumulative observability once per actual model call. The static window-progress view retains PIPE queue priorities and diagnostics.
+
+The default BAT installs the checked merge commit as `dist/iScribe.html`. Hardware acceptance remains open and uses the installed revision.
 
 ## Integration inventory
 

@@ -37,7 +37,7 @@ if ($errors.Count -ne 0) {
 }
 Write-Host 'PASS PowerShell parser'
 $script:Pass++
-$wanted=@('Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages')
+$wanted=@('Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
 # Load only named top-level function definitions, never the main script.
 foreach ($name in $wanted) {
     $nodes=@($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name })
@@ -136,12 +136,13 @@ try {
     $raw=Join-Path $temp 'fixture.log'
     [IO.File]::WriteAllLines($raw,[string[]]@('HTTP 404','-----BEGIN PRIVATE KEY-----','HTTP 500','-----END PRIVATE KEY-----','example.ts(12,3): error TS2322: secret text','unknown private line'),[Text.UTF8Encoding]::new($false))
     Check 'multiline secret block and original unchanged' {
-        $before=(Get-FileHash -LiteralPath $raw -Algorithm SHA256).Hash
+        $before=[Convert]::ToBase64String([IO.File]::ReadAllBytes($raw))
         $result=Get-SafeLogExcerpt $raw
         Equal $result.lines.Count 2
         Equal $result.lines[0].message 'HTTP 404'
         Equal $result.lines[1].message 'TypeScript TS2322; line 12, column 3'
-        Equal (Get-FileHash -LiteralPath $raw -Algorithm SHA256).Hash $before
+        $after=[Convert]::ToBase64String([IO.File]::ReadAllBytes($raw))
+        Equal ($after -ceq $before) $true
     }
     $journal=[IO.Path]::ChangeExtension($raw,'.diagnostic.json')
     Check 'synthetic journal contains no arbitrary source text' {
@@ -339,6 +340,78 @@ Check 'diagnostics reconstruct known test source without local path' {
     Equal (ConvertTo-SafeLogLine 'FAIL  scripts/local-pipeline.test.mjs > PowerShell local pipeline regression suite') 'Failed test: scripts/local-pipeline.test.mjs / PowerShell local pipeline regression suite'
     Equal (ConvertTo-SafeLogLine 'Tests  1 failed | 220 passed (221)') 'Tests: 1 failed, 220 passed (221 total)'
     Equal (ConvertTo-SafeLogLine 'At C:\Users\Example\Temp\scripts\private.ps1:4 char:56') $null
+}
+
+Check 'CI-08 retains only known DEC-FRAME identity and closed diagnostic fields' {
+    Equal (ConvertTo-SafeLogLine '  1) tests\e2e\ffmpeg-core.spec.mjs:105:1 › DEC-FRAME bounded recovery of a damaged synthetic MP3 preserves PCM duration') 'Failed test: tests/e2e/ffmpeg-core.spec.mjs:105:1 / DEC-FRAME'
+    Equal (ConvertTo-SafeLogLine 'at C:\Users\Example\Temp\tests\e2e\ffmpeg-core.spec.mjs:66:17') 'Source: tests/e2e/ffmpeg-core.spec.mjs:66:17'
+    Equal (ConvertTo-SafeLogLine 'Error: expect(received).toMatchObject(expected)') 'Test assertion: toMatchObject'
+    $marker='ISCRIBE_DEC_FRAME_V1 eligible=1 failure=recovery-rejected exit=na expected=31104 actual=29952 finite=na errorLines=2 detailMask=288'
+    Equal (ConvertTo-SafeLogLine $marker) 'DEC-FRAME eligible=1 failure=recovery-rejected exit=na expected=31104 actual=29952 finite=na errorLines=2 detailMask=288'
+    Equal (ConvertTo-SafeLogLine ($marker+' PRIVATE')) $null
+    Equal (ConvertTo-SafeLogLine ($marker.Replace('recovery-rejected','PRIVATE'))) $null
+    Equal (ConvertTo-SafeLogLine 'tests\e2e\ffmpeg-core.spec.mjs:105:1 › arbitrary private test title') $null
+    Equal (ConvertTo-SafeLogLine 'ISCRIBE_DEC_FRAME_V1 eligible=1 failure=decode exit=1 expected=31104 actual=na finite=na errorLines=2 detailMask=32 token=SECRET') $null
+    $raw=Join-Path ([IO.Path]::GetTempPath()) ('iscribe-ci08-'+[guid]::NewGuid().ToString('N')+'.log')
+    try {
+        [IO.File]::WriteAllLines($raw,@($marker,'PRIVATE RAW STDERR','  1) tests\e2e\ffmpeg-core.spec.mjs:105:1 › DEC-FRAME bounded recovery of a damaged synthetic MP3 preserves PCM duration'),[Text.UTF8Encoding]::new($false))
+        $report=Get-SafeLogExcerpt $raw
+        Equal $report.lines.Count 2
+        Equal $report.lines[0].message 'DEC-FRAME eligible=1 failure=recovery-rejected exit=na expected=31104 actual=29952 finite=na errorLines=2 detailMask=288'
+        if (($report|ConvertTo-Json -Depth 6) -match 'PRIVATE RAW STDERR') { throw 'Private line leaked' }
+    } finally { Remove-Item -LiteralPath $raw -Force -ErrorAction SilentlyContinue }
+}
+
+
+# CI-09: normal launch is Local and needs no YES; only manifest-ready PRs.
+$script:Mode='Auto'
+$script:PullRequest=0
+$script:Integrate=$false
+$script:ExpectedHeadSha=$null
+$script:SelectedManifest=Get-ReleaseManifest $script:FakePR
+function Read-Host { throw 'Unexpected interactive prompt' }
+Check 'CI-09 ordinary mode is always local; cloud requires explicit mode' {
+    Equal (Resolve-IntegrationRoute 'Auto') 'Local'
+    Equal (Resolve-IntegrationRoute 'Local') 'Local'
+    Equal (Resolve-IntegrationRoute 'Online') 'Online'
+    Throws { Resolve-IntegrationRoute 'MainOnly' } 'Invalid integration route.'
+}
+Check 'CI-09 manifest-backed launch authorizes local CI without a prompt' {
+    Assert-IntegrationAuthorization 'Local'
+    $saved=$script:SelectedManifest
+    $script:SelectedManifest=$null
+    try { Throws { Assert-IntegrationAuthorization 'Local' } 'Unattended integration requires a manifest.' }
+    finally { $script:SelectedManifest=$saved }
+}
+Check 'CI-09 pinned unattended mode retains explicit PR and SHA requirement' {
+    $script:Integrate=$true
+    try {
+        Throws { Assert-IntegrationAuthorization 'Local' }
+        $script:PullRequest=99
+        $script:ExpectedHeadSha=$script:PinnedSha
+        Assert-IntegrationAuthorization 'Local'
+    } finally { $script:Integrate=$false; $script:PullRequest=0; $script:ExpectedHeadSha=$null }
+}
+$legacy=@{number=98;state='open';draft=$false;head=@{ref='codex/legacy-release-candidate';sha=('d'*40);repo=@{full_name=$Repository}};base=@{ref='main';sha=$script:BaseSha;repo=@{full_name=$Repository}};body='no manifest';labels=@()}
+$script:Inventory=@($script:FakePR,$legacy)
+function Gh-Json([string[]]$CliArgs) { return $script:Inventory }
+Check 'CI-09 one ready manifest is selected automatically even with legacy PRs' {
+    Equal (Find-Candidate).number 99
+    Equal $script:SelectedManifest.Data.release_id 'TEST-001'
+}
+Check 'CI-09 only legacy PRs never integrate automatically' {
+    $saved=$script:Inventory
+    try { $script:Inventory=@($legacy); Equal (Find-Candidate) $null }
+    finally { $script:Inventory=$saved }
+}
+
+
+Check 'CI-09 synthetic decoder evidence uses only bounded known tokens' {
+    Equal (ConvertTo-SafeLogLine 'ISCRIBE_DEC_SYNTHETIC_V1 index=1 message=error while decoding audio frame') 'DEC synthetic stderr 1: error while decoding audio frame'
+    Equal (ConvertTo-SafeLogLine '··ISCRIBE_DEC_SYNTHETIC_V1 index=4 message=unknownword invalid data found') 'DEC synthetic stderr 4: unknownword invalid data found'
+    Equal (ConvertTo-SafeLogLine 'ISCRIBE_DEC_SYNTHETIC_V1 index=4 message=private raw filename') $null
+    Equal (ConvertTo-SafeLogLine 'ISCRIBE_DEC_SYNTHETIC_V1 index=4 message=error token=secret') $null
+    Equal (ConvertTo-SafeLogLine ('ISCRIBE_DEC_SYNTHETIC_V1 index=1 message='+('error '*48)+'error')) $null
 }
 
 Write-Host "CI-06 OFFLINE: $script:Pass passed, $script:Fail failed"

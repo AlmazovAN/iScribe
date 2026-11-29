@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
-import {expect,it,vi} from 'vitest';
+import {IDBFactory} from 'fake-indexeddb';
+import {beforeEach,expect,it,vi} from 'vitest';
 vi.mock('./ml/worker?worker',()=>({default:class{}}));
 import {JobRunner} from './jobRunner';
 import {JobStore} from './jobStore';
@@ -11,6 +12,7 @@ import type {StreamedAudio,openStreamedAudio} from './streamedAudio';
 import {ResourceManager} from './performance/resourceManager';
 import {FfmpegDecoderError,decoderIdentity} from './decoderDiagnostics';
 import {ALIGNMENT_CONTRACT,type AlignmentReport,type AlignmentSegment} from './ml/forcedAlignment';
+beforeEach(()=>{globalThis.indexedDB=new IDBFactory()});
 function setup(){
  const fake={active:null as string|null,onProgress:(status:string,percent:number|null)=>{void status;void percent},recover:vi.fn(async(id:string,wasmOnly:boolean)=>{fake.active=id;return {cached:true,backend:wasmOnly?'wasm':'webgpu'}}),prepare:vi.fn(async(id:string)=>{fake.active=id;return {cached:true,backend:'wasm'}}),transcribe:vi.fn(async()=>[{start:3,end:4,text:'текст'}]),diarize:vi.fn(async()=>[{start:0,end:60,speaker:'A'}]),cancel:vi.fn(()=>{})};
  const store=new JobStore(),download=vi.fn(),diagnosticDownload=vi.fn((_report:ReturnType<typeof diagnosticReport>,_filename:string)=>{void _report;void _filename}),decode=vi.fn(async()=>new Float32Array(60*16000));
@@ -76,7 +78,13 @@ it('ignores 30-second engine percentages and reports committed progress for the 
  expect(observed[1].status).toContain('окно 2/3');
  expect(observed[2].status).toContain('окно 3/3');
  expect(observed.map(x=>x.percent)).toEqual([0,50,55/60*100]);
- expect(runner.snapshot().jobs.find(j=>j.id===id)!.percent).toBe(100);
+ const job=runner.snapshot().jobs.find(j=>j.id===id)!;
+ expect(job.percent).toBe(100);
+ for(const code of ['window-pcm-ready','window-dispatch','window-result','checkpoint-committed']){
+  expect(job.trace?.filter(e=>e.code===code).map(e=>e.window)).toEqual([1,2,3]);
+ }
+ expect(job.trace?.filter(e=>e.code==='window-pcm-ready')).toEqual(Array.from({length:3},()=>expect.objectContaining({pcmReadyAt:expect.any(Number),pcmWaitMs:0})));
+ expect(job.benchmark?.asrWallAudioSeconds).toBe(60);
 });
 it('never advances a checkpoint when its IndexedDB transaction fails',async()=>{
  const {runner,store,fake}=setup();await runner.init();
@@ -624,7 +632,7 @@ it('defers speculative decoder failure until preceding window commits and uses e
  const runner=new JobRunner({store,resources,manager:fake as unknown as ModelManager,openStream,streamDecodeIdleMs:60});
  await runner.init();runner.enqueue(job.id);await finished(runner);
  const saved=(await store.get(job.id,false))!;
- expect(saved).toMatchObject({stage:'done',nextWindow:3,streamRecovery:{window:2,totalRecoveries:1},benchmark:{audioPipeline:{failed:1}}});
+ expect(saved).toMatchObject({stage:'done',nextWindow:3,streamRecovery:{window:2,totalRecoveries:1},benchmark:{audioPipeline:{failed:1,consumed:1,scheduled:3}}});
  expect(openStream).toHaveBeenCalledTimes(2);expect(read).toHaveBeenCalledTimes(2);
  expect(newRead.mock.calls.map(c=>c[0].start)).toEqual([25*16000,50*16000]);
  expect(fake.transcribe).toHaveBeenCalledTimes(3);expect(saved.segments).toHaveLength(3);
@@ -1192,4 +1200,79 @@ it('PIPE-14 restores cumulative observations from a committed checkpoint without
  expect(report.stages.find(s=>s.stage==='export')?.outcomes.requested).toBe(1);
  expect(Object.values(report.asrAttemptsByInitializedBackend).reduce((a,b)=>a+b,0)).toBe(3);
  expect(report.unfinishedStage).toBeNull();
+});
+
+it('reserves one durable full frame recovery before ASR and records recovery',async()=>{
+ const {fake,store}=setup(),file=new File(['fixture'],'frame-recovery.mp3');
+ const job=createJob(file,{model:'whisper-small',language:'ru',diarize:false});
+ await store.save({...job,duration:60},file);
+ const decode=vi.fn<typeof import('./ffmpegDecoder').decodeFfmpegAudio>()
+  .mockRejectedValueOnce(new FfmpegDecoderError('decode','decode',1,{details:['damaged-frame','other'],errorLines:2}))
+  .mockImplementationOnce(async(_file,_signal,recovery)=>{
+   expect(recovery?.expectedSamples).toBe(960000);
+   expect((await store.get(job.id,false))?.fullFrameRecoveryExpectedSamples).toBe(960000);
+   expect(fake.transcribe).not.toHaveBeenCalled();
+   recovery?.onRecovered?.({details:['damaged-frame'],errorLines:1});
+   return new Float32Array(960000);
+  });
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,decoderPreference:'ffmpeg',download:vi.fn()});
+ await runner.init();runner.enqueue(job.id);await finished(runner);
+ const saved=(await store.get(job.id,false))!;
+ expect(saved).toMatchObject({stage:'done',nextWindow:3,fullDecodeRecoveries:1,fullFrameRecoveryExpectedSamples:960000});
+ expect(decode).toHaveBeenCalledTimes(2);
+ expect(saved.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'decoder-frame-recovered',decoderDetails:['damaged-frame']})]));
+ await store.remove(job.id);
+});
+
+it('compares identical four PCM windows on both backends without committing text',async()=>{
+ const {runner,fake,decode}=setup();
+ decode.mockResolvedValue(new Float32Array(105*16000));
+ const prepare=vi.fn(async(id:string,options?:{backend:string})=>{fake.active=id;return {cached:true,backend:options?.backend??'wasm'}});
+ Object.assign(fake,{prepare,releaseIdle:()=>{fake.active=null;return true}});
+ await runner.init();await runner.add([new File(['a'],'compare.wav')],{model:'whisper-small',language:'ru',diarize:true});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ vi.stubGlobal('location',{hash:'#backend-compare=1',search:''});
+ try{
+  runner.enqueue(id);await finished(runner);
+  const j=runner.snapshot().jobs.find(j=>j.id===id)!;
+  expect(fake.transcribe).toHaveBeenCalledTimes(8);
+  expect(prepare.mock.calls.map(x=>x[1]?.backend)).toEqual(['wasm','webgpu']);
+  expect(j.benchmark?.backendComparison?.status).toBe('complete');
+  expect(j.benchmark?.backendComparison?.samples.map(s=>s.window)).toEqual([1,2,3,4,1,2,3,4]);
+  expect(j.nextWindow).toBe(0);expect(j.segments).toEqual([]);expect(j.asrComplete).toBe(false);expect(fake.diarize).not.toHaveBeenCalled();
+ }finally{vi.unstubAllGlobals()}
+});
+
+// Synthetic timings only; this checks transaction order, not hardware speed.
+it('restarts a persistently slow WebGPU session only after saving its checkpoint',async()=>{
+ const {runner,fake,store,decode}=setup();
+ const {newDecoderTrace,recordDecoderCall}=await import('./performance/decoderTrace');
+ const {emptyGpuKernelSample}=await import('./performance/gpuProfile');
+ decode.mockResolvedValue(new Float32Array(120*16000));
+ const manager=Object.assign(fake,{capabilities:{active:'webgpu'},lastGpuProfile:null as ModelManager['lastGpuProfile'],restartSlowWebGpu:vi.fn(async()=>({cached:true,backend:'webgpu' as const}))});
+ fake.prepare.mockImplementation(async(id:string)=>{fake.active=id;return {cached:true,backend:'webgpu'}});
+ let window=0;
+ fake.transcribe.mockImplementation(async()=>{
+  window++;
+  const trace=newDecoderTrace(0,1000);trace.sessionHookAvailable=true;
+  trace.host={generation:window<=2?1:2,visibilityStart:'visible',visibilityEnd:'visible',visibilityChanges:[],visibilityDropped:0,renderStart:'static',renderEnd:'static',renderChanges:[],renderDropped:0};
+  const ms=window<=2?580:65;
+  for(let i=0;i<30;i++)recordDecoderCall(trace,i*(ms+1),ms,1,ms,1,24,24);
+  manager.lastGpuProfile={sample:{...emptyGpuKernelSample(),engine:{encoderCalls:1,encoderMs:100,gpuEncoderOutputs:0,timestampFastCalls:0,decoderCalls:30,decoderMs:30*ms,decoderTrace:trace}}};
+  return [{start:3,end:4,text:'window '+window}];
+ });
+ await runner.init();runner.setPerformanceMode('max');
+ await runner.add([new File(['a'],'slow-gpu.wav')],{model:'whisper-small',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ manager.restartSlowWebGpu.mockImplementation(async()=>{
+  expect((await store.list()).find(j=>j.id===id)?.nextWindow).toBe(2);
+  return {cached:true,backend:'webgpu'};
+ });
+ runner.enqueue(id);await finished(runner);
+ const saved=(await store.list()).find(j=>j.id===id)!;
+ expect(manager.restartSlowWebGpu).toHaveBeenCalledExactlyOnceWith('whisper-small');
+ expect(fake.transcribe).toHaveBeenCalledTimes(5);
+ expect(saved.nextWindow).toBe(5);expect(saved.asrComplete).toBe(true);
+ expect(saved.segments.map(s=>s.text)).toEqual(['window 1','window 2','window 3','window 4','window 5']);
+ expect(saved.trace?.some(e=>e.code==='decoder-speed-restart-ready')).toBe(true);
 });

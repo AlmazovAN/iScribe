@@ -1,5 +1,8 @@
+import {emptyGpuKernelSample,observeGpuKernel,type GpuKernelSample} from '../performance/gpuProfile';
 import {compressedWasmFetch,validatedModelFetch,observedWhisperHttpFetch,offlineModelFetch} from './runtimeFetch';
-import {env} from '@huggingface/transformers';
+import {env,WhisperForConditionalGeneration,WhisperTimeStampLogitsProcessor} from '@huggingface/transformers';
+import {emptyEngineMetrics,installWhisperTuning} from '../performance/engineTuning';
+import {newDecoderTrace} from '../performance/decoderTrace';
 import {SileroPass} from './sileroVad';
 import {Wav2VecAlignment} from './wav2vecAlignment';
 import {ALIGNMENT_MAX_SAMPLES} from './forcedAlignment';
@@ -14,20 +17,28 @@ env.fetch=observedWhisperHttpFetch(env.fetch,repo=>postMessage({type:'iscribe:mo
 env.useWasmCache=import.meta.env.MODE!=='standalone';
 if(import.meta.env.PROD&&import.meta.env.MODE!=='standalone')env.fetch=compressedWasmFetch(env.fetch,new URL(wasmUrl,import.meta.url).href);
 env.experimental_useCrossOriginStorage=false;
-// Opt-in ORT profiling; configure before the first inference session.
-if(import.meta.env.VITE_GPU_PROFILE==='1'){
- const gpu=env.backends.onnx.webgpu;
- if(gpu){
-  gpu.profiling={mode:'default',ondata:data=>{
-   // Only numeric timing and operator metadata; no tensors or transcript.
-   console.info('[iscribe:gpu-profile]',JSON.stringify({
-    version:data.version,kernelId:data.kernelId,kernelType:data.kernelType,
-    kernelName:data.kernelName,programName:data.programName,
-    startTime:data.startTime,endTime:data.endTime
-   }));
-  }};
- }
+// Optional profiling is installed before engine initialization. No per-kernel
+// console logging, unbounded arrays or model data leave the worker.
+let gpuProfiling=false;
+let gpuSample:{id:number;value:GpuKernelSample}|null=null;
+let fastTimestamp=false;
+let lagTimer:ReturnType<typeof setInterval>|undefined;
+function stopLagTimer(){if(lagTimer!==undefined){clearInterval(lagTimer);lagTimer=undefined}}
+let tuningInstalled=false;
+function ensureTuning(){
+ if(tuningInstalled)return;
+ try{installWhisperTuning(WhisperTimeStampLogitsProcessor,WhisperForConditionalGeneration,()=>gpuSample?.value.engine??null,()=>fastTimestamp,()=>((globalThis as typeof globalThis&{__iscribeEncoderGpuOutput?:boolean}).__iscribeEncoderGpuOutput===true));tuningInstalled=true}catch{/* Keep the original inference route if unsupported. */}
 }
+function enableGpuProfiling(){
+ if(gpuProfiling)return;
+ try{
+  const gpu=env.backends.onnx.webgpu;
+  if(!gpu)return;
+  gpu.profiling={mode:'default',ondata:data=>{if(gpuSample)observeGpuKernel(gpuSample.value,data)}};
+  gpuProfiling=true;
+ }catch{/* Unsupported instrumentation must not prevent inference. */}
+}
+if(import.meta.env.VITE_GPU_PROFILE==='1')enableGpuProfiling();
 const wasm=env.backends.onnx.wasm;
 if(wasm){
  if(import.meta.env.MODE==='standalone'){
@@ -45,6 +56,39 @@ let threadsConfigured=false;
 let preloading=false;
 addEventListener('message',(event:MessageEvent<unknown>)=>{
  const data=event.data;
+ if(data&&typeof data==='object'&&'type' in data){
+  if(data.type==='iscribe:encoder-experiment'){
+   if(!threadsConfigured){
+    const flags=globalThis as typeof globalThis&{__iscribeEncoderGraphCapture?:boolean;__iscribeEncoderGpuOutput?:boolean};
+    if('gpuOutput' in data&&data.gpuOutput===true){ensureTuning();if(tuningInstalled)flags.__iscribeEncoderGpuOutput=true}
+    else flags.__iscribeEncoderGraphCapture=true;
+   }
+   return;
+  }
+  if(data.type==='iscribe:gpu-profile-enable'){enableGpuProfiling();return}
+  if(data.type==='iscribe:gpu-power-preference'){
+   if(!threadsConfigured&&'preference' in data&&data.preference==='high-performance')try{
+    const gpu=env.backends.onnx.webgpu;
+    if(gpu)gpu.powerPreference='high-performance';
+   }catch{/* Advisory hint only; retain normal backend selection. */}
+   return;
+  }
+  if(data.type==='iscribe:gpu-profile-begin'&&'id' in data&&typeof data.id==='number'){
+   ensureTuning();fastTimestamp='fastTimestamp' in data&&data.fastTimestamp===true;
+   stopLagTimer();
+   const trace=newDecoderTrace();
+   gpuSample={id:data.id,value:{...emptyGpuKernelSample(),...(tuningInstalled?{engine:{...emptyEngineMetrics(),decoderTrace:trace}}:{})}};
+   if(tuningInstalled){
+    let last=performance.now();
+    lagTimer=setInterval(()=>{const now=performance.now();const lag=Math.max(0,now-last-250);last=now;trace.workerLagSamples++;trace.workerLagMaxMs=Math.max(trace.workerLagMaxMs??0,lag)},250);
+   }
+   return;
+  }
+  if(data.type==='iscribe:gpu-profile-end'&&'id' in data&&typeof data.id==='number'){
+   const sample=gpuSample?.id===data.id?gpuSample.value:null;stopLagTimer();gpuSample=null;fastTimestamp=false;
+   postMessage({type:'iscribe:gpu-profile-result',id:data.id,sample});return;
+  }
+ }
  if(data&&typeof data==='object'&&'type' in data&&data.type==='iscribe:wasm-threads'){
   if(threadsConfigured||!wasm)return;
   threadsConfigured=true;
