@@ -1,3 +1,4 @@
+import type {Job} from '../jobs';
 import type {DecoderHealth} from './decoderStability';
 // D-03 AUTO: max mode authorizes a bounded trial, not a claim that free RAM
 // is sufficient. Chromium deviceMemory is rounded installed RAM. A supplied
@@ -33,4 +34,31 @@ export class SpeakerOverlapGuard{
   this.slowWindows=slow?this.slowWindows+1:0;
   return this.slowWindows>=2;
  }
+}
+
+// D-03 FIX: a completed, PCM-validated FFmpeg frame retry is not an
+// inference recovery. Keep the durable ledger intact, and admit only that
+// narrowly proven exception; unknown or compute-related recovery stays denied.
+export type OverlapJobBlock='speakers-disabled'|'model'|'alignment'|'word-speakers'|'window-plan'|'prior-diarization'|'resumed'|'asr-recovery'|'other-recovery'|'pcm-unverified';
+type OverlapJob=Pick<Job,'params'|'alignmentCheckpoint'|'wordSpeakerStats'|'windowPlan'|'recoveryLedger'|'benchmark'|'decoderIdentity'|'fullDecodeRecoveries'|'fullFrameRecoveryExpectedSamples'|'audioCheck'>;
+export function overlapJobBlock(job:OverlapJob,alignmentEnabled:boolean,wordSpeakerEnabled:boolean,pcmSamples:number):OverlapJobBlock|null{
+ if(!job.params.diarize)return 'speakers-disabled';
+ if(job.params.model!=='whisper-small')return 'model';
+ if(alignmentEnabled||job.alignmentCheckpoint)return 'alignment';
+ if(wordSpeakerEnabled||job.wordSpeakerStats)return 'word-speakers';
+ if(job.windowPlan)return 'window-plan';
+ const ledger=job.recoveryLedger;
+ if(ledger?.operations.diarization)return 'prior-diarization';
+ if((job.benchmark?.resumedRuns??0)>0)return 'resumed';
+ if((job.benchmark?.failedAttempts??0)>0||(job.benchmark?.workerRecoveries??0)>0||(ledger?.operations.asr?.attempts??0)>1)return 'asr-recovery';
+ if(job.audioCheck?.status!=='passed'||job.audioCheck.report?.pcmSamples!==pcmSamples)return 'pcm-unverified';
+ if((ledger?.totalRecoveries??0)===0)return null;
+ const full=ledger?.operations['full-decode'];
+ const asr=ledger?.operations.asr;
+ if(ledger?.totalRecoveries===1&&job.decoderIdentity?.kind==='ffmpeg'&&job.decoderIdentity.route==='full'&&
+  job.fullDecodeRecoveries===1&&typeof job.fullFrameRecoveryExpectedSamples==='number'&&job.fullFrameRecoveryExpectedSamples>0&&
+  full?.done===true&&full.attempts===2&&full.cycle===1&&
+  asr?.done===true&&asr.unit===1&&asr.attempts===1&&
+  !ledger.operations['stream-open']&&!ledger.operations['stream-window'])return null;
+ return 'other-recovery';
 }
