@@ -345,3 +345,6 @@ Opt-in #backend-compare=1 runs the first four identical full-decoded windows on 
 | MEM-UNIT | Opt-in, bounded timeline, deduplicated shape-only KV estimates, unknown values | NOT TESTED (test added) |
 | MEM-SYSTEM | Windows JSONL counters, missing counters null, flush on stop | NOT TESTED |
 | MEM-REAL | 30-window real WebGPU job, existing ASR checkpoints intact, timeline correlated with external collection | NOT TESTED |
+
+## PLAN-D / D-01: baseline and observability (NOT TESTED)
+Main priority: Whisper Small WebGPU + CPU PCM preparation + WASM Speakers, resource-gated overlap after correctness. Full PCM exists before ASR; prefetch only applies to streamed audio (speakers unavailable on that path). JobRunner awaits ASR and manager.diarize disposes ASR, so current execution is sequential. Real MEM-01 evidence: 30/30 ASR, 225 text rows, 59/59 speaker turns rejected; no verified parallel run. D-01 adds numeric speaker rejection reasons and optional system-wide top-20 private working sets, CPU, pool/standby and pagefile size telemetry; no backend/model/checkpoint changes. Diagnostic-only: no new concurrency or second Whisper. No raw speaker labels, transcript or audio in JSON. System process names/PIDs are opt-in and should be reviewed before sharing. All gates and Windows hardware NOT TESTED on this revision.

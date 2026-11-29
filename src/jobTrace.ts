@@ -2,7 +2,7 @@ import {memoryReport} from './performance/memoryProfiler';
 import type {Job} from './jobs';
 import {qualitySummary,type AsrWindowQuality} from './ml/asrQuality';
 import {validateAlignmentCheckpoint} from './ml/forcedAlignment';
-import {wordSpeakerSummary} from './ml/speakers';
+import {wordSpeakerSummary,type SpeakerTurnShape} from './ml/speakers';
 import {finalQualitySummary,type FinalQualityReport} from './finalQuality';
 import {pipelineObservationReport} from './pipelineObservability';
 import {recoveryReport,type RecoveryOperation} from './recoveryManager';
@@ -102,6 +102,7 @@ export type TraceEvent={
  ambiguous?:number;
  uncovered?:number;
  boundaryMatches?:number;
+ speakerTurnShape?:SpeakerTurnShape;
  errorKind?:TraceErrorKind;
  recoveryReason?:TraceErrorKind|'gpu-device-lost'|'resource';
 };

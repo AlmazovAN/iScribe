@@ -32,6 +32,31 @@ export type SpeakerAlignmentStats={
 export type SpeakerAlignment={segments:TranscriptSegment[];stats:SpeakerAlignmentStats};
 type Interval={start:number;end:number;speaker:string};
 
+// Numeric diagnostics only. Never export raw speaker identities or intervals.
+export function diagnoseSpeakerTurns(turns:readonly unknown[],duration?:number){
+ const counts={total:turns.length,valid:0,notObject:0,missingSpeaker:0,numericSpeaker:0,otherSpeakerType:0,emptySpeaker:0,unknownSpeaker:0,nonNumericTime:0,negativeStart:0,reversedTime:0,outsideDuration:0,alternateSpeakerField:0,alternateTimeField:0};
+ for(const value of turns){
+  if(!value||typeof value!=='object'){counts.notObject++;continue}
+  const t=value as Record<string,unknown>;
+  if('speakerId' in t||'speaker_id' in t||'label' in t)counts.alternateSpeakerField++;
+  if('startTime' in t||'endTime' in t||'start_time' in t||'end_time' in t||'timestamp' in t)counts.alternateTimeField++;
+  // Rejection precedence matches normalizedTurns; alternate fields are hints only.
+  if(t.speaker===undefined||t.speaker===null){counts.missingSpeaker++;continue}
+  if(typeof t.speaker==='number'){counts.numericSpeaker++;continue}
+  if(typeof t.speaker!=='string'){counts.otherSpeakerType++;continue}
+  const speaker=t.speaker.trim();
+  if(!speaker){counts.emptySpeaker++;continue}
+  if(typeof t.start!=='number'||typeof t.end!=='number'||!Number.isFinite(t.start)||!Number.isFinite(t.end)){counts.nonNumericTime++;continue}
+  if(t.start<0){counts.negativeStart++;continue}
+  if(t.end<=t.start){counts.reversedTime++;continue}
+  if(duration!==undefined&&t.start>=duration){counts.outsideDuration++;continue}
+  if(duration!==undefined&&/^(speaker[_ ]?)?unknown$/i.test(speaker)){counts.unknownSpeaker++;continue}
+  counts.valid++;
+ }
+ return counts;
+}
+export type SpeakerTurnShape=ReturnType<typeof diagnoseSpeakerTurns>;
+
 function normalizedTurns(turns:readonly SpeakerTurn[],duration?:number){
  const groups=new Map<string,Interval[]>();
  let invalidTurns=0,validTurns=0;

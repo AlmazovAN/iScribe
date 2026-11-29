@@ -4,7 +4,8 @@
 param(
  [string]$OutputPath = (Join-Path (Get-Location) ('iscribe_memory_system_' + [DateTime]::UtcNow.ToString('yyyyMMdd_HHmmss') + '.jsonl')),
  [ValidateRange(1,60)][int]$IntervalSeconds = 1,
- [ValidateRange(0,86400)][int]$DurationSeconds = 0
+ [ValidateRange(0,86400)][int]$DurationSeconds = 0,
+ [switch]$IncludeSystemProcesses
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Windows is required.' }
@@ -71,7 +72,26 @@ try {
    gpuCountersAvailable=($gpu.Count -gt 0);processes=$rows
    collectionMs=($clock.ElapsedMilliseconds-$sampleStartMs)
   }
-  $writer.WriteLine(($sample | ConvertTo-Json -Depth 6 -Compress))
+  if ($IncludeSystemProcesses) {
+   # Optional broader audit. No command lines, usernames, paths or window titles.
+   $allPerf = @(Try-Cim 'Win32_PerfFormattedData_PerfProc_Process' | Where-Object { $_ -and $_.IDProcess -gt 0 })
+   $cores = @(Try-Cim 'Win32_PerfFormattedData_PerfOS_Processor' | Where-Object { $_ })
+   $sample['systemAudit'] = [ordered]@{
+    processCountersAvailable=($allPerf.Count -gt 0)
+    topProcesses=@($allPerf | Sort-Object -Property WorkingSetPrivate -Descending | Select-Object -First 20 | ForEach-Object {
+     [ordered]@{pid=[int]$_.IDProcess;name=$_.Name;privateWorkingSetBytes=(Number-OrNull $_.WorkingSetPrivate);privateBytes=(Number-OrNull $_.PrivateBytes)}
+    })
+    totalProcessPrivateWorkingSetBytes=(Sum-Property $allPerf 'WorkingSetPrivate')
+    poolPagedBytes=(Number-OrNull $memory.PoolPagedBytes);poolNonpagedBytes=(Number-OrNull $memory.PoolNonpagedBytes)
+    standbyNormalBytes=(Number-OrNull $memory.StandbyCacheNormalPriorityBytes)
+    standbyReserveBytes=(Number-OrNull $memory.StandbyCacheReserveBytes)
+    standbyCoreBytes=(Number-OrNull $memory.StandbyCacheCoreBytes)
+    cpu=@($cores | ForEach-Object { [ordered]@{core=$_.Name;busyPercent=(Number-OrNull $_.PercentProcessorTime)} })
+    pageFileAllocatedBytes=$(if ($page.Count -gt 0) { $allocated=Sum-Property $page 'AllocatedBaseSize'; if ($null -ne $allocated) { $allocated*1048576 } else {$null} } else {$null})
+   }
+   $sample['collectionMs']=$clock.ElapsedMilliseconds-$sampleStartMs
+  }
+  $writer.WriteLine(($sample | ConvertTo-Json -Depth 8 -Compress))
   $sequence++
   $delay = [Math]::Max(0,($IntervalSeconds*1000)-($clock.ElapsedMilliseconds-$sampleStartMs))
   if ($delay -gt 0) { Start-Sleep -Milliseconds ([int]$delay) }
