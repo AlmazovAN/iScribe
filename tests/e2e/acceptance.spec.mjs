@@ -78,13 +78,14 @@ test('14m31s: committed windows survive refresh; resume once; all three real TXT
  await loadFixture(page);
  await add(page,'meeting-871s.wav');
  await row(page).getByRole('button',{name:'Начать',exact:true}).click();
- await expect(row(page).locator('.file-progress-metrics')).toContainText('3/35 (00:55 / 14:31)');
+ await expect(row(page).locator('.file-progress-metrics')).toContainText('2/35 (00:55 / 14:31)');
+ await expect(row(page).locator('.file-progress-metrics')).toContainText('Окно Whisper:3 / 35');
  await expect(row(page).locator('.file-progress-metrics')).toContainText('Time codes');
  await expect(row(page).locator('.file-progress-metrics')).toContainText('00:33 / 14:31');
  await expect(row(page).locator('.file-queue-status')).toContainText('Whisper small');
  await expect(row(page).locator('.file-progress-track, progress')).toHaveCount(0);
  await expect(row(page).locator('.file-info .file-queue-status')).toContainText('Whisper small');
- await expect(row(page).locator('.file-progress-metrics')).toContainText('Encoder:');
+ await expect(row(page).locator('.file-progress-metrics')).not.toContainText('Encoder:');
  await expect(page.getByRole('group',{name:'Режим отрисовки'})).toHaveCount(0);
  await expect(page.locator('.app')).toHaveAttribute('data-iscribe-render-mode','static');
  const before=(await snapshot(page))[0];
@@ -315,7 +316,8 @@ test('FIFO rows move above waiting records, allow removal, and schedule speaker 
  const names=()=>row(page).evaluateAll(nodes=>nodes.map(node=>node.getAttribute('aria-label')));
  const speakers=page.locator('.model.speakers');
  await file(records[2]).getByRole('button',{name:'Начать',exact:true}).click();
- await expect(file(records[2]).locator('.file-progress-metrics')).toContainText('2/3 (00:30 / 01:00)');
+ await expect(file(records[2]).locator('.file-progress-metrics')).toContainText('1/3 (00:30 / 01:00)');
+ await expect(file(records[2]).locator('.file-progress-metrics')).toContainText('Окно Whisper:2 / 3');
  await file(records[1]).getByRole('button',{name:'Начать',exact:true}).click();
  await file(records[3]).getByRole('button',{name:'Начать',exact:true}).click();
  expect(await names()).toEqual([records[2],records[1],records[3],records[0]]);

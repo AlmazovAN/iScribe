@@ -14,6 +14,7 @@ export type TraceCode=
  'stream-recovery-start'|'stream-reopen-ready'|'stream-recovered'|'stream-recovery-stop'|
  'stream-read-start'|'stream-samples'|'stream-read-end'|'stream-resample-start'|'stream-resample-end'|'stream-pcm-check-start'|'stream-pcm-check-end'|'checkpoint-start'|
  'window-start'|'window-attempt'|'window-result'|'window-error'|'window-retry'|
+ 'window-pcm-ready'|'window-dispatch'|'visibility-change'|
  'decoder-slow-sustained'|'decoder-speed-restart-ready'|'decoder-speed-restart-skipped'|'decoder-speed-restart-error'|
  'checkpoint-committed'|'checkpoint-error'|'speaker-start'|'speaker-result'|'speaker-alignment'|'speaker-error'|
  'job-complete'|'job-error'|'job-cancelled';
@@ -29,6 +30,11 @@ export type TraceEvent={
  window?:number;
  totalWindows?:number;
  attempt?:number;
+ workerGeneration?:number;
+ queuedAt?:number;
+ pcmReadyAt?:number;
+ pcmWaitMs?:number;
+ visibility?:DocumentVisibilityState;
  startSample?:number;
  endSample?:number;
  pcmSamples?:number;
@@ -64,6 +70,7 @@ export type TraceEvent={
  uncovered?:number;
  boundaryMatches?:number;
  errorKind?:TraceErrorKind;
+ recoveryReason?:TraceErrorKind|'gpu-device-lost'|'resource';
 };
 export const MAX_TRACE_EVENTS=4096;
 export function appendTrace(events:readonly TraceEvent[]|undefined,event:TraceEvent):TraceEvent[]{

@@ -183,3 +183,7 @@ ENGINE-05: permanently static text-only progress; status/model moved above recor
 ENGINE-06 speaker-counter candidate: remove stage fraction and display final detected speaker cluster count, unknown while a speaker pass runs. Local tests pending.
 
 ENGINE-07: bounded proactive WebGPU recovery at committed window boundaries in maximum mode; same-provider cached-model restart, once per execution. Hardware acceptance pending; RTF target not yet achieved.
+
+## PARALLEL-01
+
+Последовательный кандидат уточняет показ сохранённых окон, позицию Whisper и счётчик временных меток. В отчёте видны готовность PCM, выдача окна, поколение worker, фиксация и wall-clock ASR. Доступен ограниченный эксперимент с глубиной предварительной подготовки 2 или 4 для потокового маршрута. Архитектура, данные исторического прогона и статус аппаратной приёмки приведены в [PARALLEL-01](performance/PARALLEL-01.md).

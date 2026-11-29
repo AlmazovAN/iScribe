@@ -254,4 +254,15 @@ Opt-in #backend-compare=1 runs the first four identical full-decoded windows on 
 
 - ENGINE-07: synthetic steady/slow/cold calls, missing evidence, visibility/generation transitions, one-restart budget, committed-checkpoint integration; full local CI and real hardware NOT TESTED at authoring.
 
+## PARALLEL-01
+
+| Проверка | Покрытие |
+|---|---|
+| Очередь PCM | FIFO, один производитель, лимит 2/4, запрет повторной выдачи, отмена и остановка после ошибки |
+| Последовательный диспетчер | Выдача и фиксация полного маршрута, готовность PCM, возобновление и монотонный прогресс по сохранённым окнам |
+| Диагностика | Раздельный wall-clock RTF и прежний RTF попыток, длительность измеренного хвоста задания, безопасный JSON |
+| Контрольная запись | Повторные реальные прогоны, ручная сверка таймкодов и говорящих, сравнение окон 14–19; статус в [PARALLEL-01](performance/PARALLEL-01.md) |
+
+Локально пройдены typecheck, lint, 18 сценариев Playwright E2E, 6 сценариев Playwright offline, сборки и обе проверки пакетов. Тест CI-06 проверяет точное совпадение байтов журнала до и после чтения. Это позволяет запускать проверку и в средах Windows PowerShell 5.1, где недоступен `Get-FileHash`.
+
 - ENGINE-06/07 local candidate 7e4a084: npm ci and TypeScript passed; ESLint exit 1, later checks not reached (sanitized diagnostic excludes lint rule/location). Removed unused mock parameter under typescript-eslint recommended rules; retained exact model-argument assertion and simplified speaker count narrowing. Revised candidate requires full local CI rerun; not yet verified.
