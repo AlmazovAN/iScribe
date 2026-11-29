@@ -1,12 +1,13 @@
 import {memo,useMemo} from 'react';
 import type {Job} from './jobs';
+import type {SpeakerOverlapProgress} from './jobRunner';
 import {usesStreamedAudio} from './audio';
 import {isRunning,audioWindows} from './jobs';
 import {checkpointProgress} from './recognitionProgress';
 import {validateSpeechPlan} from './speechSegmentation';
 import {formatTime} from './formatTranscript';
 import {queuePriority,type QueuePriority} from './queueManager';
-export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,onPreview,queuePosition,onPriority}:{job:Job;active:boolean;onStart:(id:string)=>void;onExport:(id:string,variant:'plain'|'time'|'speakers')=>void;onTrash:(id:string)=>void;onPreview:(id:string)=>void;queuePosition?:number;onPriority?:(id:string,priority:QueuePriority)=>void}){
+export const JobRow=memo(function JobRow({job,active,speakerOverlap,onStart,onExport,onTrash,onPreview,queuePosition,onPriority}:{job:Job;active:boolean;speakerOverlap?:SpeakerOverlapProgress;onStart:(id:string)=>void;onExport:(id:string,variant:'plain'|'time'|'speakers')=>void;onTrash:(id:string)=>void;onPreview:(id:string)=>void;queuePosition?:number;onPriority?:(id:string,priority:QueuePriority)=>void}){
  const queued=queuePosition!==undefined&&!active,running=isRunning(job.stage);
  const textSegments=job.volatileSegments??job.segments;
  const hasText=useMemo(()=>textSegments.some(s=>s.text.trim()),[textSegments]);
@@ -32,13 +33,14 @@ export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,on
  const timeline=(seconds:number)=>progress
   ?`${formatTime(seconds)} / ${formatTime(progress.totalSeconds)}`:'—';
  const timeCodeEnd=Math.min(progress?.seconds??0,lastTextEnd);
- const speakerPercent=job.stage==='speakers'?(job.percent===null?null:Math.max(0,Math.min(job.percent,100))):job.speakerSegments?100:0;
+ const overlap=active?speakerOverlap:undefined;
+ const speakerPercent=overlap?.state==='running'?overlap.percent:overlap?.state==='ready'?100:job.stage==='speakers'?(job.percent===null?null:Math.max(0,Math.min(job.percent,100))):job.speakerSegments?100:0;
  const speakerTime=progress&&speakerPercent!==null?progress.totalSeconds*speakerPercent/100:null;
  const detectedSpeakerCount=job.diagnostics?.speakerCount;
  const speakerCount=job.stage!=='speakers'&&job.speakerSegments&&typeof detectedSpeakerCount==='number'&&Number.isSafeInteger(detectedSpeakerCount)&&detectedSpeakerCount>=0?detectedSpeakerCount:'—';
  const percentText=(value:number|null)=>value===null||!Number.isFinite(value)?'—':Math.max(0,Math.min(100,value)).toLocaleString('ru-RU',{maximumFractionDigits:1})+'%';
  const speakerStatus=!job.params.diarize?'Отключено':streamed?'Недоступно в потоковом режиме':null;
- const detail=job.stage==='recognizing'?(job.error?'Восстановление Worker · повтор окна':null):
+ const detail=job.stage==='recognizing'?(job.error?'Восстановление Worker · повтор окна':overlap?.state==='running'?'Whisper + Speakers параллельно':overlap?.state==='ready'?'Speakers готов · ожидание текста':overlap?.state==='fallback'?'Speakers · последовательный резерв':null):
   queued&&job.status==='В очереди'?null:job.status;
  const trashLabel=(queuePosition!==undefined||active?'Убрать из очереди':'Удалить запись')+' · '+job.name;
  return <article className={'file-row '+(active?'active':'')} aria-label={job.name}>
@@ -56,7 +58,7 @@ export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,on
     <dt>Сохранено:</dt><dd title="Окна Whisper, записанные в контрольную точку">{progress?`${progress.completedWindows}/${progress.totalWindows} (${timeline(progress.seconds)})`:'—'} <span className="metric-percent">{percentText(progress?.percent??null)}</span></dd>
     {progress&&job.stage==='recognizing'&&progress.completedWindows<progress.totalWindows&&<><dt>Окно Whisper:</dt><dd>{currentWindow} / {progress.totalWindows}</dd></>}
     <dt>Time codes:</dt><dd title="Сохранённые текстовые фрагменты и позиция последней временной метки">{job.segments.length} фрагм. ({timeline(timeCodeEnd)})</dd>
-    <dt>Speakers:</dt><dd title="Число кластеров говорящих после завершения диаризации; до результата неизвестно. Время и процент во время работы — оценка по прогрессу стадий, не измеренная длительность обработанного аудио.">{speakerStatus??<>{speakerCount} ({speakerTime===null?'—':(job.stage==='speakers'&&speakerPercent!==null&&speakerPercent>0&&speakerPercent<100?'≈ ':'')+timeline(speakerTime)}) <span className="metric-percent">{percentText(speakerPercent)}</span></>}</dd>
+    <dt>Speakers:</dt><dd title="Число кластеров говорящих после завершения диаризации; до результата неизвестно. Время и процент во время работы — оценка по прогрессу стадий, не измеренная длительность обработанного аудио.">{speakerStatus??<>{speakerCount} ({speakerTime===null?'—':((job.stage==='speakers'||overlap?.state==='running')&&speakerPercent!==null&&speakerPercent>0&&speakerPercent<100?'≈ ':'')+timeline(speakerTime)}) <span className="metric-percent">{percentText(speakerPercent)}</span></>}</dd>
    </dl>}
    <small>{job.params.language}{job.backend?' · '+job.backend:''}{job.decoderIdentity?' · '+(job.decoderIdentity.kind==='ffmpeg'?'FFmpeg':job.decoderIdentity.route==='windowed'?'MediaBunny':'Web Audio'):''}{job.fullFrameRecoveryExpectedSamples!==undefined?' · восстановление кадров':''}{job.windowPlan?' · адаптивные окна':''}{!job.asrComplete&&hasText?' · промежуточный текст':''}</small>
   </div>

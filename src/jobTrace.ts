@@ -28,7 +28,7 @@ export type TraceCode=
  'window-pcm-ready'|'window-dispatch'|'visibility-change'|
  'decoder-slow-sustained'|'decoder-speed-restart-ready'|'decoder-speed-restart-skipped'|'decoder-speed-restart-error'|
  'checkpoint-committed'|'checkpoint-error'|'speaker-start'|'speaker-result'|'speaker-alignment'|'speaker-error'|
- 'speaker-overlap-decision'|'speaker-overlap-start'|'speaker-overlap-join'|'speaker-overlap-fallback'|
+ 'speaker-overlap-decision'|'speaker-overlap-start'|'speaker-overlap-join'|'speaker-overlap-fallback'|'speaker-overlap-stop'|
  'job-complete'|'job-error'|'job-cancelled'|'final-quality'|'final-readback-error';
 export type TraceErrorKind='worker'|'timeout'|'inference'|'network'|'storage'|'cancelled'|'invalid-audio'|'decoder'|'other';
 export type TraceBackend='webgpu'|'webnn'|'wasm'|'unknown';
@@ -107,6 +107,9 @@ export type TraceEvent={
  speakerTurnShape?:SpeakerTurnShape;
  overlapReason?:OverlapDecision;
  overlapHeadroomMiB?:number;
+ overlapHeadroomKnown?:boolean;
+ overlapStopReason?:'policy'|'asr-error'|'asr-restart'|'decoder-slowdown';
+ overlapMs?:number;
  errorKind?:TraceErrorKind;
  recoveryReason?:TraceErrorKind|'gpu-device-lost'|'resource';
 };
