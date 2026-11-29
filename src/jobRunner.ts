@@ -1131,7 +1131,7 @@ export class JobRunner{
     // WASM sessions are replaced only if their thread target changes.
     const policy=this.resources.policy();this.manager.resourcePolicy=policy;
     this.set({activeResourcePolicy:policy});
-    if(this.overlapRetirementFailed)throw new WorkerDisposalError();
+    if(this.overlapRetirementFailed||this.overlapManager?.resourceBlocked)throw new WorkerDisposalError();
     if(this.overlapManager&&(policy.effective!=='max'||this.manager.capabilities?.active!=='webgpu'))await this.stopSpeakerOverlap();
     this.bench(id,b=>({...b,resources:observeWindowPolicy(b.resources,policy)}));
     if(this.manager.needsWasmThreadRefresh?.()){
@@ -1420,12 +1420,13 @@ export class JobRunner{
  // It never writes JobStore or modifies the ASR manager. Only the main
  // runner consumes its result after the ASR checkpoint barrier.
  private async startSpeakerOverlap(id:string,audio:Float32Array,params:JobParams){
-  const job=this.job(id),hints=collectDeviceHints(),request=this.overlapOptions??this.overlapRequest;
+  const request=this.overlapOptions??this.overlapRequest;
+  if(!request.enabled)return;
+  const job=this.job(id),hints=collectDeviceHints();
   const decision=overlapAdmission({...request,deviceMemoryGiB:this.overlapOptions?this.overlapOptions.deviceMemoryGiB:hints.deviceMemoryGiB,
    logicalProcessors:this.overlapOptions?this.overlapOptions.logicalProcessors:hints.logicalProcessors,
    eligible:params.diarize&&params.model==='whisper-small'&&!this.alignmentEnabled&&!this.wordSpeakerEnabled&&!job.alignmentCheckpoint&&!job.wordSpeakerStats&&!job.windowPlan&&!job.recoveryLedger?.operations.diarization&&(job.recoveryLedger?.totalRecoveries??0)===0&&(job.benchmark?.resumedRuns??0)===0,
    maxMode:this.resources.policy().effective==='max',webgpu:this.manager.capabilities?.active==='webgpu',pcmBytes:audio.byteLength});
-  if(decision==='disabled')return;
   const fields={overlapHeadroomMiB:Number.isFinite(request.availableMiB)&&request.availableMiB>=0&&request.availableMiB<=1048576?request.availableMiB:undefined};
   if(decision!=='admitted'){this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:decision});return}
   const auxiliary=this.overlapOptions?.createManager()??new ModelManager();
@@ -1469,7 +1470,7 @@ export class JobRunner{
   this.perf(id,'speakerPass',result.elapsedMs);
   const pass=result.pass;
   if(pass)this.bench(id,b=>{const prev=b.speakerPerformance??emptySpeakerPerformance();return {...b,speakerPerformance:{...prev,passes:prev.passes+1,failedPasses:prev.failedPasses+(pass.status==='passed'?0:1),lastPass:{...pass,threads:{...pass.threads}}}}});
-  if(result.turns===null){this.traceEvent(id,'speaker-overlap-fallback','speaker',{elapsedMs:result.elapsedMs});return null}
+  if(result.turns===null){this.traceEvent(id,'speaker-overlap-fallback','speaker',{elapsedMs:result.elapsedMs});this.traceEvent(id,'speaker-error','speaker',{elapsedMs:result.elapsedMs,errorKind:'other'});return null}
   this.finishAttempt(id,'diarization');
   this.bench(id,b=>addBenchmarkTiming(b,'speakerMs',result.elapsedMs));
   this.traceEvent(id,'speaker-overlap-join','speaker',{elapsedMs:result.elapsedMs,segmentCount:result.turns.length});
