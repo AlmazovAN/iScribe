@@ -1,3 +1,4 @@
+import {deepStrictEqual} from 'node:assert';
 import {describe,expect,it} from 'vitest';
 import {CheckpointManager,CheckpointIntegrityError,decoderProfile,sourceFingerprint,type ArtifactStore} from './checkpointManager';
 
@@ -23,7 +24,7 @@ describe('PIPE-04 stage artifact integrity',()=>{
   const {store,manager}=make(),x=new Float32Array(1048577);x[1048575]=-.5;x[1048576]=.25;
   await manager.savePcm(full,x);expect(store.rows.size).toBe(3);
   const reopened=new CheckpointManager(store,'job','source');
-  expect(await reopened.loadPcm(full)).toEqual(x);
+  deepStrictEqual(await reopened.loadPcm(full),x);
   expect(await reopened.loadPcm(recovered)).toBeUndefined();
   expect(await new CheckpointManager(store,'job','different').loadPcm(full)).toBeUndefined();
   await expect(reopened.savePcm(full,x)).rejects.toBeInstanceOf(CheckpointIntegrityError);
@@ -35,7 +36,7 @@ describe('PIPE-04 stage artifact integrity',()=>{
   const {store,manager}=make(),x=new Float32Array(1048577);store.failAt=2;
   await expect(manager.savePcm(full,x)).rejects.toThrow('quota');
   expect(await manager.loadPcm(full)).toBeUndefined();
-  store.failAt=Infinity;await manager.savePcm(full,x);expect(await manager.loadPcm(full)).toEqual(x);
+  store.failAt=Infinity;await manager.savePcm(full,x);deepStrictEqual(await manager.loadPcm(full),x);
  });
  it('rejects missing chunks when the manifest exists',async()=>{
   const {store,manager}=make();await manager.savePcm(full,new Float32Array(8));
