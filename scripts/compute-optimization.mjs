@@ -115,7 +115,7 @@ export function computeOptimization(){
  const targets=new Set(['worker.js','diarize.js','clustering.js']),seen=new Set();
  return {name:'iscribe-d04-compute',enforce:'pre',
   transform(code,id){
-   const path=id.replaceAll('\\\\','/');
+   const path=id.replaceAll('\\','/');
    const match=path.match(/\/@yourdevice\/engine\/dist\/(worker\.js|diarize\.js|clustering\.js)$/);
    if(!match)return null;
    const file=match[1];seen.add(file);
