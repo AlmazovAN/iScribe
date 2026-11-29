@@ -28,14 +28,12 @@ export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,on
   ?Math.min(progress.completedWindows+1,progress.totalWindows):progress?.completedWindows;
  const timeline=(seconds:number)=>progress
   ?`${formatTime(seconds)} / ${formatTime(progress.totalSeconds)}`:'—';
- const timeCodeEnd=job.asrComplete?progress?.totalSeconds??0:Math.min(progress?.seconds??0,
-  lastTextEnd);
+ const timeCodeEnd=Math.min(progress?.seconds??0,lastTextEnd);
  const speakerPercent=job.stage==='speakers'?(job.percent===null?null:Math.max(0,Math.min(job.percent,100))):job.speakerSegments?100:0;
  const speakerTime=progress&&speakerPercent!==null?progress.totalSeconds*speakerPercent/100:null;
  const detectedSpeakerCount=job.diagnostics?.speakerCount;
  const speakerCount=job.stage!=='speakers'&&job.speakerSegments&&typeof detectedSpeakerCount==='number'&&Number.isSafeInteger(detectedSpeakerCount)&&detectedSpeakerCount>=0?detectedSpeakerCount:'—';
  const percentText=(value:number|null)=>value===null||!Number.isFinite(value)?'—':Math.max(0,Math.min(100,value)).toLocaleString('ru-RU',{maximumFractionDigits:1})+'%';
- const timeCodePercent=progress?(job.asrComplete?100:progress.totalSeconds?timeCodeEnd/progress.totalSeconds*100:0):null;
  const speakerStatus=!job.params.diarize?'Отключено':streamed?'Недоступно в потоковом режиме':null;
  const detail=job.stage==='recognizing'?(job.error?'Восстановление Worker · повтор окна':null):
   queued&&job.status==='В очереди'?null:job.status;
@@ -51,9 +49,9 @@ export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,on
    <button className="file-title" onClick={()=>onPreview(job.id)} title="Выбрать запись для диагностики">{job.name}</button><small>{validDuration?`${Math.floor(duration/60)} мин ${Math.floor(duration%60)} с`:'Длительность уточняется'} · {(job.size/1024/1024).toLocaleString('ru-RU',{maximumFractionDigits:1})} МБ{streamed?' · потоковый режим':''}</small></div></div>
   <div className="file-state">
    {hasMeter&&<dl className="file-progress-metrics">
-    <dt>Encoder:</dt><dd title="Гарантированно завершённые окна Encoder по сохранённым ASR-контрольным точкам; отдельный прогресс внутри окна недоступен">{progress?`${progress.completedWindows}/${progress.totalWindows} (${timeline(progress.seconds)})`:'—'} <span className="metric-percent">{percentText(progress?.percent??null)}</span></dd>
-    <dt>Whisper:</dt><dd title="Текущее окно; время и процент только по сохранённым контрольным точкам">{progress?`${currentWindow}/${progress.totalWindows} (${timeline(progress.seconds)})`:'—'} <span className="metric-percent">{percentText(progress?.percent??null)}</span></dd>
-    <dt>Time codes:</dt><dd title="Число сохранённых текстовых сегментов; итоговое число неизвестно до завершения ASR. Процент по позиции последней временной метки, после ASR — 100%.">{job.segments.length}/{job.asrComplete?job.segments.length:'—'} ({timeline(timeCodeEnd)}) <span className="metric-percent">{percentText(timeCodePercent)}</span></dd>
+    <dt>Сохранено:</dt><dd title="Окна Whisper, записанные в контрольную точку">{progress?`${progress.completedWindows}/${progress.totalWindows} (${timeline(progress.seconds)})`:'—'} <span className="metric-percent">{percentText(progress?.percent??null)}</span></dd>
+    {progress&&job.stage==='recognizing'&&progress.completedWindows<progress.totalWindows&&<><dt>Окно Whisper:</dt><dd>{currentWindow} / {progress.totalWindows}</dd></>}
+    <dt>Time codes:</dt><dd title="Сохранённые текстовые фрагменты и позиция последней временной метки">{job.segments.length} фрагм. ({timeline(timeCodeEnd)})</dd>
     <dt>Speakers:</dt><dd title="Число кластеров говорящих после завершения диаризации; до результата неизвестно. Время и процент во время работы — оценка по прогрессу стадий, не измеренная длительность обработанного аудио.">{speakerStatus??<>{speakerCount} ({speakerTime===null?'—':(job.stage==='speakers'&&speakerPercent!==null&&speakerPercent>0&&speakerPercent<100?'≈ ':'')+timeline(speakerTime)}) <span className="metric-percent">{percentText(speakerPercent)}</span></>}</dd>
    </dl>}
    <small>{job.params.language}{job.backend?' · '+job.backend:''}{job.decoderIdentity?' · '+(job.decoderIdentity.kind==='ffmpeg'?'FFmpeg':job.decoderIdentity.route==='windowed'?'MediaBunny':'Web Audio'):''}{job.fullFrameRecoveryExpectedSamples!==undefined?' · восстановление кадров':''}{!job.asrComplete&&hasText?' · промежуточный текст':''}</small>

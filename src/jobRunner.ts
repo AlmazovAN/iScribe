@@ -12,7 +12,7 @@ import {inspectDecodedPcm,AudioValidationError,type AudioInspectionReport} from 
 import {JobStore} from './jobStore';
 import {createJob,audioWindows,absoluteSegments,recoverJob,type Job,type JobParams} from './jobs';
 import {createFailureDiagnostic,consumePageExit} from './jobDiagnostics';
-import {appendTrace,diagnosticReport,downloadDiagnosticJson,traceBackend,traceErrorKind,traceHeapBytes,type StreamStage,type TraceCode,type TracePhase,type TraceEvent} from './jobTrace';
+import {appendTrace,diagnosticReport,downloadDiagnosticJson,MAX_TRACE_EVENTS,traceBackend,traceErrorKind,traceHeapBytes,type StreamStage,type TraceCode,type TracePhase,type TraceEvent} from './jobTrace';
 import {checkpointProgress,checkpointLabel,currentWindowLabel,type AudioWindow} from './recognitionProgress';
 import {MAX_ASR_WINDOW_ATTEMPTS,shouldRetryAsrWindow,preferWasmAfterFailure,reserveStreamRecovery,STREAM_SUBWINDOW_SAMPLES,DEFAULT_STREAM_ROTATE_WINDOWS} from './ml/recoveryPolicy';
 import {DEFAULT_ASR_IDLE_MS,DEFAULT_STREAM_OPEN_IDLE_MS,DEFAULT_STREAM_DECODE_IDLE_MS,DEFAULT_STREAM_RESAMPLE_IDLE_MS,DEFAULT_STREAM_PCM_IDLE_MS,StreamDecodeStalledError,withActivityWatchdog} from './ml/activityWatchdog';
@@ -662,6 +662,7 @@ export class JobRunner{
   this.bench(id,b=>addBenchmarkTiming(b,'decodeMs',benchmarkNow()-decodeStarted));
   this.traceEvent(id,'audio-ready','audio',{elapsedMs:Date.now()-audioStarted,pcmSamples:audio.length,decoderId:streamed?audio.decoderId:undefined});
   if(!streamed)await this.inspectPcm(id,audio,this.abort!.signal);this.check();
+  const fullPcmReadyAt=streamed?undefined:Date.now();
   this.set({operation:'Подготовка модели'});
   const params={...this.job(id).params};
   if(!this.job(id).asrComplete){
@@ -697,8 +698,26 @@ export class JobRunner{
    this.patch(id,{stage:'recognizing',status:checkpointLabel(initial),percent:initial.percent,backend:this.manager.capabilities?.active??this.state.backend});
    let previousAttemptEnd:number|undefined,previousInferenceMs=0;
    const decoderGuard=new DecoderStabilityGuard();
-   let pipeline=session?new AudioPipeline<PreparedStreamWindow>(this.abort!.signal):undefined;
+   const signal=this.abort!.signal;
+   const requestedPrefetch=typeof location==='undefined'?null:new URLSearchParams(location.hash.slice(1)).get('pcm-prefetch');
+   const newPipeline=()=>new AudioPipeline<PreparedStreamWindow>(signal,requestedPrefetch==='4'?4:2);
+   let pipeline=session?newPipeline():undefined;
    const payloadPool=new AsrPayloadPool();
+   let asrWallBoundary:number|undefined;
+   const doc=typeof document==='undefined'?undefined:document;
+   const visibilityEvents:TraceEvent[]=[];
+   let visibilityCount=0;
+   const observeVisibility=()=>{
+    if(!doc||visibilityCount>=64)return;
+    visibilityCount++;
+    visibilityEvents.push({at:Date.now(),code:'visibility-change',phase:'asr',visibility:doc.visibilityState});
+   };
+   const flushVisibility=()=>{
+    if(!visibilityEvents.length)return;
+    const trace=[...(this.job(id).trace??[]),...visibilityEvents.splice(0)].sort((a,b)=>a.at-b.at);
+    this.patch(id,{trace:trace.slice(-MAX_TRACE_EVENTS)});
+   };
+   observeVisibility();doc?.addEventListener('visibilitychange',observeVisibility);
    try{for(let index=initial.completedWindows;index<windows.length;index++){
     this.check();const window=windows[index];
     // Apply the chosen profile only before a new, uncommitted window.
@@ -725,15 +744,19 @@ export class JobRunner{
      this.check();
     }
     if(session)await this.rotateStreamIfNeeded(id,session,file,index,windows.length);
-    this.patch(id,{status:currentWindowLabel(windows,index)+' · сохранено '+index+' / '+windows.length+' окон · backend: '+(this.manager.capabilities?.active??this.state.backend),percent:checkpointProgress(windows,index).percent});
+    this.patch(id,{status:currentWindowLabel(windows,index)+' · backend: '+(this.manager.capabilities?.active??this.state.backend),percent:checkpointProgress(windows,index).percent});
     // Retry only the current uncommitted window. Previous windows must not
     // be appended again, and checkpoints remain unchanged until commit().
     this.traceEvent(id,'window-start','asr',{window:index+1,totalWindows:windows.length,startSample:window.start,endSample:window.end,pcmSamples:window.end-window.start,committedWindows:this.job(id).nextWindow,backend:traceBackend(this.manager.capabilities?.active??this.state.backend)});
     let pcm:Float32Array;
+    const pcmRequested=benchmarkNow();
+    let queuedAt:number|undefined,pcmReadyAt=fullPcmReadyAt,pcmWaitMs=0;
     if(session&&pipeline){
-     const waitStarted=benchmarkNow(),prefetched=await pipeline.take(index);this.check();
+     const prefetched=await pipeline.take(index);this.check();
      if(prefetched){
-      const waitMs=benchmarkNow()-waitStarted;
+      const waitMs=benchmarkNow()-pcmRequested;
+      pcmWaitMs=waitMs;
+      queuedAt=prefetched.queuedAt;
       this.perf(id,'prefetchWait',waitMs);
       this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...b,audioPipeline:{...prev,
        consumed:prev.consumed+(prefetched.result.ok?1:0),readyHits:prev.readyHits+(prefetched.ready&&prefetched.result.ok?1:0),
@@ -743,6 +766,7 @@ export class JobRunner{
        if(prepared.decoderId!==session.audio.decoderId)throw new Error('Устаревший буфер декодера.');
        this.resources.observePrefetch(prefetched.ready,waitMs);
        pcm=prepared.pcm;
+       pcmReadyAt=prefetched.readyAt??undefined;
        const fields={window:index+1,totalWindows:windows.length,startSample:window.start,endSample:window.end,decoderId:prepared.decoderId,attempt:1,committedWindows:this.job(id).nextWindow,strategy:'whole' as const};
        this.traceEvent(id,'stream-read-start','audio',{...fields,streamStage:'decode'});
        for(const event of prepared.events){
@@ -763,24 +787,29 @@ export class JobRunner{
        pcm=(await this.readRecoverableStreamWindow(id,session,file,window,index,windows.length,{error:prefetched.result.error})).pcm;
        // Recovery replaced the decoder. Restart bounded lookahead only after
        // the foreground read succeeds; no stale PCM crosses decoder identities.
-       pipeline=new AudioPipeline<PreparedStreamWindow>(this.abort!.signal);
+       pipeline=newPipeline();
       }
      }else pcm=(await this.readRecoverableStreamWindow(id,session,file,window,index,windows.length)).pcm;
     }else if(audio instanceof Float32Array)pcm=audio.subarray(window.start,window.end);
     else throw new Error('Потоковый декодер недоступен.');
+    if(streamed&&pcmReadyAt===undefined){pcmReadyAt=Date.now();pcmWaitMs=benchmarkNow()-pcmRequested}
+    this.traceEvent(id,'window-pcm-ready','audio',{window:index+1,totalWindows:windows.length,queuedAt,pcmReadyAt,pcmWaitMs});
     this.set({operation:'Распознавание'});
-    this.patch(id,{status:currentWindowLabel(windows,index)+' · сохранено '+index+' / '+windows.length+' окон · backend: '+(this.manager.capabilities?.active??this.state.backend)});
     let result:TranscriptSegment[]|undefined,successfulAttemptMs=0;
     for(let attempt=1;attempt<=MAX_ASR_WINDOW_ATTEMPTS;attempt++){
      this.check();
-     this.traceEvent(id,'window-attempt','asr',{window:index+1,totalWindows:windows.length,attempt,backend:traceBackend(this.manager.capabilities?.active??this.state.backend)});
+     const workerGeneration=this.manager.lifecycle?.generation;
+     this.traceEvent(id,'window-attempt','asr',{window:index+1,totalWindows:windows.length,attempt,workerGeneration,backend:traceBackend(this.manager.capabilities?.active??this.state.backend)});
      // Start only read-only lookahead; it cannot commit or reserve retries.
      // Overlap preparation with the mandatory metadata transaction as well as ASR.
      let prefetchScheduledAt:number|undefined;
      if(attempt===1&&session&&pipeline&&!this.manager.forceSingleWasmThread){
-      // Never read beyond the next mandatory decoder rotation. At most
-      // two queued windows, one producer, one active inference.
-      const depth=Math.max(0,Math.min(policy.targetPrefetchWindows,windows.length-index-1,this.streamRotateWindows-session.windows-1));
+      // Keep experiments inside the existing recovery and memory eligibility.
+      const pcmTarget=policy.effective==='max'&&policy.targetPrefetchWindows>0
+       ?requestedPrefetch==='4'?4:requestedPrefetch==='2'?2:policy.targetPrefetchWindows
+       :policy.targetPrefetchWindows;
+      // Never read beyond the next mandatory decoder rotation.
+      const depth=Math.max(0,Math.min(pcmTarget,windows.length-index-1,this.streamRotateWindows-session.windows-1));
       const decoder=session.audio;
       const added=pipeline.fill(index+1,depth,(next,signal)=>prepareStreamWindow(decoder,windows[next],next,signal,{decode:this.streamDecodeIdleMs,resample:this.streamResampleIdleMs,pcm:this.streamPcmIdleMs}));
       if(added){
@@ -791,6 +820,7 @@ export class JobRunner{
      }
      // Save the in-flight window metadata before invoking the Worker.
      // A tab crash can then be diagnosed without claiming a committed result.
+     flushVisibility();
      await this.timedMetadata(id);this.check();
      if(prefetchScheduledAt!==undefined){
       const leadMs=Math.max(0,benchmarkNow()-prefetchScheduledAt);
@@ -809,7 +839,9 @@ export class JobRunner{
         const copyStarted=benchmarkNow();const {payload,reused}=payloadPool.acquire(pcm);dispatched=payload;
         this.perf(id,'pcmCopy',benchmarkNow()-copyStarted);
         this.bench(id,b=>({...b,memory:observePayload(b.memory,reused,payload.byteLength)}));
+        this.traceEvent(id,'window-dispatch','asr',{window:index+1,totalWindows:windows.length,attempt,workerGeneration,backend:traceBackend(attemptBackend)});
         const dispatchStarted=benchmarkNow();
+        asrWallBoundary??=dispatchStarted;
         try{return this.manager.transcribe(payload,false,()=>{},params.language)}finally{this.perf(id,'asrHostDispatch',benchmarkNow()-dispatchStarted)}
        },{
         timeoutMs:this.asrIdleMs,pollMs:Math.min(1000,Math.max(5,this.asrIdleMs/4)),signal:this.abort!.signal,
@@ -823,7 +855,7 @@ export class JobRunner{
       const gpuProfile=this.manager.lastGpuProfile;
       if(gpuProfile)this.bench(id,b=>({...b,profiler:{...(b.profiler??emptyPerformanceProfile()),gpuProfile:mergeGpuProfile(b.profiler?.gpuProfile,gpuProfile.sample,index+1)}}));
       this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',successfulAttemptMs),attempts:b.attempts+1}));
-      this.traceEvent(id,'window-result','asr',{window:index+1,totalWindows:windows.length,attempt,elapsedMs:Date.now()-attemptStarted,segmentCount:result.length,backend:traceBackend(this.manager.capabilities?.active??this.state.backend)});
+      this.traceEvent(id,'window-result','asr',{window:index+1,totalWindows:windows.length,attempt,workerGeneration,elapsedMs:Date.now()-attemptStarted,segmentCount:result.length,backend:traceBackend(attemptBackend)});
       break;
      }catch(error){
       // A timed-out or rejected request may still own its dispatch buffer.
@@ -831,16 +863,19 @@ export class JobRunner{
       payloadPool.clear();dispatched=undefined;
       const elapsed=benchmarkNow()-attemptMeasured;
       this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',elapsed),attempts:b.attempts+1,failedAttempts:b.failedAttempts+1}));
-      this.traceEvent(id,'window-error','asr',{window:index+1,totalWindows:windows.length,attempt,elapsedMs:Date.now()-attemptStarted,errorKind:traceErrorKind(error),backend:traceBackend(attemptBackend)});
+      this.traceEvent(id,'window-error','asr',{window:index+1,totalWindows:windows.length,attempt,workerGeneration,elapsedMs:Date.now()-attemptStarted,errorKind:traceErrorKind(error),backend:traceBackend(attemptBackend)});
       this.check();
       this.backendPolicy.invalidate(params.model,params.language,attemptBackend);
       if(!shouldRetryAsrWindow(error,attempt))throw error;
-      if(resourceFailure(error)||traceErrorKind(error)==='worker'||(typeof error==='object'&&error!==null&&'code' in error&&(error.code==='gpu-device-lost'||error.code==='webgpu-device-lost')))this.resources.restrictAfterRecovery();
+      const errorKind=traceErrorKind(error);
+      const deviceLost=typeof error==='object'&&error!==null&&'code' in error&&(error.code==='gpu-device-lost'||error.code==='webgpu-device-lost');
+      const resourceError=resourceFailure(error);
+      if(resourceError||errorKind==='worker'||deviceLost)this.resources.restrictAfterRecovery();
       const next=attempt+1,wasmOnly=preferWasmAfterFailure(attemptBackend);
       // A retry never increases compute pressure, and the rest of this run
       // stays at one WASM thread even when the user selects maximum.
       if(wasmOnly)this.manager.forceSingleWasmThread=true;
-      this.traceEvent(id,'window-retry','asr',{window:index+1,totalWindows:windows.length,attempt:next,backend:traceBackend(attemptBackend)});
+      this.traceEvent(id,'window-retry','asr',{window:index+1,totalWindows:windows.length,attempt:next,backend:traceBackend(attemptBackend),recoveryReason:deviceLost?'gpu-device-lost':resourceError?'resource':errorKind});
       this.patch(id,{status:`Ошибка окна ${index+1}/${windows.length} · восстановление Worker · попытка ${next}/${MAX_ASR_WINDOW_ATTEMPTS} · ${checkpointLabel(checkpointProgress(windows,index))}`,error:message(error)});
       // Throw on failed reinit instead of silently continuing on an unknown
       // backend. Explicit cancellation aborts before starting another window.
@@ -861,12 +896,15 @@ export class JobRunner{
      // The previous durable in-flight attempt remains available on crash.
      this.storageUi(id,'deferredMetadataWrites');this.check();
     }
+    flushVisibility();
     const checkpointStarted=benchmarkNow();
     await this.commit(id,{segments,nextWindow:index+1,percent:after.percent,status:checkpointLabel(after)},segments);
     if(session)session.windows++;
-    const checkpointMs=benchmarkNow()-checkpointStarted;
+    const committedAt=benchmarkNow(),checkpointMs=committedAt-checkpointStarted;
     const uniqueAudioSeconds=(window.end-(index===0?window.start:windows[index-1].end))/16000;
-    this.bench(id,b=>recordWindowCommit(b,index+1,successfulAttemptMs,checkpointMs,uniqueAudioSeconds));
+    const wallDeltaMs=asrWallBoundary===undefined?undefined:committedAt-asrWallBoundary;
+    asrWallBoundary=committedAt;
+    this.bench(id,b=>recordWindowCommit(b,index+1,successfulAttemptMs,checkpointMs,uniqueAudioSeconds,wallDeltaMs));
     previousInferenceMs=successfulAttemptMs;
     this.traceEvent(id,'checkpoint-committed','checkpoint',{window:index+1,totalWindows:windows.length,committedWindows:index+1,elapsedMs:checkpointMs});
     this.check();
@@ -898,7 +936,11 @@ export class JobRunner{
      previousAttemptEnd=undefined; // Restart cost is accounted separately.
      await this.persist(id);this.check();
     }
-   }}finally{payloadPool.clear();await pipeline?.dispose()}
+   }}finally{
+    doc?.removeEventListener('visibilitychange',observeVisibility);
+    flushVisibility();
+    payloadPool.clear();await pipeline?.dispose();
+   }
    if(!this.job(id).segments.some(s=>s.text.trim()))throw new Error('Распознанного текста нет. Проверьте запись.');
    await this.commit(id,{asrComplete:true,percent:100,status:'Текст готов и сохранён'});this.check();
   }

@@ -70,7 +70,13 @@ it('ignores 30-second engine percentages and reports committed progress for the 
  expect(observed[1].status).toContain('окно 2/3');
  expect(observed[2].status).toContain('окно 3/3');
  expect(observed.map(x=>x.percent)).toEqual([0,50,55/60*100]);
- expect(runner.snapshot().jobs.find(j=>j.id===id)!.percent).toBe(100);
+ const job=runner.snapshot().jobs.find(j=>j.id===id)!;
+ expect(job.percent).toBe(100);
+ for(const code of ['window-pcm-ready','window-dispatch','window-result','checkpoint-committed']){
+  expect(job.trace?.filter(e=>e.code===code).map(e=>e.window)).toEqual([1,2,3]);
+ }
+ expect(job.trace?.filter(e=>e.code==='window-pcm-ready')).toEqual(Array.from({length:3},()=>expect.objectContaining({pcmReadyAt:expect.any(Number),pcmWaitMs:0})));
+ expect(job.benchmark?.asrWallAudioSeconds).toBe(60);
 });
 it('never advances a checkpoint when its IndexedDB transaction fails',async()=>{
  const {runner,store,fake}=setup();await runner.init();

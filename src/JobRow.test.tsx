@@ -10,7 +10,7 @@ it('keeps both text exports enabled while speaker processing is running',()=>{
  const html=renderToStaticMarkup(<JobRow job={job} active onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}} onPreview={()=>{}}/>);
  expect(html).toContain('— (≈ 00:30 / 01:00)');
  expect(html).not.toContain('<progress');expect(html).not.toContain('file-progress-track');
- expect(html).toContain('Encoder:');expect(html).toContain('50%');
+ expect(html).toContain('Сохранено:');expect(html).not.toContain('Encoder:');expect(html).toContain('50%');
  expect(html.indexOf('file-queue-status')).toBeLessThan(html.indexOf('file-title'));
  expect(html).toContain('>Скачать TXT</button>');expect(html).toContain('>TXT + time</button>');expect(html).toContain('<button disabled="">TXT + time + speaker');
  expect(html).not.toContain('<button disabled="">Скачать TXT');expect(html).not.toContain('<button disabled="">TXT + time</button>');
@@ -42,7 +42,7 @@ it('does not create an unsafe window plan when metadata claims more than one hou
 it('shows actual saved counts and no invented total or completion for pending work',()=>{
  const j=createJob(new File(['a'],'meeting.wav'),{model:'whisper-small',language:'ru',diarize:true});
  const html=renderToStaticMarkup(<JobRow job={{...j,duration:60,stage:'recognizing',nextWindow:1,segments:[{start:0,end:10,text:'saved'}]}} active queuePosition={1} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}} onPreview={()=>{}}/>);
- expect(html).toContain('1/3 (00:30 / 01:00)');expect(html).toContain('2/3 (00:30 / 01:00)');expect(html).toContain('1/— (00:10 / 01:00)');expect(html).toContain('— (00:00 / 01:00)');expect(html).not.toContain('<progress');
+ expect(html).toContain('1/3 (00:30 / 01:00)');expect(html).toContain('Окно Whisper:</dt><dd>2 / 3');expect(html).toContain('1 фрагм. (00:10 / 01:00)');expect(html).toContain('— (00:00 / 01:00)');expect(html).not.toContain('<progress');
 });
 
 it('shows the detected speaker cluster count only after diarization returns',()=>{

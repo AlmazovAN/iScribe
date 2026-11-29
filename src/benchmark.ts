@@ -32,6 +32,8 @@ export type JobBenchmark={
  pcmCheckMs:number;
  modelInitMs:number;
  asrAttemptMs:number;
+ asrWallMs?:number;
+ asrWallAudioSeconds?:number;
  checkpointMs:number;
  speakerMs:number;
  runMs:number;
@@ -64,7 +66,7 @@ export function addBenchmarkTiming(b:JobBenchmark,key:BenchmarkTimingKey,ms:numb
  return {...b,[key]:b[key]+positiveElapsed(ms)};
 }
 export function recordWindowCommit(
- b:JobBenchmark,window:number,inferenceMs:number,checkpointMs:number,uniqueAudioSeconds:number
+ b:JobBenchmark,window:number,inferenceMs:number,checkpointMs:number,uniqueAudioSeconds:number,wallDeltaMs?:number
 ):JobBenchmark{
  if(!Number.isSafeInteger(window)||window<1||!Number.isFinite(uniqueAudioSeconds)||uniqueAudioSeconds<=0)
   throw new Error('Некорректные параметры бенчмарка окна.');
@@ -72,6 +74,8 @@ export function recordWindowCommit(
   checkpointMs:positiveElapsed(checkpointMs),uniqueAudioSeconds};
  return {...b,committedWindows:b.committedWindows+1,
   uniqueAudioSeconds:b.uniqueAudioSeconds+uniqueAudioSeconds,
+  ...(wallDeltaMs===undefined?{}:{asrWallMs:(b.asrWallMs??0)+positiveElapsed(wallDeltaMs),
+   asrWallAudioSeconds:(b.asrWallAudioSeconds??0)+uniqueAudioSeconds}),
   checkpointMs:b.checkpointMs+sample.checkpointMs,
   windowTimings:[...b.windowTimings,sample].slice(-MAX_BENCH_WINDOW_TIMINGS)};
 }
@@ -122,6 +126,9 @@ export function benchmarkReport(job:Job){
   checkpointWindowMs:{count:checkpoint.length,p50:round(percentile(checkpoint,.5)),
    p95:round(percentile(checkpoint,.95)),max:round(checkpoint.at(-1)??null)},
   asrRtf:round(rtf,4),
+  asrWallMs:round(b.asrWallMs??null),
+  asrWallAudioSeconds:round(b.asrWallAudioSeconds??null,5),
+  asrWallRtf:round(b.asrWallMs!==undefined&&b.asrWallAudioSeconds?b.asrWallMs/(b.asrWallAudioSeconds*1000):null,4),
   measuredRunRtf:round(b.uniqueAudioSeconds>0&&b.runMs>0?b.runMs/(b.uniqueAudioSeconds*1000):null,4),
   performanceProfiler:performanceReport(b.profiler),
   resourceManagement:resourceReport(b.resources,Boolean(b.wasmThreads&&b.wasmThreads.attempts>b.wasmThreads.unconfirmed),Boolean(b.audioPipeline?.scheduled)),
@@ -143,6 +150,7 @@ export function benchmarkReport(job:Job){
   })),
   limitations:[
    'RTF is ASR attempt time divided by newly committed unique audio seconds; failed attempts increase numerator.',
+   'ASR wall time runs from the first dispatch to the latest commit in each run and includes inter-window work. Initial model load and uncommitted tails are excluded.',
    'Measured run RTF uses recorded run wall time divided by measured unique committed audio; includes retries, speaker passes and resumed runs, not unmeasured historical work.',
    'The stage timings are cumulative across resumed runs, not a precise CPU or full-system memory profile.',
    'This report alone does not establish quality, accuracy or real hardware benchmark acceptance.'

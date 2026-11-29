@@ -1,8 +1,8 @@
-// Bounded lookahead. Only one producer read is in flight, even when two
-// windows are queued. No producer callback may change job state or storage.
+// Bounded lookahead with one producer read in flight.
+// The producer does not change job state or storage.
 export type PrefetchResult<T>={ok:true;value:T}|{ok:false;error:unknown};
-type Slot<T>={ready:boolean;result:Promise<PrefetchResult<T>>};
-export const MAX_PREFETCH_WINDOWS=2;
+type Slot<T>={queuedAt:number;readyAt:number|null;claimed:boolean;result:Promise<PrefetchResult<T>>};
+const DEFAULT_PREFETCH_LIMIT=2;
 export class AudioPipeline<T>{
  private slots=new Map<number,Slot<T>>();
  private tail:Promise<void>=Promise.resolve();
@@ -10,41 +10,43 @@ export class AudioPipeline<T>{
  private blocked=false;
  private closed=false;
  private readonly abort=()=>this.controller.abort();
- constructor(private readonly parent:AbortSignal){
+ constructor(private readonly parent:AbortSignal,private readonly limit:2|4=DEFAULT_PREFETCH_LIMIT){
   if(parent.aborted)this.abort();else parent.addEventListener('abort',this.abort,{once:true});
  }
  get size(){return this.slots.size}
  fill(start:number,count:number,load:(index:number,signal:AbortSignal)=>Promise<T>):number{
   if(this.closed||this.blocked||this.controller.signal.aborted)return 0;
   let added=0;
-  const capacity=Math.max(0,Math.min(MAX_PREFETCH_WINDOWS,Math.floor(count)));
+  const capacity=Math.max(0,Math.min(this.limit,Math.floor(count)));
   for(let index=start;index<start+capacity;index++){
    if(this.slots.has(index))continue;
    if(this.slots.size>=capacity)break;
-   const slot:Slot<T>={ready:false,result:this.tail.then(async():Promise<PrefetchResult<T>>=>{
+   const slot:Slot<T>={queuedAt:Date.now(),readyAt:null,claimed:false,result:this.tail.then(async():Promise<PrefetchResult<T>>=>{
     try{
      if(this.blocked||this.closed)throw new Error('Предварительное чтение остановлено.');
      this.controller.signal.throwIfAborted();
      const value=await load(index,this.controller.signal);
      this.controller.signal.throwIfAborted();
+     slot.readyAt=Date.now();
      return {ok:true,value};
     }catch(error){this.blocked=true;return {ok:false,error}}
    })};
    this.slots.set(index,slot);added++;
-   this.tail=slot.result.then(()=>{slot.ready=true});
+   this.tail=slot.result.then(()=>undefined);
   }
   return added;
  }
- async take(index:number):Promise<{result:PrefetchResult<T>;ready:boolean}|undefined>{
+ async take(index:number):Promise<{result:PrefetchResult<T>;ready:boolean;queuedAt:number;readyAt:number|null}|undefined>{
   const slot=this.slots.get(index);
   if(!slot){
    if(this.slots.size)throw new Error('Нарушена последовательность буфера аудио.');
    return undefined;
   }
-  if(this.slots.keys().next().value!==index)throw new Error('Нарушена последовательность буфера аудио.');
-  const ready=slot.ready,result=await slot.result;
+  if(slot.claimed||this.slots.keys().next().value!==index)throw new Error('Нарушена последовательность буфера аудио.');
+  slot.claimed=true;
+  const ready=slot.readyAt!==null,result=await slot.result;
   this.slots.delete(index);
-  return {result,ready};
+  return {result,ready,queuedAt:slot.queuedAt,readyAt:slot.readyAt};
  }
  // No new reads after failure. Abort the pending watchdog, discard queued PCM
  // and wait for the bounded producer to settle before the caller closes input.
