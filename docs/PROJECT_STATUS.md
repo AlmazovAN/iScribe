@@ -179,3 +179,5 @@ Decoder per-call trace and optional session-run observations; diagnosis only. Re
 ### ENGINE-05 (candidate)
 
 ENGINE-05: permanently static text-only progress; status/model moved above recording title. Local ADLS and hardware acceptance pending.
+
+ENGINE-06 speaker-counter candidate: remove stage fraction and display final detected speaker cluster count, unknown while a speaker pass runs. Local tests pending.
