@@ -11,13 +11,47 @@ export function patchComputeWorker(source){
  // Host already owns the 30s/25s windows. Experimental no inner stride.
  // Never apply to a larger engine request or to other models/backends.
  let result=source.replaceAll(chunk,chunk+', ...(globalThis.__iscribeSingleChunk === true && activeModelId === "whisper-small" && activeDevice === "webgpu" && audio.length <= WINDOW_SECONDS * TARGET_SAMPLE_RATE ? { stride_length_s: 0 } : {})');
+ // The pinned diarization algorithm completes all segmentation before the
+ // first embedding. Do not retain both models or load the second unnecessarily.
+ const init='    const [segModel, segProcessor, embModel, embProcessor] = await withRetry';
+ const segRunner='    const runSegmentation = async (windowAudio) => {';
+ if(result.split(init).length!==2||result.split(segRunner).length!==2)throw new Error('D-04 speaker init anchors mismatch');
+ const start=result.indexOf(init),stop=result.indexOf(segRunner,start),block=result.slice(start,stop);
+ if(stop<start||!['DIARIZATION_SEG_REPO','DIARIZATION_EMB_REPO','progress_callback','Promise.all'].every(key=>block.includes(key)))throw new Error('D-04 unsupported model init');
+ const lazyInit=`    let segModel = await withRetry(() => AutoModelForAudioFrameClassification.from_pretrained(DIARIZATION_SEG_REPO, { device, dtype, progress_callback }));
+    let segProcessor;
+    try { segProcessor = await withRetry(() => AutoProcessor.from_pretrained(DIARIZATION_SEG_REPO)); }
+    catch (error) { await segModel.dispose(); throw error; }
+    let embModel = null, embProcessor = null, embeddingInit = null;
+    const ensureEmbedding = () => embeddingInit ??= (async () => {
+        if (segModel !== null) {
+            await segModel.dispose();
+            segModel = null;
+            segProcessor = null;
+        }
+        const model = await withRetry(() => AutoModel.from_pretrained(DIARIZATION_EMB_REPO, { device, dtype, progress_callback }));
+        try {
+            const processor = await withRetry(() => AutoProcessor.from_pretrained(DIARIZATION_EMB_REPO));
+            embModel = model;
+            embProcessor = processor;
+            return { model, processor };
+        } catch (error) { await model.dispose(); throw error; }
+    })();
+`;
+ result=result.slice(0,start)+lazyInit+result.slice(stop);
+ result=once(result,'        const inputs = await embProcessor(audio);','        await ensureEmbedding();\\n        const inputs = await embProcessor(audio);');
+ result=once(result,'        await Promise.all([segModel.dispose(), embModel.dispose()]);',`        const pending = [];
+        if (segModel !== null) pending.push(segModel.dispose());
+        if (embModel !== null) pending.push(embModel.dispose());
+        segModel = null; segProcessor = null; embModel = null; embProcessor = null; embeddingInit = null;
+        await Promise.all(pending);`);
  const embedding='    const runEmbedding = async (audio) => {';
  if(result.split(embedding).length!==2)throw new Error('D-04 embedding runner anchor mismatch');
  // Add a bounded, single-session batching method. The helper is installed in
  // the host worker before any speaker request and verifies numerical parity.
  const release='    diarizer = { runSegmentation, runEmbedding, release };';
  result=once(result,release,`    if (typeof globalThis.__iscribeAttachEmbeddingBatch === 'function') {
-        globalThis.__iscribeAttachEmbeddingBatch(runEmbedding, embProcessor, embModel);
+        globalThis.__iscribeAttachEmbeddingBatch(runEmbedding, async audio => (await ensureEmbedding()).processor(audio), async inputs => (await ensureEmbedding()).model(inputs));
     }
 `+release);
  // The original CPU runners own temporary tensors. Dispose only after the
@@ -62,6 +96,8 @@ export function patchComputeDiarize(source){
             onProgress?.(embeddings.length, plan.length);
         }
         await flush();
+        if (shouldAbort?.()) return [];
+        onProgress?.(embeddings.length, plan.length);
     } else {
 `+original+`    }
 `;
