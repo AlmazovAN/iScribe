@@ -15,7 +15,7 @@ export function releaseSpeakerTensors(...values:unknown[]){
    if(!item||typeof item!=='object'||seen.has(item))continue;
    seen.add(item);
    // Only dispose materialized CPU tensors after all required values are copied.
-   if(item instanceof Tensor&&(item.location==='cpu'||item.location==='cpu-pinned'))try{item.dispose()}catch{/* worker retirement is the final boundary */}
+   try{if(item instanceof Tensor&&(item.location==='cpu'||item.location==='cpu-pinned'))item.dispose()}catch{/* worker retirement is the final boundary */}
   }
  }
 }
