@@ -34,7 +34,8 @@ export function fastWhisperTimestamp(logits:Float32Array,ids:readonly (bigint|nu
  if(timestampMassWins(logits,begin))logits.fill(-Infinity,0,begin);
  return true;
 }
-export type EngineMetrics={encoderCalls:number;encoderMs:number;gpuEncoderOutputs:number;timestampFastCalls:number;decoderCalls?:number;decoderMs?:number;cacheGpuTensors?:number;cacheCpuTensors?:number};
+import {recordDecoderCall,type DecoderTrace} from './decoderTrace';
+export type EngineMetrics={decoderTrace?:DecoderTrace;encoderCalls:number;encoderMs:number;gpuEncoderOutputs:number;timestampFastCalls:number;decoderCalls?:number;decoderMs?:number;cacheGpuTensors?:number;cacheCpuTensors?:number};
 export const emptyEngineMetrics=():EngineMetrics=>({encoderCalls:0,encoderMs:0,gpuEncoderOutputs:0,timestampFastCalls:0});
 type TensorLike={location?:string;dispose?:()=>void};
 type WhisperModel=object;
@@ -61,6 +62,8 @@ export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,m
  const prepare=model._prepare_encoder_decoder_kwargs_for_generation,generate=model.generate;
  if(typeof original!=='function'||typeof prepare!=='function'||typeof generate!=='function')throw new Error('Unsupported Whisper tuning hooks');
  timestamp._call=function(ids,logits){
+  const trace=metrics()?.decoderTrace,started=trace?performance.now():0;
+  try{
   if(fastEnabled()&&ids.length===1){
    const data=(logits as {[index:number]:{data?:unknown}})[0]?.data;
    if(data instanceof Float32Array&&fastWhisperTimestamp(data,ids[0],this)){
@@ -69,12 +72,59 @@ export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,m
    }
   }
   return original.call(this,ids,logits);
+  }finally{if(trace){trace.timestampCalls++;trace.timestampMs+=performance.now()-started}}
+ };
+ // Optional, instance-local ONNX session hook. Unsupported session layout is
+ // reported as unavailable. Do not touch feeds, outputs, provider or GPU queues.
+ type SessionRun=(this:object,...args:unknown[])=>unknown;
+ type Session={run?:SessionRun};
+ type RunObservation={calls:number;ms:number};
+ const sessionObservers=new WeakMap<object,{current:RunObservation|null}>();
+ const lastEnd=new WeakMap<DecoderTrace,number>();
+ const attachSessions=(self:object,trace:DecoderTrace,observation:RunObservation)=>{
+  const attached:{current:RunObservation|null}[]=[];
+  try{
+   const sessions=(self as {sessions?:Record<string,unknown>}).sessions;
+   for(const [name,value] of Object.entries(sessions??{})){
+    if(!name.includes('decoder')||!value||typeof value!=='object')continue;
+    const session=value as Session;
+    if(typeof session.run!=='function')continue;
+    let observer=sessionObservers.get(session);
+    if(!observer){
+     const originalRun=session.run;
+     const state:{current:RunObservation|null}={current:null};
+     const wrapped:SessionRun=async function(...args){
+      const current=state.current;
+      if(!current)return originalRun.apply(this,args);
+      const started=performance.now();
+      try{return await originalRun.apply(this,args)}
+      finally{current.calls++;current.ms+=performance.now()-started}
+     };
+     try{session.run=wrapped}catch{continue}
+     if(session.run!==wrapped)continue;
+     observer=state;sessionObservers.set(session,state);
+    }
+    observer.current=observation;attached.push(observer);trace.sessionHookAvailable=true;
+   }
+  }catch{/* Unknown session layout: leave normal forward available. */}
+  return attached;
  };
  const forward=model.forward;
  if(typeof forward==='function')model.forward=async function(...args){
   const m=metrics();if(!m)return forward.apply(this,args);
-  const started=performance.now();const result=await forward.apply(this,args);
-  observeDecoderResult(m,result,performance.now()-started);return result;
+  const trace=m.decoderTrace,observation={calls:0,ms:0};
+  const attached=trace?attachSessions(this,trace,observation):[];
+  const started=performance.now(),previous=trace?lastEnd.get(trace):undefined;
+  const gpuBefore=m.cacheGpuTensors??0,cpuBefore=m.cacheCpuTensors??0;
+  try{
+   const result=await forward.apply(this,args),ended=performance.now();
+   observeDecoderResult(m,result,ended-started);
+   if(trace){
+    recordDecoderCall(trace,started,ended-started,observation.calls,observation.ms,previous===undefined?null:started-previous,(m.cacheGpuTensors??0)-gpuBefore,(m.cacheCpuTensors??0)-cpuBefore);
+    lastEnd.set(trace,ended);
+   }
+   return result;
+  }finally{for(const observer of attached)observer.current=null}
  };
  const owned=new WeakMap<object,TensorLike>();
  const release=(self:object)=>{

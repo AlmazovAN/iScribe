@@ -2,6 +2,7 @@ import {emptyGpuKernelSample,observeGpuKernel,type GpuKernelSample} from '../per
 import {compressedWasmFetch,validatedModelFetch,observedWhisperHttpFetch,offlineModelFetch} from './runtimeFetch';
 import {env,WhisperForConditionalGeneration,WhisperTimeStampLogitsProcessor} from '@huggingface/transformers';
 import {emptyEngineMetrics,installWhisperTuning} from '../performance/engineTuning';
+import {newDecoderTrace} from '../performance/decoderTrace';
 import {clampWasmRequest,localWasmThreadEnvironment,resolveWasmThreads} from '../performance/wasmThreads';
 import {preloadDiarizationModels,runSpeakerPass} from '@yourdevice/engine/worker';
 import wasmUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm?url';
@@ -18,6 +19,8 @@ env.experimental_useCrossOriginStorage=false;
 let gpuProfiling=false;
 let gpuSample:{id:number;value:GpuKernelSample}|null=null;
 let fastTimestamp=false;
+let lagTimer:ReturnType<typeof setInterval>|undefined;
+function stopLagTimer(){if(lagTimer!==undefined){clearInterval(lagTimer);lagTimer=undefined}}
 let tuningInstalled=false;
 function ensureTuning(){
  if(tuningInstalled)return;
@@ -69,10 +72,17 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
   }
   if(data.type==='iscribe:gpu-profile-begin'&&'id' in data&&typeof data.id==='number'){
    ensureTuning();fastTimestamp='fastTimestamp' in data&&data.fastTimestamp===true;
-   gpuSample={id:data.id,value:{...emptyGpuKernelSample(),...(tuningInstalled?{engine:emptyEngineMetrics()}:{})}};return;
+   stopLagTimer();
+   const trace=newDecoderTrace();
+   gpuSample={id:data.id,value:{...emptyGpuKernelSample(),...(tuningInstalled?{engine:{...emptyEngineMetrics(),decoderTrace:trace}}:{})}};
+   if(tuningInstalled){
+    let last=performance.now();
+    lagTimer=setInterval(()=>{const now=performance.now();const lag=Math.max(0,now-last-250);last=now;trace.workerLagSamples++;trace.workerLagMaxMs=Math.max(trace.workerLagMaxMs??0,lag)},250);
+   }
+   return;
   }
   if(data.type==='iscribe:gpu-profile-end'&&'id' in data&&typeof data.id==='number'){
-   const sample=gpuSample?.id===data.id?gpuSample.value:null;gpuSample=null;fastTimestamp=false;
+   const sample=gpuSample?.id===data.id?gpuSample.value:null;stopLagTimer();gpuSample=null;fastTimestamp=false;
    postMessage({type:'iscribe:gpu-profile-result',id:data.id,sample});return;
   }
  }
