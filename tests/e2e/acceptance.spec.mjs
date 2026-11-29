@@ -82,7 +82,11 @@ test('14m31s: committed windows survive refresh; resume once; all three real TXT
  await expect(row(page).locator('.file-progress-metrics')).toContainText('Time codes');
  await expect(row(page).locator('.file-progress-metrics')).toContainText('00:33 / 14:31');
  await expect(row(page).locator('.file-queue-status')).toContainText('Whisper small');
- await expect(row(page).locator('.file-progress-track')).toHaveAttribute('data-processing','true');
+ await expect(row(page).locator('.file-progress-track, progress')).toHaveCount(0);
+ await expect(row(page).locator('.file-info .file-queue-status')).toContainText('Whisper small');
+ await expect(row(page).locator('.file-progress-metrics')).toContainText('Encoder:');
+ await expect(page.getByRole('group',{name:'Режим отрисовки'})).toHaveCount(0);
+ await expect(page.locator('.app')).toHaveAttribute('data-iscribe-render-mode','static');
  const before=(await snapshot(page))[0];
  expect(before.nextWindow).toBe(2);
  expect(before.segments.map(s=>s.text)).toEqual(['Окно 1','Окно 2']);

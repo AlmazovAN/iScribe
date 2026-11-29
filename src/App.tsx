@@ -6,7 +6,6 @@ import {registerOfflineShell} from './offline';
 import {DiagnosticsPanel} from './DiagnosticsPanel';
 import {JobRunner} from './jobRunner';
 import {performanceLabels} from './performance/profiles';
-import {DEFAULT_RENDER_MODE,effectiveRenderMode,type RenderMode} from './performance/renderIsolation';
 import {JobRow} from './JobRow';
 import {useModels} from './useModels';
 import {useProtection} from './useProtection';
@@ -24,10 +23,6 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
  const [selected,setSelected]=useState<WhisperId>('whisper-small');
  const [language,setLanguage]=useState<'ru'|'en'>('ru');
  const performanceMode=state.performanceMode;
- const [renderMode,setRenderMode]=useState<RenderMode>(DEFAULT_RENDER_MODE);
- const recognizing=state.activeId!==null&&state.jobs.some(job=>job.id===state.activeId&&job.stage==='recognizing');
- const activeRenderMode=effectiveRenderMode(renderMode,recognizing);
- const isolated=activeRenderMode==='isolated'&&colab!=='open';
  const [diarize,setDiarize]=useState(true);
  const [drag,setDrag]=useState(false),[error,setError]=useState('');
  const [previewId,setPreviewId]=useState<string|null>(null);
@@ -71,7 +66,7 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
   state.speakerDownload==='loading'?'Загрузка комплекта…':
   modelState.speakers.ready?'Скачано':'Скачать комплект';
  return <>
- <div className="app" data-iscribe-render-mode={colab==='open'?'normal':activeRenderMode} hidden={colab==='open'||isolated}>
+ <div className="app" data-iscribe-render-mode="static" hidden={colab==='open'}>
   <header><a className="brand" href="./"><span className="mark">iS</span>iScribe</a><div className="local-header-actions"><span className="local"><i/>Обработка на вашем устройстве</span><button ref={colabButton} type="button" onClick={()=>setColab('open')}>Google Drive / Colab</button></div></header>
   <main>
    <section className="intro"><p className="eyebrow">ИЗ ЗАПИСИ — В ТЕКСТ</p><h1>Лишнее уходит.<span> Нужное остаётся</span></h1><p>Добавьте записи. Получайте текст, время и спикеров — по мере готовности.</p></section>
@@ -94,7 +89,6 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
    </section>
    {(error||state.notice)&&<p className="notice" role="alert">{error||state.notice}</p>}
    <div className="runtime-bar" role="status"><span className={'activity '+(state.busy?'working':'')}/><strong>{state.busy?(state.operation||'Обработка записи'):'Готов к работе'}</strong><span className="backend">ML: {engineLabels[state.enginePhase]} · ASR: {state.backend} · спикеры: WASM</span></div>
-   <div className="render-mode-control"><span>Отрисовка GPU:</span><div className="segmented-setting" role="group" aria-label="Режим отрисовки">{([{id:'normal',label:'Обычная'},{id:'static',label:'Без анимации'},{id:'isolated',label:'Изоляция'}] as const).map(mode=><button type="button" key={mode.id} aria-pressed={renderMode===mode.id} onClick={()=>setRenderMode(mode.id)}>{mode.label}</button>)}</div><small>Изоляция скрывает рабочий интерфейс во время Whisper; распознавание и сохранение продолжаются.</small></div>
    {runner.manager.gpuProfilingEnabled&&<p className="next-settings">Диагностический режим WebGPU включён. Замеры могут снижать скорость.</p>}
    <DiagnosticsPanel job={chosen} jobs={state.jobs} onSelect={setPreviewId} onLog={downloadDiagnostics}/>
    <p className="privacy">Аудио и результаты сохраняются в этом браузере на вашем устройстве. Перезагрузка остановит вычисления; сохранённую работу можно продолжить. Не очищайте данные сайта до скачивания результатов.</p>
@@ -103,7 +97,6 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
   <dialog ref={cancelDialog} onCancel={()=>setCancelOpen(false)} onClose={()=>setCancelOpen(false)}><h2>{cancelTarget?'Убрать запись из очереди?':'Отменить текущую операцию?'}</h2><p>{cancelTarget?'Обработка остановится. Исходная запись и сохранённый текст останутся доступны.':'Текущая подготовка моделей будет остановлена.'}</p><div className="dialog-actions"><button className="start" autoFocus onClick={()=>setCancelOpen(false)}>Продолжить обработку</button><button className="cancel" onClick={()=>{if(runner.snapshot().activeId===cancelTarget)runner.cancel();else setError('Задача уже завершена. Следующая задача не отменена.');setCancelOpen(false)}}>Отменить задачу</button></div></dialog>
   <dialog ref={removeDialog} onCancel={()=>setRemoveId(null)} onClose={()=>setRemoveId(null)}><h2>Удалить запись и результаты?</h2><p>Исходное аудио и сохранённый текст этой записи будут удалены из браузера.</p><div className="dialog-actions"><button className="secondary" autoFocus onClick={()=>setRemoveId(null)}>Оставить</button><button className="cancel" onClick={()=>{if(removeId)void runner.remove(removeId).catch(e=>setError(e instanceof Error?e.message:'Не удалось удалить запись.'));setRemoveId(null)}}>Удалить</button></div></dialog>
  </div>
- {isolated&&<section className="render-isolation-screen" aria-label="Изоляция отрисовки"><h2>iScribe — распознавание выполняется</h2><p>Интерфейс временно скрыт. Результаты сохраняются автоматически.</p><button type="button" onClick={()=>setRenderMode('static')}>Вернуть интерфейс</button></section>}
  {colab!=='unopened'&&<ColabWorkspace hidden={colab!=='open'} onBack={()=>setColab('closed')}/>}
  </>;
 }

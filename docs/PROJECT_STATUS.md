@@ -177,4 +177,5 @@ Decoder per-call trace and optional session-run observations; diagnosis only. Re
 
 
 ### ENGINE-05 (candidate)
-Static rendering default and optional Normal/Isolation controls; per-window render-state observations. Local ADLS and hardware acceptance pending. See docs/performance/ENGINE-05.md.
+
+ENGINE-05: permanently static text-only progress; status/model moved above recording title. Local ADLS and hardware acceptance pending.
