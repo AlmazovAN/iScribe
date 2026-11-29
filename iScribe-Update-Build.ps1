@@ -435,11 +435,13 @@ function New-Worktree([string]$Commit) {
 }
 function Run-LocalCI {
     Step 'Локальный CI: зависимости, типы, линтер, Vitest'
+    Write-Host 'Проверяем зависимости, TypeScript, линтер и модульные тесты.'
     Run 'npm.cmd' @('ci')
     Run 'npm.cmd' @('run','typecheck')
     Run 'npm.cmd' @('run','lint')
     Run 'npm.cmd' @('test')
     Step 'Локальный CI: браузерные испытания Playwright'
+    Write-Host 'Модульные проверки пройдены. Далее: браузерные тесты, сборки и проверка релиза.' -ForegroundColor Cyan
     Run 'node.exe' @('node_modules/@playwright/test/cli.js','--version')
     Run 'npx.cmd' @('playwright','install','chromium')
     $priorCI=$env:CI
@@ -458,6 +460,7 @@ function Run-LocalCI {
 }
 function Build-Only {
     Step 'Сборка проверяемой ревизии main'
+    Write-Host 'Устанавливаем зависимости, собираем HTML и проверяем релиз.'
     Run 'npm.cmd' @('ci')
     Run 'npm.cmd' @('run','build')
     Run 'npm.cmd' @('run','release:check')
@@ -502,6 +505,7 @@ function Assert-IntegrationAuthorization([string]$Route) {
 }
 function Install-Html([string]$Source,[string]$Commit) {
     Step 'Синхронизация main и замена HTML'
+    Write-Host 'Сверяем ревизию и SHA256; заменяем HTML только после успешных проверок.'
     Set-Location -LiteralPath $script:Root
     $actual=Sync-Main
     if ($actual -ne $Commit) { throw 'main изменился после проверки или сборки. Старый HTML оставлен. Повторите запуск.' }
@@ -523,6 +527,7 @@ function Install-Html([string]$Source,[string]$Commit) {
     Log "BUILD OK: $destination"
     Log "main=$Commit; HTML SHA256=$hash; bytes=$((Get-Item -LiteralPath $destination).Length)"
     Log 'Аппаратная приёмка Whisper/WebGPU и публикация сайта не выполнялись.'
+    Write-Host 'ИТОГ ЭТАПА: проверенный HTML установлен в dist; локальный main синхронизирован.' -ForegroundColor Green
 }
 function Get-SafeSha([string]$Value) {
     if ($Value -cmatch '^[0-9a-f]{40}$') { return $Value }
@@ -793,6 +798,8 @@ if ($Mode -in @('DiagnosticsSetup','DiagnosticsCheck')) {
 
 try {
     $LogWriter=[IO.StreamWriter]::new($FullLog,$false,[Text.UTF8Encoding]::new($false))
+    Write-Host 'iScribe Update & Build | Обновление, проверка и сборка' -ForegroundColor Cyan
+    Write-Host ("Запрошенный режим: $Mode. Auto использует локальный CI при наличии кандидата.")
     Step '1. Подготовка и синхронизация исходного main'
     if ($Mode -eq 'MainOnly' -and ($PullRequest -gt 0 -or $IntegrationBranch -or $ExpectedHeadSha -or $Integrate)) { throw 'MainOnly не принимает параметры интеграции.' }
     Assert-Tools ($Mode -ne 'MainOnly')
@@ -804,6 +811,7 @@ try {
     $Revision=Sync-Main
     $BaseSha=$Revision
     Log "Исходный main: $BaseSha"
+    Write-Host 'ИТОГ ЭТАПА: локальный main синхронизирован с GitHub.' -ForegroundColor Green
     $node=Capture 'node.exe' @('--version'); Log ('Node: '+$node.Text+' (CI использует Node 22)')
     $pr=$null
     if ($Mode -ne 'MainOnly') { Step '2. Поиск интеграционного PR'; $pr=Find-Candidate }
@@ -832,6 +840,8 @@ try {
         }
     } else { Log 'Интеграционный кандидат не выбран. Сборка актуального main без слияния.' }
     $DiagnosticRoute=$route
+    Write-Host ("ИТОГ ВЫБОРА: маршрут $route; PR: $SelectedPR (0 — без кандидата).") -ForegroundColor Cyan
+    Write-Host 'Local — локальные испытания; Online — облачный CI; MainOnly — сборка main.'
     if ($route -eq 'Local') {
         Step '3. Локальный кандидат слияния в изолированном worktree'
         if ((Git-Text @('rev-parse',($BaseSha+':.github/workflows'))) -ne (Git-Text @('rev-parse',($PinnedSha+':.github/workflows')))) { throw 'Workflow changes require a separate reviewed integration; local push blocked.' }
@@ -840,7 +850,9 @@ try {
         $Revision=Git-Text @('rev-parse','HEAD')
         if (-not (Test-Ancestor $PinnedSha $Revision)) { throw 'Кандидат отсутствует в локальном merge commit.' }
         if ((Git-Text @('rev-parse',($Revision+'^{tree}'))) -ne (Git-Text @('rev-parse',($PinnedSha+'^{tree}')))) { throw 'Дерево слияния отличается от кандидата.' }
+        Write-Host 'ИТОГ ЭТАПА: кандидат объединён без конфликтов; дерево коммита проверено. Переходим к локальному CI.' -ForegroundColor Green
         Run-LocalCI
+        Write-Host 'ИТОГ ЭТАПА: обязательные локальные проверки завершены; проверяем итоговый HTML.' -ForegroundColor Green
         $source=Join-Path $Worktree 'dist\iScribe.html'
         Assert-Html $source $Revision
         Step '4. Отправка точного проверенного merge commit в GitHub main'
@@ -851,6 +863,7 @@ try {
         $RemoteChanged=$true
         if ((Fetch-Main) -ne $Revision) { throw 'Удалённый main отличается от проверенного merge commit.' }
         Log 'Проверенный локальный merge commit находится в GitHub main.'
+        Write-Host 'ИТОГ ЭТАПА: проверенный коммит опубликован; SHA GitHub подтверждён.' -ForegroundColor Green
     } elseif ($route -eq 'Online') {
         Step '3. GitHub Actions и слияние PR'
         $fresh=Assert-CurrentCandidate
@@ -858,6 +871,7 @@ try {
         $fresh=Assert-CurrentCandidate $true
         Start-CloudCI $fresh
         $null=Wait-CI
+        Write-Host 'ИТОГ ЭТАПА: облачный CI завершён успешно; далее повторная проверка кандидата.' -ForegroundColor Green
         $null=Assert-CurrentCandidate $true
         Run 'gh.exe' @('pr','merge',[string]$SelectedPR,'--repo',$Repository,'--merge','--match-head-commit',$PinnedSha)
         $RemoteChanged=$true
@@ -879,9 +893,11 @@ try {
     }
     Install-Html $source $Revision
     $ExitCode=0
+    Write-Host 'PASS: HTML обновлён. Обновите вкладку браузера (F5).' -ForegroundColor Green
 } catch {
     Add-DiagnosticEvent 'failure' (Get-DiagnosticCode ([string]$_.Exception.Message))
     Log ("FAILED [$StepName]: "+$_.Exception.Message)
+    Write-Host ("ОШИБКА ЭТАПА: $StepName. Диагностика будет выведена отдельно.") -ForegroundColor Red
     if ($RemoteChanged) { Log 'ВНИМАНИЕ: удалённый main уже изменён. Автоматический откат Git запрещён. После исправления повторите синхронизацию/сборку.' }
     else { Log 'Скрипт не подтвердил изменение удалённого main. При сетевой ошибке проверьте его фактический SHA.' }
     Log 'Предыдущий HTML не считается новым релизом.'
