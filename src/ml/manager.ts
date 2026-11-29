@@ -101,6 +101,7 @@ export class ModelManager{
  // Policy is applied only before initialization or at a committed boundary.
  resourcePolicy:ResourcePolicy|null=null;
  forceSingleWasmThread=false;
+ speakerComputeTrial=false;
  private sessionWasmThreads:number|null=null;
  wasmThreadConfiguration:WasmThreadConfiguration|null=null;
  get targetWasmThreads():number{
@@ -308,7 +309,7 @@ export class ModelManager{
   const renderStart=readRenderMode(doc);
   if(profileId!==null)doc?.addEventListener('visibilitychange',onVisibility);
   try{
-   if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,fastTimestamp,singleChunk:this.computeTrial&&this.active==='whisper-small'&&this.capabilities?.active==='webgpu'&&this.resourcePolicy?.effective==='max'})}catch{/* Optional telemetry. */}
+   if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,fastTimestamp,singleChunk:this.computeTrial&&!this.forceSingleWasmThread&&this.active==='whisper-small'&&this.capabilities?.active==='webgpu'&&this.resourcePolicy?.effective==='max'})}catch{/* Optional telemetry. */}
    this.onProgress(language==='ru'?'Распознавание русской речи…':'Распознавание английской речи…',null);
    const result=await this.client.transcribe(audio,{language,task:'transcribe',diarize},{onDiarizationProgress:(processed,total)=>{if(generation===this.generation)this.onProgress(`Разделение говорящих (WASM): ${processed} / ${total}`,total?processed/total*100:null)},onPartial:(segments,processed,total)=>{if(generation!==this.generation)return;onPartial(segments);this.onProgress(`Распознано ${processed.toFixed(0)} / ${total.toFixed(0)} с`,total?processed/total*100:null)}});
    if(generation!==this.generation)throw new Error('Операция отменена.');
@@ -444,7 +445,7 @@ export class ModelManager{
   this.lastSpeakerPass=null;
   if(!Number.isSafeInteger(audio.length)||audio.length<1||audio.length>3600*16000)throw new Error('Некорректный размер PCM для диаризации.');
   this.disposeAsr();
-  const trial=this.computeTrial&&this.forceSingleWasmThread;
+  const trial=this.computeTrial&&this.speakerComputeTrial&&this.forceSingleWasmThread;
   const requested=trial?resolveWasmThreads(2,localWasmThreadEnvironment(import.meta.env.MODE==='standalone')):this.targetWasmThreads,meter=new SpeakerPassMeter(requested,audio.length,performance.now());
   this.lastSpeakerPass=meter.observation;
   this.busy=true;const generation=++this.generation;
