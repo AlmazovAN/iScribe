@@ -934,7 +934,7 @@ export class JobRunner{
   if(params.diarize&&audio instanceof Float32Array){
    const turns=await pipeline.run('diarization',async()=>{
     if(!checkpoints)return (await this.joinSpeakerOverlap(id))??this.runDiarization(id,audio);
-    const inputs=[this.checkpointProfile(id),await checkpoints.pcmInput(audio),'speaker-engine-0.1.1-wasm-v1'];
+    const inputs=[this.checkpointProfile(id),await checkpoints.pcmInput(audio),'speaker-engine-0.1.1-wasm-v1',...(this.manager.computeTrial&&!useWords?['d04-compute-trial-v1']:[])];
     // In word mode, keep the same global speaker clusters across explicit
     // resume; an independent pass cannot be assumed to share identities.
     // Legacy segment mode retains explicit rerun behavior.
@@ -1457,6 +1457,7 @@ export class JobRunner{
   // ASR must retain its original PCM. Copy exactly once, bounded by admission.
   // The auxiliary manager then transfers that copy, not the ASR buffer.
   auxiliary.forceSingleWasmThread=true;
+  auxiliary.speakerComputeTrial=this.manager.computeTrial===true;
   this.overlapManager=auxiliary;
   this.set({speakerOverlap:{state:'running',percent:null}});
   auxiliary.onProgress=(status,percent)=>{
