@@ -4,8 +4,8 @@ type Runner=(audio:Float32Array)=>Promise<Float32Array>;
 type BatchRunner=Runner&{batch?:(audio:Float32Array[])=>Promise<Float32Array[]>};
 type Processor=(audio:Float32Array)=>Promise<unknown>;
 type Model=(inputs:Record<string,Tensor>)=>Promise<unknown>;
-export type SpeakerBatchStats={attempts:number;accepted:number;fallbacks:number;calibrations:number;singleCalls:number;batchMs:number;singleMs:number};
-export const newSpeakerBatchStats=():SpeakerBatchStats=>({attempts:0,accepted:0,fallbacks:0,calibrations:0,singleCalls:0,batchMs:0,singleMs:0});
+export type SpeakerBatchStats={attempts:number;accepted:number;fallbacks:number;calibrations:number;singleCalls:number;batchMs:number;singleMs:number;fallbackReason:number};
+export const newSpeakerBatchStats=():SpeakerBatchStats=>({attempts:0,accepted:0,fallbacks:0,calibrations:0,singleCalls:0,batchMs:0,singleMs:0,fallbackReason:0});
 function record(value:unknown):TensorRecord|null{return value!==null&&typeof value==='object'?value as TensorRecord:null}
 export function releaseSpeakerTensors(...values:unknown[]){
  const seen=new Set<object>();
@@ -35,7 +35,7 @@ export function attachEmbeddingBatch(runner:BatchRunner,processor:Processor,mode
   if(disabled||audio.length!==2||audio[0].length!==audio[1].length)return singles(audio);
   const started=performance.now();stats.attempts++;
   const inputs:unknown[]=[],joined:Record<string,Tensor>={};let output:unknown;
-  let batch:Float32Array[]|null=null;let currentSignature:string|null=null;
+  let batch:Float32Array[]|null=null;let currentSignature:string|null=null;let failureReason=1;
   try{
    for(const pcm of audio)inputs.push(await processor(pcm));
    const a=record(inputs[0]),b=record(inputs[1]);
@@ -55,19 +55,20 @@ export function attachEmbeddingBatch(runner:BatchRunner,processor:Processor,mode
    }
    currentSignature=shapes.join(';');
    if(verified&&currentSignature!==signature)throw Error('Batch input signature changed');
+   failureReason=2;
    output=await model(joined);
    const fields=record(output);const tensor=fields&&(fields.embeddings??fields.logits??Object.values(fields)[0]);
    if(!(tensor instanceof Tensor)||tensor.location!=='cpu'||tensor.dims.length!==2||tensor.dims[0]!==2)throw Error('Unsupported batch output shape');
    const rows=tensor.tolist();
    if(!Array.isArray(rows)||rows.length!==2)throw Error('Unsupported batch output');
    batch=rows.map(finiteVector);
-  }catch{disabled=true;stats.fallbacks++}
+  }catch{disabled=true;stats.fallbacks++;stats.fallbackReason=failureReason}
   finally{releaseSpeakerTensors(...inputs,joined,output);stats.batchMs+=performance.now()-started}
   if(!batch)return singles(audio);
   if(!verified){
    stats.calibrations++;
    const reference=await singles(audio);
-   if(!batch.every((v,i)=>same(v,reference[i]))){disabled=true;stats.fallbacks++;return reference}
+   if(!batch.every((v,i)=>same(v,reference[i]))){disabled=true;stats.fallbacks++;stats.fallbackReason=3;return reference}
    verified=true;signature=currentSignature;
    // Return original single results for calibration pair.
    stats.accepted++;return reference;
