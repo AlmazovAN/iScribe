@@ -1276,3 +1276,49 @@ it('restarts a persistently slow WebGPU session only after saving its checkpoint
  expect(saved.segments.map(s=>s.text)).toEqual(['window 1','window 2','window 3','window 4','window 5']);
  expect(saved.trace?.some(e=>e.code==='decoder-speed-restart-ready')).toBe(true);
 });
+
+it('D-02 retains PCM duration and expected windows after real transferable detachment in Speakers',async()=>{
+ const {store,fake,decode,download}=setup();
+ const diarize=vi.fn(async(audio:Float32Array)=>{
+  const samples=audio.length;
+  const received=structuredClone(audio,{transfer:[audio.buffer as ArrayBuffer]});
+  expect(audio.length).toBe(0);
+  expect(received.length).toBe(samples);
+  return [{start:0,end:samples/16000,speaker:'A'}];
+ });
+ const runner=new JobRunner({store,manager:{...fake,diarize} as unknown as ModelManager,decode,download});
+ await runner.init();
+ await runner.add([new File(['fixture'],'speaker-transfer.wav')],{model:'whisper-small',language:'ru',diarize:true});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ runner.enqueue(id);await finished(runner);
+ const saved=(await store.get(id,false))!;
+ expect(diarize).toHaveBeenCalledOnce();
+ expect(saved).toMatchObject({stage:'done',nextWindow:3,asrComplete:true,duration:60,finalQuality:{samples:960000,expectedWindows:3,speakerState:'complete'}});
+ expect(saved.speakerSegments?.every(row=>row.speaker==='A')).toBe(true);
+ expect(saved.speakerSegments).toHaveLength(3);
+ expect(saved.trace?.find(e=>e.code==='speaker-alignment')).toMatchObject({pcmSamples:960000,speakerTurnShape:{valid:1,outsideDuration:0}});
+ await store.remove(id);
+});
+it('D-02 never dispatches detached PCM after failed Speakers transfer; explicit resume retains ASR',async()=>{
+ const {store,fake,decode,download}=setup();
+ let failed=false;
+ const diarize=vi.fn(async(audio:Float32Array)=>{
+  expect(audio.length).toBe(960000);
+  structuredClone(audio,{transfer:[audio.buffer as ArrayBuffer]});
+  if(!failed){failed=true;throw Object.assign(new Error('Worker crashed after transfer'),{code:'worker-failed'})}
+  return [{start:0,end:60,speaker:'A'}];
+ });
+ const runner=new JobRunner({store,manager:{...fake,diarize} as unknown as ModelManager,decode,download});
+ await runner.init();
+ await runner.add([new File(['fixture'],'speaker-transfer-retry.wav')],{model:'whisper-small',language:'ru',diarize:true});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ runner.enqueue(id);await finished(runner);
+ expect(diarize).toHaveBeenCalledOnce();
+ expect((await store.get(id,false))!).toMatchObject({stage:'partial',asrComplete:true,nextWindow:3});
+ runner.export(id,'plain');expect(download).toHaveBeenCalled();
+ fake.transcribe.mockClear();runner.enqueue(id);await finished(runner);
+ expect(fake.transcribe).not.toHaveBeenCalled();
+ expect(diarize).toHaveBeenCalledTimes(2);
+ expect((await store.get(id,false))!).toMatchObject({stage:'done',nextWindow:3,finalQuality:{samples:960000,speakerState:'complete'}});
+ await store.remove(id);
+});

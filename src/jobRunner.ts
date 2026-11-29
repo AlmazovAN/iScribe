@@ -837,6 +837,8 @@ export class JobRunner{
  }
  private async executeAudio(id:string,audio:Float32Array|StreamedAudio,audioStarted:number,decodeStarted:number,file:File,pipeline:JobPipeline,session?:StreamSession,checkpoints?:CheckpointManager){
   const streamed=!(audio instanceof Float32Array);
+  // Speakers may transfer and detach full PCM; preserve immutable length.
+  const pcmSamples=audio.length;
   await pipeline.run('pcm-gate',async()=>{
   this.check();
    if(this.job(id).decoderIdentity?.kind==='ffmpeg'&&this.job(id).nextWindow>0&&this.job(id).duration!==undefined&&Math.round(this.job(id).duration!*16000)!==audio.length)
@@ -944,7 +946,7 @@ export class JobRunner{
      if(!validateAlignmentReport(raw,j.segments,a.samples,a.language)||!alignmentMatches(a,raw))throw new CheckpointIntegrityError();
      words=raw;
     }
-    await this.runSpeakerAssignment(id,turns,audio.length/16000,words);
+    await this.runSpeakerAssignment(id,turns,pcmSamples/16000,words);
    });
   }else{
    const reason=params.diarize?'streaming-speakers-unavailable':'speakers-disabled';
@@ -956,8 +958,8 @@ export class JobRunner{
   let final:FinalQualityReport|undefined;
   await pipeline.run('finalize',async()=>{
    this.set({operation:'Итоговая проверка сохранённых результатов'});
-   const expected=pinned?.windows.length??this.job(id).windowPlan?.windows.length??Math.max(1,Math.ceil((audio.length-480000)/400000)+1);
-   const report=inspectFinal(this.job(id),audio.length,expected,streamed);
+   const expected=pinned?.windows.length??this.job(id).windowPlan?.windows.length??Math.max(1,Math.ceil((pcmSamples-480000)/400000)+1);
+   const report=inspectFinal(this.job(id),pcmSamples,expected,streamed);
    if(report.status==='blocked'){
     this.traceEvent(id,'final-quality','job',{finalQuality:report});
     this.patch(id,{finalQuality:report,finalizationPending:undefined});throw new FinalQualityError();
@@ -1400,7 +1402,8 @@ export class JobRunner{
   for(;;){
    const attempt=this.reserveAttempt(id,'diarization');await this.persist(id);this.check();
    try{const turns=await this.runDiarizationAttempt(id,audio);this.finishAttempt(id,'diarization');return turns}
-   catch(error){this.check();if(this.manager.resourceBlocked)throw new WorkerDisposalError();if(!shouldRetryAsrWindow(error,attempt))throw error;this.resources.restrictAfterRecovery();this.manager.forceSingleWasmThread=true;}
+   catch(error){this.check();if(this.manager.resourceBlocked)throw new WorkerDisposalError();// If transfer consumed PCM, explicit resume reloads it and retains ASR.
+    if(audio.length===0||!shouldRetryAsrWindow(error,attempt))throw error;this.resources.restrictAfterRecovery();this.manager.forceSingleWasmThread=true;}
   }
  }
  private async runDiarizationAttempt(id:string,audio:Float32Array):Promise<SpeakerTurns>{
@@ -1436,7 +1439,7 @@ export class JobRunner{
    const stats=aligned.stats;
    // Mapping diagnostics are numeric, contain no audio, speaker identifiers,
    // transcript text or source filename. ASR checkpoints remain untouched.
-   this.traceEvent(id,'speaker-alignment','speaker',{segmentCount:stats.segments,unlabeled:stats.unlabeled,ambiguous:stats.ambiguous,uncovered:stats.uncovered,boundaryMatches:stats.boundaryMatches,speakerTurnShape:diagnoseSpeakerTurns(turns,duration)});
+   this.traceEvent(id,'speaker-alignment','speaker',{segmentCount:stats.segments,unlabeled:stats.unlabeled,ambiguous:stats.ambiguous,uncovered:stats.uncovered,boundaryMatches:stats.boundaryMatches,speakerTurnShape:diagnoseSpeakerTurns(turns,duration),pcmSamples:Math.round(duration*16000)});
    const patch:Partial<Job>={speakerSegments,diagnostics:stats,stage:'speakers',status:'Разметка сохранена · итоговая проверка',percent:100,finalizationPending:true};
    if(wordResult){await this.commit(id,{...patch,wordSpeakerStats:wordResult.wordStats});this.check()}
    else this.patch(id,patch);
