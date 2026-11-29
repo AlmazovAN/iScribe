@@ -1136,7 +1136,7 @@ it('PIPE-12 refuses new dispatch if durable pause/resume cannot be saved',async(
 
 it('PIPE-13 confirms saved output before download; a failed download permits manual export after reload without inference',async()=>{
  const {fake,decode}=setup(),db='pipe13-'+crypto.randomUUID(),store=new JobStore(db);
- const download=vi.fn((_text:string,_name:string)=>{throw new Error('injected download failure')});
+ const download=vi.fn<(text:string,name:string)=>void>(()=>{throw new Error('injected download failure')});
  const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download});
  await runner.init();await runner.add([new File(['fixture'],'export-fault.wav')],{model:'whisper-small',language:'ru',diarize:false});
  const id=runner.snapshot().jobs[0].id;runner.enqueue(id);await finished(runner);
