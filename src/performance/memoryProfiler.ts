@@ -1,6 +1,6 @@
 // MEM-01: bounded, opt-in, page-session telemetry. Never retain tensors/audio.
 export const MEMORY_LIMIT=8192;
-export type MemoryFields={worker?:number;role?:'engine'|'ffmpeg';window?:number;bytes?:number|null;pcmBytes?:number;loadedBytes?:number;totalBytes?:number;wasmBinaryBytes?:number|null;wasmHeapBytes?:number|null;gpuTensorBytes?:number|null;cpuTensorBytes?:number|null;gpuTensorCount?:number;cpuTensorCount?:number;unknownTensorCount?:number;calls?:number};
+export type MemoryFields={worker?:number;role?:'engine'|'ffmpeg';window?:number;bytes?:number|null;pcmBytes?:number;loadedBytes?:number;totalBytes?:number;wasmBinaryBytes?:number|null;wasmHeapBytes?:number|null;workerHeapBytes?:number|null;gpuTensorBytes?:number|null;cpuTensorBytes?:number|null;gpuTensorCount?:number;cpuTensorCount?:number;unknownTensorCount?:number;calls?:number};
 export type MemoryPoint=MemoryFields&{atMs:number;event:string;mainHeapBytes:number|null;activeWorkers:number};
 export function memoryRequested(hash=typeof location==='undefined'?'':location.hash):boolean{return new URLSearchParams(hash.replace(/^#/,'')).get('memory-profile')==='1'}
 export function heapBytes():number|null{
@@ -36,7 +36,7 @@ export function memoryWorkerRetired(worker:object){
  const info=workers.get(worker);if(!info)return;
  workers.delete(worker);activeWorkers--;memoryMark('worker-terminate-requested',{worker:info.id,role:info.role});
 }
-const numericKeys=['bytes','pcmBytes','loadedBytes','totalBytes','wasmBinaryBytes','wasmHeapBytes','gpuTensorBytes','cpuTensorBytes','gpuTensorCount','cpuTensorCount','unknownTensorCount','calls'] as const;
+const numericKeys=['bytes','pcmBytes','loadedBytes','totalBytes','wasmBinaryBytes','wasmHeapBytes','workerHeapBytes','gpuTensorBytes','cpuTensorBytes','gpuTensorCount','cpuTensorCount','unknownTensorCount','calls'] as const;
 const workerEvents=new Set(['runtime-binary','worker-sample','decoder-window','ffmpeg-ready','ffmpeg-output','model-file-header','speaker-segmentation-ready','speaker-embedding-ready','speaker-pass-start','speaker-pass-end']);
 export function memoryWorkerMessage(worker:object,value:unknown){
  if(!enabled||!value||typeof value!=='object')return;
@@ -52,7 +52,7 @@ export function memoryReport(){
  if(!enabled)return undefined;
  memoryMark('export');
  return {schema:'iscribe.memory.v1',scope:'current-page-session (may include other jobs)',...timeline.snapshot(),limitations:[
- 'mainHeapBytes is Chromium main realm JS heap, sampled on host receipt; Worker JS heap is separate/unavailable.',
+ 'mainHeapBytes is Chromium main realm JS heap, sampled on host receipt; Worker JS heap is separately sampled only when exposed, otherwise null.',
  'Active workers count instrumented engine and FFmpeg Worker API lifecycle only; terminate requested is not OS reclamation.',
  'Tensor bytes are logical shape-derived KV output bytes at individual forward boundaries, not allocations or all live tensors; GPU and CPU may alias.',
  'WASM binary size is not linear memory; FFmpeg heap only when exposed. ORT linear heap, native allocations, actual GPU residency and global live tensors unavailable.',
