@@ -228,3 +228,7 @@ ENGINE-07: bounded proactive WebGPU recovery at committed window boundaries in m
 ## PARALLEL-01
 
 Последовательный кандидат уточняет показ сохранённых окон, позицию Whisper и счётчик временных меток. В отчёте видны готовность PCM, выдача окна, поколение worker, фиксация и wall-clock ASR. Доступен ограниченный эксперимент с глубиной предварительной подготовки 2 или 4 для потокового маршрута. Архитектура, данные исторического прогона и статус аппаратной приёмки приведены в [PARALLEL-01](performance/PARALLEL-01.md).
+
+
+## MEM-01 — Memory Profiler (candidate)
+Opt-in #memory-profile=1 exports bounded page-session memory timeline in existing diagnostic JSON; Windows JSONL collector records system/browser/GPU counters. See docs/MEM-01.md. CI and hardware NOT TESTED; no provider/model/checkpoint changes.
