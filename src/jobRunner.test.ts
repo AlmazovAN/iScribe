@@ -1323,12 +1323,12 @@ it('D-02 never dispatches detached PCM after failed Speakers transfer; explicit 
  await store.remove(id);
 });
 
-function overlapFixture(availableMiB:number|null=4096){
+function overlapFixture(availableMiB:number|null=4096,decodeOverride?:typeof import('./ffmpegDecoder').decodeFfmpegAudio){
  const {store,fake,decode,download}=setup();
  fake.prepare.mockImplementation(async(id:string)=>{fake.active=id;return {cached:true,backend:'webgpu'}});
  const primary={...fake,get active(){return fake.active},capabilities:{active:'webgpu'},releaseIdle:vi.fn(()=>{fake.active=null;return true})};
  const auxiliary={speakersCached:vi.fn(async()=>({segmentation:true,embedding:true})),diarize:vi.fn(async(pcm:Float32Array)=>[{start:0,end:pcm.length/16000,speaker:'A'}]),cancel:vi.fn(),lastSpeakerPass:null,resourceBlocked:false};
- const runner=new JobRunner({store,manager:primary as unknown as ModelManager,decode,download,speakerOverlap:{enabled:true,availableMiB,deviceMemoryGiB:8,logicalProcessors:12,createManager:()=>auxiliary as unknown as ModelManager}});
+ const runner=new JobRunner({store,manager:primary as unknown as ModelManager,decode:decodeOverride??decode,download,decoderPreference:'ffmpeg',speakerOverlap:{enabled:true,availableMiB,deviceMemoryGiB:8,logicalProcessors:12,createManager:()=>auxiliary as unknown as ModelManager}});
  runner.setPerformanceMode('max');
  return {runner,store,fake,primary,auxiliary,decode,download};
 }
@@ -1399,4 +1399,30 @@ it('D-03 cancels the independent speaker worker when cancelling the job and neve
  expect(download).not.toHaveBeenCalled();
  expect((await store.get(id,false))!).toMatchObject({stage:'cancelled',nextWindow:1});
  await store.remove(id);
+});
+
+it('D-03 FIX admits Speakers after the actual FFmpeg frame retry and validated PCM',async()=>{
+ const decode=vi.fn<typeof import('./ffmpegDecoder').decodeFfmpegAudio>()
+  .mockRejectedValueOnce(new FfmpegDecoderError('decode','decode',1,{details:['damaged-frame','other'],errorLines:2}))
+  .mockImplementationOnce(async(_file,_signal,recovery)=>{
+   expect(recovery?.expectedSamples).toBe(960000);
+   recovery?.onRecovered?.({details:['damaged-frame'],errorLines:1});
+   return new Float32Array(960000);
+  });
+ const {runner,store,fake,auxiliary}=overlapFixture(null,decode);
+ const file=new File(['fixture'],'overlap-frame-recovery.mp3');
+ const job=createJob(file,{model:'whisper-small',language:'ru',diarize:true});
+ await store.save({...job,duration:60},file);
+ await runner.init();
+ let calls=0;
+ fake.transcribe.mockImplementation(async()=>{calls++;if(calls===2)expect(auxiliary.diarize).toHaveBeenCalledOnce();return [{start:3,end:4,text:'текст'}]});
+ runner.enqueue(job.id);await finished(runner);
+ const saved=(await store.get(job.id,false))!;
+ expect(decode).toHaveBeenCalledTimes(2);
+ expect(fake.transcribe).toHaveBeenCalledTimes(3);
+ expect(auxiliary.diarize).toHaveBeenCalledOnce();
+ expect(fake.diarize).not.toHaveBeenCalled();
+ expect(saved).toMatchObject({stage:'done',nextWindow:3,fullDecodeRecoveries:1,audioCheck:{status:'passed'},recoveryLedger:{totalRecoveries:1,operations:{'full-decode':{attempts:2,done:true},diarization:{attempts:1,done:true}}}});
+ expect(saved.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'speaker-overlap-decision',overlapReason:'admitted',overlapRecoveryCount:1}),expect.objectContaining({code:'speaker-overlap-join'})]));
+ await store.remove(job.id);
 });

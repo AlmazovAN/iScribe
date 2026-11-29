@@ -1,5 +1,6 @@
+import {decoderIdentity} from '../decoderDiagnostics';
 import {expect,it} from 'vitest';
-import {overlapAdmission,readOverlapRequest,SpeakerOverlapGuard,type OverlapAdmission,MAX_OVERLAP_PCM_BYTES} from './speakerOverlap';
+import {overlapAdmission,overlapJobBlock,readOverlapRequest,SpeakerOverlapGuard,type OverlapAdmission,MAX_OVERLAP_PCM_BYTES} from './speakerOverlap';
 const valid:OverlapAdmission={enabled:true,eligible:true,maxMode:true,webgpu:true,deviceMemoryGiB:8,logicalProcessors:12,availableMiB:4096,pcmBytes:47236608};
 it('D-03 denies measured insufficient headroom and weak device hints',()=>{
  expect(overlapAdmission(valid)).toBe('admitted');
@@ -31,4 +32,22 @@ it('D-03 AUTO stops after two comparable slower windows, not after a single spik
  expect(guard.observe(slow)).toBe(false);
  expect(guard.observe(slow)).toBe(true);
  expect(new SpeakerOverlapGuard(null).observe(slow)).toBe(false);
+});
+
+it('D-03 FIX distinguishes validated frame recovery from inference recovery or unverified PCM',()=>{
+ const job:Parameters<typeof overlapJobBlock>[0]={
+  params:{model:'whisper-small',language:'ru',diarize:true},
+  decoderIdentity:decoderIdentity('ffmpeg','full'),
+  fullDecodeRecoveries:1,fullFrameRecoveryExpectedSamples:960000,
+  audioCheck:{status:'passed',checkedAt:1,report:{pcmSamples:960000,durationSeconds:60,windowCount:3,quietWindows:0,nearClippedWindows:0,peakAbsolute:0}},
+  recoveryLedger:{revision:1,serial:5,totalRecoveries:1,operations:{
+   'full-decode':{unit:0,cycle:1,attempts:2,done:true},asr:{unit:1,cycle:1,attempts:1,done:true}}}
+ };
+ expect(overlapJobBlock(job,false,false,960000)).toBeNull();
+ expect(overlapJobBlock({...job,audioCheck:undefined},false,false,960000)).toBe('pcm-unverified');
+ expect(overlapJobBlock(job,false,false,959999)).toBe('pcm-unverified');
+ expect(overlapJobBlock({...job,fullFrameRecoveryExpectedSamples:undefined},false,false,960000)).toBe('other-recovery');
+ const ledger=job.recoveryLedger!;
+ expect(overlapJobBlock({...job,recoveryLedger:{...ledger,totalRecoveries:2,operations:{...ledger.operations,asr:{unit:1,cycle:1,attempts:2,done:true}}}},false,false,960000)).toBe('asr-recovery');
+ expect(overlapJobBlock({...job,recoveryLedger:{...ledger,totalRecoveries:2}},false,false,960000)).toBe('other-recovery');
 });
