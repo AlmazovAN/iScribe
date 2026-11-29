@@ -10,7 +10,12 @@ export function patchComputeWorker(source){
  if(source.split(chunk).length!==3)throw new Error('D-04 Whisper options anchor mismatch');
  // Host already owns the 30s/25s windows. Experimental no inner stride.
  // Never apply to a larger engine request or to other models/backends.
- let result=source.replaceAll(chunk,chunk+', ...(globalThis.__iscribeSingleChunk === true && activeModelId === "whisper-small" && activeDevice === "webgpu" && audio.length <= WINDOW_SECONDS * TARGET_SAMPLE_RATE ? { stride_length_s: 0 } : {})');
+ let result=source.replaceAll(chunk,'chunk_length_s: (globalThis.__iscribeSingleChunk === true && activeModelId === "whisper-small" && activeDevice === "webgpu" && audio.length <= WINDOW_SECONDS * TARGET_SAMPLE_RATE ? 0 : WINDOW_SECONDS)');
+ result=once(result,'    const totalSeconds = audio.length / TARGET_SAMPLE_RATE;','    globalThis.__iscribeObserveAsrOptions?.(asrOptions.chunk_length_s === 0);\n    const totalSeconds = audio.length / TARGET_SAMPLE_RATE;');
+ for(const arg of ['audio','slice']){
+  const call='const output = await asr('+arg+', asrOptions);';
+  result=once(result,call,'globalThis.__iscribeObserveAsrPipeline?.();\n        '+call);
+ }
  // The pinned diarization algorithm completes all segmentation before the
  // first embedding. Do not retain both models or load the second unnecessarily.
  const init='    const [segModel, segProcessor, embModel, embProcessor] = await withRetry';
