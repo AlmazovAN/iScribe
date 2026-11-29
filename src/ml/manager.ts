@@ -1,5 +1,6 @@
 import {memoryEnabled,memoryMark,memoryWorkerCreated,memoryWorkerMessage} from '../performance/memoryProfiler';
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
+import {timestampFastRequested} from '../performance/engineTuning';
 import {readRenderMode} from '../performance/renderIsolation';
 import {EngineClient,type CapabilityReport,type TranscriptSegment,type SpeakerTurn,type BackendId} from '@yourdevice/engine';
 import EngineWorker from './worker?worker';
@@ -295,7 +296,7 @@ export class ModelManager{
   this.busy=true;const generation=this.generation;
   this.phase('transcribing');
   this.lastGpuProfile=null;
-  const fastTimestamp=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('timestamp-fast')==='1'&&!this.forceSingleWasmThread;
+  const fastTimestamp=timestampFastRequested(typeof location==='undefined'?'':location.hash,this.active,this.capabilities?.active??null,this.resourcePolicy?.effective,this.forceSingleWasmThread);
   const profileId=this.resourcePolicy?.effective==='max'||fastTimestamp||this.gpuProfilingEnabled||this.encoderGpuOutput||this.encoderCapture||memoryEnabled()?++this.gpuProfileId:null;
   const doc=typeof document==='undefined'?null:document;
   const visibility=()=>doc?.visibilityState??'unavailable';
