@@ -1,5 +1,6 @@
 import {emptyEngineMetrics,type EngineMetrics} from './engineTuning';
 import {readDecoderTrace,boundDecoderTrace,DECODER_JOB_LIMIT} from './decoderTrace';
+import {computeMetricKeys} from './computePolicy';
 // Counts actual ORT callback observations, not GPU utilization or operator placement.
 export type GpuKernelSample={events:number;timedEvents:number;rawDurationSum:number;rawDurationMax:number;engine?:EngineMetrics};
 export const emptyGpuKernelSample=():GpuKernelSample=>({events:0,timedEvents:0,rawDurationSum:0,rawDurationMax:0});
@@ -30,6 +31,7 @@ function readEngineMetrics(value:unknown):EngineMetrics|null{
  if(typeof encoderCalls!=='number'||!Number.isSafeInteger(encoderCalls)||encoderCalls<0||typeof encoderMs!=='number'||!Number.isFinite(encoderMs)||encoderMs<0||typeof gpuEncoderOutputs!=='number'||!Number.isSafeInteger(gpuEncoderOutputs)||gpuEncoderOutputs<0||gpuEncoderOutputs>encoderCalls||typeof timestampFastCalls!=='number'||!Number.isSafeInteger(timestampFastCalls)||timestampFastCalls<0)return null;
  const extra:Partial<EngineMetrics>={};
  for(const key of ['decoderCalls','decoderMs','cacheGpuTensors','cacheCpuTensors'] as const){const n=v[key];if(typeof n==='number'&&Number.isFinite(n)&&n>=0&&(key==='decoderMs'||Number.isSafeInteger(n)))extra[key]=n}
+ for(const key of computeMetricKeys){const n=v[key];if(typeof n==='number'&&Number.isSafeInteger(n)&&n>=0)extra[key]=n}
  const decoderTrace=readDecoderTrace(v.decoderTrace);
  return {encoderCalls,encoderMs,gpuEncoderOutputs,timestampFastCalls,...extra,...(decoderTrace?{decoderTrace}:{})};
 }
@@ -41,7 +43,7 @@ export function mergeGpuProfile(previous:GpuProfileSummary|undefined,sample:GpuK
  const existing=p.engineWindows??[];
  const remaining=DECODER_JOB_LIMIT-existing.reduce((sum,w)=>sum+(w.decoderTrace?.calls.length??0),0);
  const engineWindows=next&&typeof window==='number'&&Number.isSafeInteger(window)&&window>0&&existing.length<150?[...existing,{window,...next,...(next.decoderTrace?{decoderTrace:boundDecoderTrace(next.decoderTrace,remaining)}:{})}]:existing;
- const engine=next?{encoderCalls:prior.encoderCalls+next.encoderCalls,encoderMs:prior.encoderMs+next.encoderMs,gpuEncoderOutputs:prior.gpuEncoderOutputs+next.gpuEncoderOutputs,timestampFastCalls:prior.timestampFastCalls+next.timestampFastCalls,...Object.fromEntries((['decoderCalls','decoderMs','cacheGpuTensors','cacheCpuTensors'] as const).filter(k=>prior[k]!==undefined||next[k]!==undefined).map(k=>[k,(prior[k]??0)+(next[k]??0)]))}:p.engine;
+ const engine=next?{encoderCalls:prior.encoderCalls+next.encoderCalls,encoderMs:prior.encoderMs+next.encoderMs,gpuEncoderOutputs:prior.gpuEncoderOutputs+next.gpuEncoderOutputs,timestampFastCalls:prior.timestampFastCalls+next.timestampFastCalls,...Object.fromEntries((['decoderCalls','decoderMs','cacheGpuTensors','cacheCpuTensors',...computeMetricKeys] as const).filter(k=>prior[k]!==undefined||next[k]!==undefined).map(k=>[k,(prior[k]??0)+(next[k]??0)]))}:p.engine;
  return {requestedWindows:p.requestedWindows+1,reportedWindows:p.reportedWindows+(sample?1:0),
  events:p.events+(sample?.events??0),timedEvents:p.timedEvents+(sample?.timedEvents??0),
  rawDurationSum:p.rawDurationSum+(sample?.rawDurationSum??0),rawDurationMax:Math.max(p.rawDurationMax,sample?.rawDurationMax??0),...(engine?{engine}:{}),...(engineWindows.length?{engineWindows}:{})};
