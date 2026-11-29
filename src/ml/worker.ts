@@ -4,6 +4,7 @@ import {compressedWasmFetch,validatedModelFetch,observedWhisperHttpFetch,offline
 import {env,WhisperForConditionalGeneration,WhisperTimeStampLogitsProcessor} from '@huggingface/transformers';
 import {emptyEngineMetrics,installWhisperTuning} from '../performance/engineTuning';
 import {newDecoderTrace} from '../performance/decoderTrace';
+import {attachEmbeddingBatch,newSpeakerBatchStats,releaseSpeakerTensors} from '../performance/speakerBatch';
 import {SileroPass} from './sileroVad';
 import {Wav2VecAlignment} from './wav2vecAlignment';
 import {ALIGNMENT_MAX_SAMPLES} from './forcedAlignment';
@@ -20,6 +21,9 @@ if(import.meta.env.PROD&&import.meta.env.MODE!=='standalone')env.fetch=compresse
 env.experimental_useCrossOriginStorage=false;
 // Optional profiling is installed before engine initialization. No per-kernel
 // console logging, unbounded arrays or model data leave the worker.
+const computeFlags=globalThis as typeof globalThis&{__iscribeSingleChunk?:boolean;__iscribeAttachEmbeddingBatch?:(runner:Parameters<typeof attachEmbeddingBatch>[0],processor:Parameters<typeof attachEmbeddingBatch>[1],model:Parameters<typeof attachEmbeddingBatch>[2])=>void;__iscribeReleaseSpeakerTensors?:typeof releaseSpeakerTensors};
+computeFlags.__iscribeReleaseSpeakerTensors=releaseSpeakerTensors;
+let speakerBatchStats:ReturnType<typeof newSpeakerBatchStats>|null=null;
 let memoryEnabled=false;
 let memoryWindow:MemoryWindow|null=null;
 function memorySample(event:string,fields:MemoryFields={}){
@@ -89,6 +93,11 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
    }
    return;
   }
+  if(data.type==='iscribe:speaker-compute'&&!preloading){
+   const stats=newSpeakerBatchStats();speakerBatchStats=stats;
+   computeFlags.__iscribeAttachEmbeddingBatch=(runner,processor,model)=>attachEmbeddingBatch(runner,processor,model,stats);
+   return;
+  }
   if(data.type==='iscribe:gpu-profile-enable'){enableGpuProfiling();return}
   if(data.type==='iscribe:gpu-power-preference'){
    if(!threadsConfigured&&'preference' in data&&data.preference==='high-performance')try{
@@ -99,6 +108,7 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
   }
   if(data.type==='iscribe:gpu-profile-begin'&&'id' in data&&typeof data.id==='number'){
    ensureTuning();fastTimestamp='fastTimestamp' in data&&data.fastTimestamp===true;
+   computeFlags.__iscribeSingleChunk='singleChunk' in data&&data.singleChunk===true;
    stopLagTimer();
    memoryWindow=memoryEnabled&&tuningInstalled?new MemoryWindow():null;
    const trace=newDecoderTrace();
@@ -112,7 +122,7 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
   if(data.type==='iscribe:gpu-profile-end'&&'id' in data&&typeof data.id==='number'){
    const sample=gpuSample?.id===data.id?gpuSample.value:null;
    if(memoryEnabled&&gpuSample?.id===data.id)memorySample('decoder-window',memoryWindow?.report()??{calls:0,gpuTensorBytes:null,cpuTensorBytes:null});
-   memoryWindow=null;stopLagTimer();gpuSample=null;fastTimestamp=false;
+   memoryWindow=null;stopLagTimer();gpuSample=null;fastTimestamp=false;computeFlags.__iscribeSingleChunk=false;
    postMessage({type:'iscribe:gpu-profile-result',id:data.id,sample});return;
   }
  }
@@ -137,7 +147,11 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
  preloading=true;
  const task=data.type==='iscribe:speakers'
   ? ('audio' in data&&data.audio instanceof Float32Array&&data.audio.length>0&&data.audio.length<=3600*16000
-     ? runSpeakerPass(data.audio,(status,percent)=>postMessage({type:'iscribe:speaker-progress',requestId,status,percent})).then(turns=>postMessage({type:'iscribe:speaker-result',requestId,turns}))
+     ? runSpeakerPass(data.audio,(status,percent)=>postMessage({type:'iscribe:speaker-progress',requestId,status,percent})).then(turns=>{
+      const s=speakerBatchStats;
+      if(s)memorySample('speaker-batch',{batchAttempts:s.attempts,batchAccepted:s.accepted,batchFallbacks:s.fallbacks,batchCalibrations:s.calibrations,batchSingleCalls:s.singleCalls,batchMs:Math.round(s.batchMs),batchSingleMs:Math.round(s.singleMs)});
+      postMessage({type:'iscribe:speaker-result',requestId,turns});
+     })
      : Promise.reject(new Error('Некорректное аудио для диаризации.')))
   : preloadDiarizationModels(info=>{
   if(info.status==='ready'){
@@ -149,7 +163,7 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
  void task
   .then(()=>postMessage({type:'iscribe:preload-complete',requestId}))
   .catch((error:unknown)=>postMessage({type:'iscribe:preload-error',requestId,message:error instanceof Error?error.message:String(error)}))
-  .finally(()=>{preloading=false});
+  .finally(()=>{preloading=false;speakerBatchStats=null;delete computeFlags.__iscribeAttachEmbeddingBatch});
 });
 
 // The VAD host uses a dedicated instance of this existing bundled Worker.

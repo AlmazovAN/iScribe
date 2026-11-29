@@ -59,6 +59,7 @@ export class ModelManager{
  private client:EngineClient|null=null;
  private asrWorker:Worker|null=null;
  readonly gpuProfilingEnabled=gpuProfileRequested();
+ readonly computeTrial=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('compute-trial')==='1';
  private readonly encoderGpuOutput=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-gpu')==='1';
  private readonly encoderCapture=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-capture')==='1';
  lastGpuProfile:{sample:GpuKernelSample|null}|null=null;
@@ -100,6 +101,7 @@ export class ModelManager{
  // Policy is applied only before initialization or at a committed boundary.
  resourcePolicy:ResourcePolicy|null=null;
  forceSingleWasmThread=false;
+ speakerComputeTrial=false;
  private sessionWasmThreads:number|null=null;
  wasmThreadConfiguration:WasmThreadConfiguration|null=null;
  get targetWasmThreads():number{
@@ -170,7 +172,8 @@ export class ModelManager{
     });
     // Worker FIFO: configuration precedes EngineClient.init. Optional call
     // also tolerates deterministic Worker test doubles without postMessage.
-    if(!this.forceSingleWasmThread&&(this.encoderGpuOutput||this.encoderCapture))try{worker.postMessage?.({type:'iscribe:encoder-experiment',gpuOutput:this.encoderGpuOutput})}catch{/* Optional experiment; never combine both modes. */}
+    const trialGpu=this.computeTrial&&id==='whisper-small'&&this.resourcePolicy?.effective==='max'&&!this.encoderCapture;
+    if(!this.forceSingleWasmThread&&(this.encoderGpuOutput||this.encoderCapture||trialGpu))try{worker.postMessage?.({type:'iscribe:encoder-experiment',gpuOutput:this.encoderGpuOutput||trialGpu})}catch{/* Optional experiment; never combine both modes. */}
     if(this.gpuProfilingEnabled)try{worker.postMessage?.({type:'iscribe:gpu-profile-enable'})}catch{/* Optional telemetry. */}
     if(this.resourcePolicy?.effective==='max')try{worker.postMessage?.({type:'iscribe:gpu-power-preference',preference:'high-performance'})}catch{/* Optional adapter hint. */}
     worker.postMessage?.({type:'iscribe:wasm-threads',requested:targetThreads});
@@ -306,7 +309,7 @@ export class ModelManager{
   const renderStart=readRenderMode(doc);
   if(profileId!==null)doc?.addEventListener('visibilitychange',onVisibility);
   try{
-   if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,fastTimestamp})}catch{/* Optional telemetry. */}
+   if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,fastTimestamp,singleChunk:this.computeTrial&&!this.forceSingleWasmThread&&this.active==='whisper-small'&&this.capabilities?.active==='webgpu'&&this.resourcePolicy?.effective==='max'})}catch{/* Optional telemetry. */}
    this.onProgress(language==='ru'?'Распознавание русской речи…':'Распознавание английской речи…',null);
    const result=await this.client.transcribe(audio,{language,task:'transcribe',diarize},{onDiarizationProgress:(processed,total)=>{if(generation===this.generation)this.onProgress(`Разделение говорящих (WASM): ${processed} / ${total}`,total?processed/total*100:null)},onPartial:(segments,processed,total)=>{if(generation!==this.generation)return;onPartial(segments);this.onProgress(`Распознано ${processed.toFixed(0)} / ${total.toFixed(0)} с`,total?processed/total*100:null)}});
    if(generation!==this.generation)throw new Error('Операция отменена.');
@@ -442,7 +445,8 @@ export class ModelManager{
   this.lastSpeakerPass=null;
   if(!Number.isSafeInteger(audio.length)||audio.length<1||audio.length>3600*16000)throw new Error('Некорректный размер PCM для диаризации.');
   this.disposeAsr();
-  const requested=this.targetWasmThreads,meter=new SpeakerPassMeter(requested,audio.length,performance.now());
+  const trial=this.computeTrial&&this.speakerComputeTrial&&this.forceSingleWasmThread;
+  const requested=trial?resolveWasmThreads(2,localWasmThreadEnvironment(import.meta.env.MODE==='standalone')):this.targetWasmThreads,meter=new SpeakerPassMeter(requested,audio.length,performance.now());
   this.lastSpeakerPass=meter.observation;
   this.busy=true;const generation=++this.generation;
   this.phase('diarizing',null,null);
@@ -475,6 +479,7 @@ export class ModelManager{
      }
     });
     worker!.postMessage({type:'iscribe:wasm-threads',requested});
+    if(trial)worker!.postMessage({type:'iscribe:speaker-compute'});
     memoryMark('speaker-input',{pcmBytes:audio.byteLength});
    meter.observation.transfer=postSpeakerAudio(worker!,{type:'iscribe:speakers',requestId,audio});
    }),{timeoutMs:this.speakerIdleMs,pollMs:Math.min(1000,Math.max(5,this.speakerIdleMs/4)),onTimeout:()=>{stopped=true;this.retirement.terminate(worker);this.rejectPreload?.(new WorkerStalledError())}});
