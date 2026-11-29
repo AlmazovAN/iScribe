@@ -1,4 +1,5 @@
 import {encoderExperiment} from './scripts/encoder-experiment.mjs';
+import {computeOptimization} from './scripts/compute-optimization.mjs';
 import {defineConfig} from 'vite';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {readFileSync} from 'node:fs';
@@ -22,12 +23,12 @@ export default defineConfig(({mode})=>{
  // Chromium requires a classic Worker for Blob URLs opened from file://.
  worker:{
   format:standalone?'iife':'es',
-  plugins:()=>standalone?[encoderExperiment(),{
+  plugins:()=>standalone?[encoderExperiment(),computeOptimization(),{
    name:'iscribe-standalone-worker-url',
    resolveImportMeta(property){
     if(property==='url')return 'self.location.href';
    }
-  }]:[encoderExperiment()]
+  }]:[encoderExperiment(),computeOptimization()]
  },
  experimental:{
   renderBuiltUrl(filename,{hostType}){
