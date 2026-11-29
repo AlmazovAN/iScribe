@@ -89,6 +89,7 @@ export class JobRunner{
  private readonly overlapRequest=readOverlapRequest();
  private overlapManager:ModelManager|null=null;
  private overlapTask:Promise<OverlapResult>|null=null;
+ private overlapRetirementFailed=false;
  private initialization:Promise<void>|undefined;
  private lease:Promise<unknown>|undefined;
  private committedWindows=new Map<string,number>();
@@ -363,7 +364,7 @@ export class JobRunner{
    });
   }else await task();
  }
- private get lifecycleBlocked(){return this.resourceBlocked||this.manager.resourceBlocked||Boolean(this.overlapManager?.resourceBlocked)}
+ private get lifecycleBlocked(){return this.resourceBlocked||this.manager.resourceBlocked||this.overlapRetirementFailed||Boolean(this.overlapManager?.resourceBlocked)}
  private blockResources(){
   this.resourceBlocked=true;this.idleModelLease.cancel();
   this.set({notice:'Не подтверждено завершение Worker. Новые задания остановлены; сохранённый текст доступен. Обновите страницу для нового сеанса.'});
@@ -1130,6 +1131,7 @@ export class JobRunner{
     // WASM sessions are replaced only if their thread target changes.
     const policy=this.resources.policy();this.manager.resourcePolicy=policy;
     this.set({activeResourcePolicy:policy});
+    if(this.overlapRetirementFailed)throw new WorkerDisposalError();
     if(this.overlapManager&&(policy.effective!=='max'||this.manager.capabilities?.active!=='webgpu'))await this.stopSpeakerOverlap();
     this.bench(id,b=>({...b,resources:observeWindowPolicy(b.resources,policy)}));
     if(this.manager.needsWasmThreadRefresh?.()){
@@ -1421,7 +1423,7 @@ export class JobRunner{
   const job=this.job(id),hints=collectDeviceHints(),request=this.overlapOptions??this.overlapRequest;
   const decision=overlapAdmission({...request,deviceMemoryGiB:this.overlapOptions?this.overlapOptions.deviceMemoryGiB:hints.deviceMemoryGiB,
    logicalProcessors:this.overlapOptions?this.overlapOptions.logicalProcessors:hints.logicalProcessors,
-   eligible:params.diarize&&params.model==='whisper-small'&&!this.alignmentEnabled&&!this.wordSpeakerEnabled&&!job.alignmentCheckpoint&&!job.wordSpeakerStats&&!job.windowPlan&&!job.recoveryLedger?.operations.diarization&&(job.benchmark?.resumedRuns??0)===0,
+   eligible:params.diarize&&params.model==='whisper-small'&&!this.alignmentEnabled&&!this.wordSpeakerEnabled&&!job.alignmentCheckpoint&&!job.wordSpeakerStats&&!job.windowPlan&&!job.recoveryLedger?.operations.diarization&&(job.recoveryLedger?.totalRecoveries??0)===0&&(job.benchmark?.resumedRuns??0)===0,
    maxMode:this.resources.policy().effective==='max',webgpu:this.manager.capabilities?.active==='webgpu',pcmBytes:audio.byteLength});
   if(decision==='disabled')return;
   const fields={overlapHeadroomMiB:Number.isFinite(request.availableMiB)&&request.availableMiB>=0&&request.availableMiB<=1048576?request.availableMiB:undefined};
@@ -1440,19 +1442,21 @@ export class JobRunner{
   this.overlapManager=auxiliary;
   const started=benchmarkNow();
   this.traceEvent(id,'speaker-overlap-start','speaker',{pcmSamples:audio.length});
+  this.traceEvent(id,'speaker-start','speaker');
   memoryMark('speaker-overlap-start',{pcmBytes:audio.byteLength});
   this.overlapTask=(async():Promise<OverlapResult>=>{
    let turns:SpeakerTurns|null=null;
    try{turns=await auxiliary.diarize(audio.slice())}
    catch{/* Bounded sequential fallback after ASR; no background writes/retry. */}
-   finally{if(this.overlapManager===auxiliary)this.overlapManager=null}
+   finally{if(auxiliary.resourceBlocked)this.overlapRetirementFailed=true;if(this.overlapManager===auxiliary)this.overlapManager=null}
    memoryMark(turns===null?'speaker-overlap-failed':'speaker-overlap-finished');
    return {turns,elapsedMs:benchmarkNow()-started,pass:auxiliary.lastSpeakerPass,blocked:auxiliary.resourceBlocked};
   })();
  }
  private async stopSpeakerOverlap(){
   const auxiliary=this.overlapManager;
-  if(auxiliary){auxiliary.cancel();const result=await this.overlapTask;if(result?.blocked||auxiliary.resourceBlocked)throw new WorkerDisposalError()}
+  if(auxiliary){auxiliary.cancel();await this.overlapTask;if(auxiliary.resourceBlocked)this.overlapRetirementFailed=true}
+  if(this.overlapRetirementFailed)throw new WorkerDisposalError();
  }
  private async joinSpeakerOverlap(id:string):Promise<SpeakerTurns|null>{
   const task=this.overlapTask;if(!task)return null;
@@ -1469,6 +1473,7 @@ export class JobRunner{
   this.finishAttempt(id,'diarization');
   this.bench(id,b=>addBenchmarkTiming(b,'speakerMs',result.elapsedMs));
   this.traceEvent(id,'speaker-overlap-join','speaker',{elapsedMs:result.elapsedMs,segmentCount:result.turns.length});
+  this.traceEvent(id,'speaker-result','speaker',{elapsedMs:result.elapsedMs,segmentCount:result.turns.length});
   return result.turns;
  }
  private async runDiarization(id:string,audio:Float32Array):Promise<SpeakerTurns>{
