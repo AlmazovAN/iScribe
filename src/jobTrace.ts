@@ -1,5 +1,5 @@
 import {memoryReport} from './performance/memoryProfiler';
-import type {OverlapDecision} from './performance/speakerOverlap';
+import type {OverlapDecision,OverlapJobBlock} from './performance/speakerOverlap';
 import type {Job} from './jobs';
 import {qualitySummary,type AsrWindowQuality} from './ml/asrQuality';
 import {validateAlignmentCheckpoint} from './ml/forcedAlignment';
@@ -108,6 +108,8 @@ export type TraceEvent={
  overlapReason?:OverlapDecision;
  overlapHeadroomMiB?:number;
  overlapHeadroomKnown?:boolean;
+ overlapJobBlock?:OverlapJobBlock;
+ overlapRecoveryCount?:number;
  overlapStopReason?:'policy'|'asr-error'|'asr-restart'|'decoder-slowdown';
  overlapMs?:number;
  errorKind?:TraceErrorKind;
