@@ -1,6 +1,15 @@
 // Transformers.js 4.3.1 Whisper timestamp processor, with equivalent
 // Float32 rounding at the same two points as log_softmax().map(Math.exp).
 // No sampling, timestamp rules or model weights are changed.
+// The fast timestamp processor has an existing reference-equivalence suite.
+ // Default only for Small/WebGPU/Max, and keep an explicit A/B switch.
+export function timestampFastRequested(hash:string,model:string|null,backend:string|null,mode:string|undefined,auxiliary:boolean):boolean{
+ if(auxiliary)return false;
+ const flag=new URLSearchParams(hash.replace(/^#/,'')).get('timestamp-fast');
+ if(flag==='0')return false;
+ if(flag==='1')return true;
+ return model==='whisper-small'&&backend==='webgpu'&&mode==='max';
+}
 export function timestampMassWins(logits:Float32Array,begin:number):boolean{
  let textMax=logits[0],hasTimestamp=false;
  for(let i=1;i<begin;i++)if(logits[i]>textMax)textMax=logits[i];
@@ -12,10 +21,11 @@ export function timestampMassWins(logits:Float32Array,begin:number):boolean{
  }
  if(!hasTimestamp||!Number.isFinite(maximum))return false;
  let sum=0;
- for(let i=0;i<logits.length;i++)sum+=Math.exp(logits[i]-maximum);
+ // Masked logits contribute exact +0; omit these unnecessary exp calls.
+ for(let i=0;i<logits.length;i++)if(logits[i]!==-Infinity)sum+=Math.exp(logits[i]-maximum);
  const logSum=Math.log(sum);
  let timestampSum=0;
- for(let i=begin;i<logits.length;i++)timestampSum+=Math.fround(Math.exp(Math.fround(logits[i]-maximum-logSum)));
+ for(let i=begin;i<logits.length;i++)if(logits[i]!==-Infinity)timestampSum+=Math.fround(Math.exp(Math.fround(logits[i]-maximum-logSum)));
  return Math.log(timestampSum)>Math.fround(textMax-maximum-logSum);
 }
 export type TimestampRules={no_timestamps_token_id:number;timestamp_begin:number;begin_index:number;eos_token_id:number};
@@ -55,7 +65,7 @@ export function observeDecoderResult(m:EngineMetrics,result:unknown,elapsed:numb
 // The real exported Whisper classes are patched once, inside the ASR Worker.
 // Only our own GPU encoder outputs are disposed, after a completed generation
 // or immediately before its next sequential encoder pass.
-export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,metrics:()=>EngineMetrics|null,fastEnabled:()=>boolean,gpuOutputEnabled:()=>boolean=()=>false,observeMemory?:(result:unknown)=>void){
+export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,metrics:()=>EngineMetrics|null,fastEnabled:()=>boolean,gpuOutputEnabled:()=>boolean=()=>false,observeMemory?:(result:unknown)=>void,observeEncoderMemory?:(tensor:unknown)=>void){
  const timestamp=(timestampClass as {prototype:{_call:TimestampCall}}).prototype;
  const original=timestamp._call;
  const model=(modelClass as {prototype:{generate:ModelCall;_prepare_encoder_decoder_kwargs_for_generation:ModelCall;forward?:ModelCall}}).prototype;
@@ -138,6 +148,7 @@ export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,m
   const result=await prepare.apply(this,args);
   const m=metrics();if(m){m.encoderCalls++;m.encoderMs+=performance.now()-started}
   const tensor=(result as {encoder_outputs?:TensorLike})?.encoder_outputs;
+  if(observeEncoderMemory)try{observeEncoderMemory(tensor)}catch{/* optional memory observation */}
   if(tensor?.location==='gpu-buffer'){if(gpuOutputEnabled())owned.set(this,tensor);if(m)m.gpuEncoderOutputs++}
   return result;
  };
