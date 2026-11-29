@@ -245,3 +245,7 @@ Opt-in #backend-compare=1 runs the first four identical full-decoded windows on 
 
 
 - ENGINE-04: decoder trace bounds, validation, mock session run and cache observation; local test suite and real-device five-run comparison NOT TESTED at authoring.
+
+
+
+- ENGINE-05: text-only progress, real count semantics, no progress bar/control, status placement, visibility diagnostics; local full suite and device tests NOT TESTED at authoring.

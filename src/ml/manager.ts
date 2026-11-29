@@ -1,4 +1,5 @@
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
+import {readRenderMode} from '../performance/renderIsolation';
 import {EngineClient,type CapabilityReport,type TranscriptSegment,type SpeakerTurn,type BackendId} from '@yourdevice/engine';
 import EngineWorker from './worker?worker';
 import {postSpeakerAudio} from './workerTransfer';
@@ -265,6 +266,7 @@ export class ModelManager{
   const visibilityStart=visibility(),visibilityChanges:{atMs:number;state:string}[]=[];
   let visibilityDropped=0;
   const onVisibility=()=>{if(visibilityChanges.length<64)visibilityChanges.push({atMs:performance.timeOrigin+performance.now(),state:visibility()});else visibilityDropped++};
+  const renderStart=readRenderMode(doc);
   if(profileId!==null)doc?.addEventListener('visibilitychange',onVisibility);
   try{
    if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,fastTimestamp})}catch{/* Optional telemetry. */}
@@ -274,7 +276,7 @@ export class ModelManager{
    if(profileId!==null){
     const sample=await this.readGpuProfile(profileId);
     if(generation!==this.generation)throw new Error('Операция отменена.');
-    if(sample?.engine?.decoderTrace)sample.engine.decoderTrace.host={generation,visibilityStart,visibilityEnd:visibility(),visibilityChanges,visibilityDropped};
+    if(sample?.engine?.decoderTrace)sample.engine.decoderTrace.host={generation,visibilityStart,visibilityEnd:visibility(),visibilityChanges,visibilityDropped,renderStart,renderEnd:readRenderMode(doc),renderChanges:[],renderDropped:0};
     this.lastGpuProfile={sample};
    }
    this.phase('ready');

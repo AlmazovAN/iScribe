@@ -138,3 +138,7 @@ Opt-in #backend-compare=1 runs the first four identical full-decoded windows on 
 
 
 - ENGINE-04: Decoder wall-clock speed varies at fixed call counts. Root cause unverified; detailed trace is bounded, session hook may be unavailable, no direct GPU utilization or transfer telemetry.
+
+
+
+- ENGINE-05: actual root cause and static-UI performance gain remain unverified. Separate live encoder-window completion is unavailable; UI uses saved checkpoints.

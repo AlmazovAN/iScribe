@@ -1,8 +1,9 @@
 // ENGINE-04: bounded wall-clock observations; never read tensor contents or fence GPU.
+import {stateDuring,type RenderObservation} from './renderIsolation';
 export const DECODER_TRACE_LIMIT=512;
 export const DECODER_JOB_LIMIT=12000;
 export type DecoderCall=[offsetMs:number,forwardMs:number,sessionCalls:number,sessionMs:number|null,gapMs:number|null,gpuCacheOutputs:number,cpuCacheOutputs:number];
-export type DecoderTrace={timeOriginMs:number;startedMs:number;calls:DecoderCall[];dropped:number;sessionHookAvailable:boolean;workerLagMaxMs:number|null;workerLagSamples:number;timestampMs:number;timestampCalls:number;host?:{generation:number;visibilityStart:string;visibilityEnd:string;visibilityChanges:{atMs:number;state:string}[];visibilityDropped:number}};
+export type DecoderTrace={timeOriginMs:number;startedMs:number;calls:DecoderCall[];dropped:number;sessionHookAvailable:boolean;workerLagMaxMs:number|null;workerLagSamples:number;timestampMs:number;timestampCalls:number;host?:{generation:number;visibilityStart:string;visibilityEnd:string;visibilityChanges:{atMs:number;state:string}[];visibilityDropped:number;renderStart?:RenderObservation;renderEnd?:RenderObservation;renderChanges?:{atMs:number;state:RenderObservation}[];renderDropped?:number}};
 export function newDecoderTrace(now=performance.now(),origin=performance.timeOrigin):DecoderTrace{
  return {timeOriginMs:origin,startedMs:now,calls:[],dropped:0,sessionHookAvailable:false,workerLagMaxMs:null,workerLagSamples:0,timestampMs:0,timestampCalls:0};
 }
@@ -30,9 +31,25 @@ export function boundDecoderTrace(trace:DecoderTrace,remaining:number):DecoderTr
  const calls=trace.calls.slice(0,Math.max(0,remaining));
  return {...trace,calls,dropped:trace.dropped+trace.calls.length-calls.length};
 }
+// Group calls by stable state. Calls straddling a recorded transition are
+// reported separately; missing/truncated host observations stay unknown.
+export function summarizeRenderStates(trace:DecoderTrace){
+ const h=trace.host;
+ if(!h)return null;
+ const groups:Record<string,{count:number;totalMs:number;fastCalls:number;slowCalls:number}>={};
+ for(const c of trace.calls){
+  const start=trace.timeOriginMs+trace.startedMs+c[0],end=start+c[1];
+  const visible=h.visibilityDropped?'unavailable':stateDuring(h.visibilityStart,h.visibilityChanges,start,end);
+  const render=h.renderDropped?'unavailable':stateDuring(h.renderStart??'unavailable',h.renderChanges??[],start,end);
+  const key=visible+'/'+render;
+  const group=groups[key]??(groups[key]={count:0,totalMs:0,fastCalls:0,slowCalls:0});
+  group.count++;group.totalMs+=c[1];if(c[1]<100)group.fastCalls++;if(c[1]>=200)group.slowCalls++;
+ }
+ return Object.fromEntries(Object.entries(groups).map(([key,g])=>[key,{...g,totalMs:round(g.totalMs),meanMs:round(g.totalMs/g.count)}]));
+}
 export function summarizeDecoderTrace(trace:DecoderTrace){
  const sorted=trace.calls.map(c=>c[1]).sort((a,b)=>a-b);
  const percentile=(p:number)=>sorted.length?sorted[Math.ceil(p*sorted.length)-1]:null;
  const transitions=trace.calls.flatMap((c,i)=>i>0&&((c[1]>=200)!==(trace.calls[i-1][1]>=200))?[i+1]:[]);
- return { ...trace,callColumns:['offsetMs','forwardMs','sessionCalls','sessionMs','gapMs','gpuCacheOutputs','cpuCacheOutputs'],p50Ms:percentile(.5),p95Ms:percentile(.95),maxMs:percentile(1),slowCalls:sorted.filter(n=>n>=200).length,criticalCalls:sorted.filter(n=>n>=400).length,transitionCallIndices:transitions,thresholdMs:200,scope:'recorded calls only; forward/session are inclusive wall time, not GPU kernel time; gap includes all between-forward work; null is unavailable' };
+ return { ...trace,callColumns:['offsetMs','forwardMs','sessionCalls','sessionMs','gapMs','gpuCacheOutputs','cpuCacheOutputs'],p50Ms:percentile(.5),p95Ms:percentile(.95),maxMs:percentile(1),slowCalls:sorted.filter(n=>n>=200).length,criticalCalls:sorted.filter(n=>n>=400).length,transitionCallIndices:transitions,thresholdMs:200,renderStateSummary:summarizeRenderStates(trace),scope:'recorded calls only; forward/session are inclusive wall time, not GPU kernel time; gap includes all between-forward work; null is unavailable' };
 }

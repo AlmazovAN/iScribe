@@ -66,7 +66,7 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
   state.speakerDownload==='loading'?'Загрузка комплекта…':
   modelState.speakers.ready?'Скачано':'Скачать комплект';
  return <>
- <div className="app" hidden={colab==='open'}>
+ <div className="app" data-iscribe-render-mode="static" hidden={colab==='open'}>
   <header><a className="brand" href="./"><span className="mark">iS</span>iScribe</a><div className="local-header-actions"><span className="local"><i/>Обработка на вашем устройстве</span><button ref={colabButton} type="button" onClick={()=>setColab('open')}>Google Drive / Colab</button></div></header>
   <main>
    <section className="intro"><p className="eyebrow">ИЗ ЗАПИСИ — В ТЕКСТ</p><h1>Лишнее уходит.<span> Нужное остаётся</span></h1><p>Добавьте записи. Получайте текст, время и спикеров — по мере готовности.</p></section>

@@ -9,7 +9,9 @@ it('keeps both text exports enabled while speaker processing is running',()=>{
  const job={...createJob(new File(['a'],'meeting.wav'),{model:'whisper-small',language:'ru',diarize:true}),stage:'speakers' as const,asrComplete:true,duration:60,nextWindow:3,percent:50,segments:[{start:0,end:1,text:'Готовый текст'}]};
  const html=renderToStaticMarkup(<JobRow job={job} active onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}} onPreview={()=>{}}/>);
  expect(html).toContain('≈ 00:30 / 01:00');
- expect(html).toContain('data-processing="true"');
+ expect(html).not.toContain('<progress');expect(html).not.toContain('file-progress-track');
+ expect(html).toContain('Encoder:');expect(html).toContain('50%');
+ expect(html.indexOf('file-queue-status')).toBeLessThan(html.indexOf('file-title'));
  expect(html).toContain('>Скачать TXT</button>');expect(html).toContain('>TXT + time</button>');expect(html).toContain('<button disabled="">TXT + time + speaker');
  expect(html).not.toContain('<button disabled="">Скачать TXT');expect(html).not.toContain('<button disabled="">TXT + time</button>');
 });
@@ -35,4 +37,10 @@ it('does not create an unsafe window plan when metadata claims more than one hou
  const job={...j,duration:Infinity};
  const html=renderToStaticMarkup(<JobRow job={job} active={false} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}} onPreview={()=>{}}/>);
  expect(html).toContain('Длительность уточняется');
+});
+
+it('shows actual saved counts and no invented total or completion for pending work',()=>{
+ const j=createJob(new File(['a'],'meeting.wav'),{model:'whisper-small',language:'ru',diarize:true});
+ const html=renderToStaticMarkup(<JobRow job={{...j,duration:60,stage:'recognizing',nextWindow:1,segments:[{start:0,end:10,text:'saved'}]}} active queuePosition={1} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}} onPreview={()=>{}}/>);
+ expect(html).toContain('1/3 (00:30 / 01:00)');expect(html).toContain('2/3 (00:30 / 01:00)');expect(html).toContain('1/— (00:10 / 01:00)');expect(html).toContain('0/2 (00:00 / 01:00)');expect(html).not.toContain('<progress');
 });

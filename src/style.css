@@ -90,19 +90,6 @@ button.trash-button:hover:not(:disabled) { color: #843f32; border-color: #c2988c
 }
 .file-progress-metrics dt { font-weight: 750; }
 .file-progress-metrics dd { margin: 0; overflow-wrap: anywhere; }
-.file-progress-track {
- position: relative; isolation: isolate; overflow: hidden; margin: 6px 0 4px; border-radius: 9px;
-}
-.file-progress-track progress { margin: 0; height: 6px; }
-.file-progress-track[data-processing="true"]::after {
- content: ""; position: absolute; inset: 0; pointer-events: none;
- background: linear-gradient(90deg,transparent 28%,#a8d8ad 45%,#f2d79a 50%,#a8d8ad 55%,transparent 72%);
- transform: translateX(-100%); animation: file-progress-shimmer 2s linear infinite;
-}
-@keyframes file-progress-shimmer { to { transform: translateX(100%); } }
-@media(prefers-reduced-motion: reduce){
- .file-progress-track[data-processing="true"]::after { animation: none; transform: none; opacity: .45; }
-}
 
 /* Compact model settings; performance is a visual selection only for now. */
 .model-panel .panel-heading{flex-wrap:wrap}
@@ -144,3 +131,13 @@ button.trash-button:hover:not(:disabled) { color: #843f32; border-color: #c2988c
  .audio-panel .file-row { transition: none; }
 }
 
+
+/* ENGINE-05: permanently static local UI. No progress bar, animation or transition. */
+.app[hidden]{display:none!important}
+.app,.app::before,.app::after,.app *,.app *::before,.app *::after{animation:none!important;transition:none!important}
+.file-info .file-queue-status{margin:0 0 4px;gap:5px}
+.file-info .file-state-detail{font-size:10px;display:block;line-height:1.35;margin:0 0 4px;color:#587052;overflow-wrap:anywhere}
+.file-progress-metrics{margin:0;gap:3px 8px;align-items:baseline}
+.file-progress-metrics dd{font-variant-numeric:tabular-nums}
+.file-progress-metrics .metric-percent{white-space:nowrap;font-weight:650}
+@media(min-width:1051px){.audio-panel .file-row{grid-template-columns:minmax(200px,1fr) minmax(210px,270px) auto}}
