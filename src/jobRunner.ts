@@ -33,7 +33,7 @@ import {observeWasmThreads} from './performance/wasmThreads';
 import {AsrPayloadPool,emptyMemoryObservations,observePayload,shouldReleaseAfterQueue} from './performance/memoryPolicy';
 import {emptyStorageUi,ProgressGate,shouldPersistStreamEvent,type StorageUiObservations} from './performance/storageUiPolicy';
 import {emptySpeakerPerformance,type SpeakerPassObservation} from './performance/speakerPerformance';
-import {overlapAdmission,readOverlapRequest,type OverlapAdmission} from './performance/speakerOverlap';
+import {overlapAdmission,readOverlapRequest,SpeakerOverlapGuard,type OverlapAdmission} from './performance/speakerOverlap';
 import {captureRunContext} from './performance/runContext';
 import {AudioPipeline,emptyPipeline} from './performance/audioPipeline';
 import {prepareStreamWindow,type PreparedStreamWindow} from './performance/prefetchStream';
@@ -50,7 +50,7 @@ type StreamSession={audio:StreamedAudio;windows:number;rotations:number;closed:b
 type SplitPart={part:number;totalParts:number};
 type SpeechPlan={windows:AudioWindow[];initial:CheckpointProgress};
 type SpeakerTurns=Awaited<ReturnType<ModelManager['diarize']>>;
-type OverlapResult={turns:SpeakerTurns|null;elapsedMs:number;pass:SpeakerPassObservation|null;blocked:boolean};
+type OverlapResult={turns:SpeakerTurns|null;elapsedMs:number;startedAt:number;endedAt:number;pass:SpeakerPassObservation|null;blocked:boolean};
 type OverlapTestOptions=Pick<OverlapAdmission,'enabled'|'availableMiB'|'deviceMemoryGiB'|'logicalProcessors'>&{createManager:()=>ModelManager};
 type JobPipeline=PipelineOrchestrator<Float32Array|StreamedAudio,SpeechPlan,SpeakerTurns>;
 export class JobRunner{
@@ -86,10 +86,11 @@ export class JobRunner{
  private readonly alignmentEnabled:boolean;
  private readonly wordSpeakerEnabled:boolean;
  private readonly overlapOptions?:OverlapTestOptions;
- private readonly overlapRequest=readOverlapRequest();
+ private readonly overlapRequest:ReturnType<typeof readOverlapRequest>;
  private overlapManager:ModelManager|null=null;
  private overlapTask:Promise<OverlapResult>|null=null;
  private overlapRetirementFailed=false;
+ private overlapAsrEndAt:number|null=null;
  private initialization:Promise<void>|undefined;
  private lease:Promise<unknown>|undefined;
  private committedWindows=new Map<string,number>();
@@ -106,6 +107,8 @@ export class JobRunner{
  private readonly streamRotateWindows:number;
  constructor(options:{speakerOverlap?:OverlapTestOptions;wordSpeakerEnabled?:boolean;alignmentEnabled?:boolean;adaptiveSegmentation?:boolean;vadEnabled?:boolean;checkpointArtifacts?:boolean;decoderPreference?:AudioDecoderKind;backendPolicy?:BackendPolicy;resources?:ResourceManager;boundaryWait?:typeof waitAtBoundary;store?:JobStore;manager?:ModelManager;decode?:(file:File,signal?:AbortSignal,recovery?:FfmpegFrameRecovery)=>Promise<Float32Array>;openStream?:typeof openSelectedStream;download?:typeof downloadTranscript;downloadDiagnostic?:typeof downloadDiagnosticJson;asrIdleMs?:number;streamOpenIdleMs?:number;streamDecodeIdleMs?:number;streamResampleIdleMs?:number;streamPcmIdleMs?:number;streamRotateWindows?:number}={}){
   this.overlapOptions=options.speakerOverlap;
+  // Injected runtimes remain deterministic unless a test explicitly enables overlap.
+  this.overlapRequest=options.manager?{enabled:false,availableMiB:null}:readOverlapRequest();
   this.backendPolicy=options.backendPolicy??new BackendPolicy();
   this.resources=options.resources??new ResourceManager();this.boundaryWait=options.boundaryWait??waitAtBoundary;
   this.state={...this.state,performanceMode:this.resources.selected};
@@ -614,7 +617,7 @@ export class JobRunner{
   try{await this.executeAudio(id,audio,audioStarted,decodeStarted,file,pipeline,session,checkpoints);completed=true}
   finally{
    try{await this.stopSpeakerOverlap();if(this.overlapTask&&(await this.overlapTask).blocked)throw new WorkerDisposalError()}
-   finally{this.overlapTask=null;if(session)this.closeStreamSession(id,session,completed?'finish':this.cancelled?'cancel':'error')}
+   finally{this.overlapTask=null;this.overlapAsrEndAt=null;if(session)this.closeStreamSession(id,session,completed?'finish':this.cancelled?'cancel':'error')}
   }
  }
  private checkpointProfile(id:string){
@@ -1105,6 +1108,7 @@ export class JobRunner{
    this.patch(id,{stage:'recognizing',status:checkpointLabel(initial),percent:initial.percent,backend:this.manager.capabilities?.active??this.state.backend});
    let previousAttemptEnd:number|undefined,previousInferenceMs=0;
    const decoderGuard=new DecoderStabilityGuard();
+   let overlapGuard:SpeakerOverlapGuard|undefined;
    const signal=this.abort!.signal;
    const requestedPrefetch=typeof location==='undefined'?null:new URLSearchParams(location.hash.slice(1)).get('pcm-prefetch');
    const newPipeline=()=>new AudioPipeline<PreparedStreamWindow>(signal,requestedPrefetch==='4'?4:2);
@@ -1132,7 +1136,9 @@ export class JobRunner{
     const policy=this.resources.policy();this.manager.resourcePolicy=policy;
     this.set({activeResourcePolicy:policy});
     if(this.overlapRetirementFailed||this.overlapManager?.resourceBlocked)throw new WorkerDisposalError();
-    if(this.overlapManager&&(policy.effective!=='max'||this.manager.capabilities?.active!=='webgpu'))await this.stopSpeakerOverlap();
+    if(this.overlapManager&&(policy.effective!=='max'||this.manager.capabilities?.active!=='webgpu')){
+     this.traceEvent(id,'speaker-overlap-stop','speaker',{overlapStopReason:'policy',window:index+1});await this.stopSpeakerOverlap();this.check();
+    }
     this.bench(id,b=>({...b,resources:observeWindowPolicy(b.resources,policy)}));
     if(this.manager.needsWasmThreadRefresh?.()){
      this.set({operation:'Настройка потоков WASM'});
@@ -1306,6 +1312,7 @@ export class JobRunner{
       this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',elapsed),attempts:b.attempts+1,failedAttempts:b.failedAttempts+1}));
       this.traceEvent(id,'window-error','asr',{window:index+1,totalWindows:windows.length,attempt,workerGeneration,elapsedMs:Date.now()-attemptStarted,errorKind:traceErrorKind(error),backend:traceBackend(attemptBackend)});
       this.check();
+      if(this.overlapManager)this.traceEvent(id,'speaker-overlap-stop','speaker',{overlapStopReason:'asr-error',window:index+1});
       await this.stopSpeakerOverlap();this.check();
       this.backendPolicy.invalidate(params.model,params.language,attemptBackend);
       if(this.manager.resourceBlocked)throw new WorkerDisposalError();
@@ -1376,13 +1383,20 @@ export class JobRunner{
     previousInferenceMs=successfulAttemptMs;
     this.traceEvent(id,'checkpoint-committed','checkpoint',{window:index+1,totalWindows:windows.length,committedWindows:index+1,elapsedMs:checkpointMs});
     this.check();
-    // Launch at the first durable window, not during model initialization.
-    if(index===0&&windows.length>1&&initial.completedWindows===0&&audio instanceof Float32Array)await this.startSpeakerOverlap(id,audio,params);
     // Only successful, durable windows may trigger a proactive restart.
     // The last profile belongs to this completed attempt; missing data
     // breaks the consecutive-window sequence. Never replay committed audio.
     const health=policy.effective==='max'&&this.resources.selected==='max'&&this.manager.capabilities?.active==='webgpu'&&!this.manager.forceSingleWasmThread
      ?decoderHealth(this.manager.lastGpuProfile?.sample?.engine?.decoderTrace):null;
+    // Launch only after the first durable window and model initialization.
+    // Use this completed window as the pre-overlap latency reference.
+    if(index===0&&windows.length>1&&initial.completedWindows===0&&audio instanceof Float32Array){
+     overlapGuard=new SpeakerOverlapGuard(health);
+     await this.startSpeakerOverlap(id,audio,params);
+    }else if(this.overlapManager&&overlapGuard?.observe(health)&&index+1<windows.length){
+     this.traceEvent(id,'speaker-overlap-stop','speaker',{overlapStopReason:'decoder-slowdown',window:index+1,decoderMedianMs:health?.medianMs});
+     await this.stopSpeakerOverlap();this.check();
+    }
     const restart=decoderGuard.observe(health,windows.length-index-1);
     if(restart&&health){
      const fields={window:index+1,totalWindows:windows.length,committedWindows:index+1,backend:'webgpu' as const,decoderMedianMs:health.medianMs,decoderSlowFraction:health.slowFraction,decoderSteadyCalls:health.calls};
@@ -1390,6 +1404,7 @@ export class JobRunner{
      await this.persist(id);this.check();
      const recoveryStarted=benchmarkNow();
      try{
+      if(this.overlapManager)this.traceEvent(id,'speaker-overlap-stop','speaker',{overlapStopReason:'asr-restart',window:index+1});
       await this.stopSpeakerOverlap();this.check();
       const prepared=await this.manager.restartSlowWebGpu(params.model);
       this.check();
@@ -1414,6 +1429,7 @@ export class JobRunner{
    }
    // All windows may be valid even when no speech is recognized. Final QA
    // records empty-text and suppresses the automatic empty download.
+   if(this.overlapTask)this.overlapAsrEndAt=benchmarkNow();
    await this.commit(id,{asrComplete:true,percent:100,status:'Текст готов и сохранён'});this.check();
  }
  // Auxiliary manager owns its own worker, progress callbacks and generation.
@@ -1421,14 +1437,13 @@ export class JobRunner{
  // runner consumes its result after the ASR checkpoint barrier.
  private async startSpeakerOverlap(id:string,audio:Float32Array,params:JobParams){
   const request=this.overlapOptions??this.overlapRequest;
-  if(!request.enabled)return;
   const job=this.job(id),hints=collectDeviceHints();
   const decision=overlapAdmission({...request,deviceMemoryGiB:this.overlapOptions?this.overlapOptions.deviceMemoryGiB:hints.deviceMemoryGiB,
    logicalProcessors:this.overlapOptions?this.overlapOptions.logicalProcessors:hints.logicalProcessors,
    eligible:params.diarize&&params.model==='whisper-small'&&!this.alignmentEnabled&&!this.wordSpeakerEnabled&&!job.alignmentCheckpoint&&!job.wordSpeakerStats&&!job.windowPlan&&!job.recoveryLedger?.operations.diarization&&(job.recoveryLedger?.totalRecoveries??0)===0&&(job.benchmark?.resumedRuns??0)===0,
    maxMode:this.resources.policy().effective==='max',webgpu:this.manager.capabilities?.active==='webgpu',pcmBytes:audio.byteLength});
-  const fields={overlapHeadroomMiB:Number.isFinite(request.availableMiB)&&request.availableMiB>=0&&request.availableMiB<=1048576?request.availableMiB:undefined};
-  if(decision!=='admitted'){this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:decision});return}
+  const fields={overlapHeadroomMiB:typeof request.availableMiB==='number'&&Number.isFinite(request.availableMiB)&&request.availableMiB>=0&&request.availableMiB<=1048576?request.availableMiB:undefined,overlapHeadroomKnown:request.availableMiB!==null};
+  if(decision!=='admitted'){if(params.diarize)this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:decision});return}
   const auxiliary=this.overlapOptions?.createManager()??new ModelManager();
   let cached=false;
   try{const c=await auxiliary.speakersCached();cached=c.segmentation&&c.embedding}catch{/* Missing/unreadable cache: normal sequential path. */}
@@ -1441,7 +1456,7 @@ export class JobRunner{
   // The auxiliary manager then transfers that copy, not the ASR buffer.
   auxiliary.forceSingleWasmThread=true;
   this.overlapManager=auxiliary;
-  const started=benchmarkNow();
+  const started=benchmarkNow();this.overlapAsrEndAt=null;
   this.traceEvent(id,'speaker-overlap-start','speaker',{pcmSamples:audio.length});
   this.traceEvent(id,'speaker-start','speaker');
   memoryMark('speaker-overlap-start',{pcmBytes:audio.byteLength});
@@ -1451,7 +1466,8 @@ export class JobRunner{
    catch{/* Bounded sequential fallback after ASR; no background writes/retry. */}
    finally{if(auxiliary.resourceBlocked)this.overlapRetirementFailed=true;if(this.overlapManager===auxiliary)this.overlapManager=null}
    memoryMark(turns===null?'speaker-overlap-failed':'speaker-overlap-finished');
-   return {turns,elapsedMs:benchmarkNow()-started,pass:auxiliary.lastSpeakerPass,blocked:auxiliary.resourceBlocked};
+   const endedAt=benchmarkNow();
+   return {turns,elapsedMs:endedAt-started,startedAt:started,endedAt,pass:auxiliary.lastSpeakerPass,blocked:auxiliary.resourceBlocked};
   })();
  }
  private async stopSpeakerOverlap(){
@@ -1467,13 +1483,14 @@ export class JobRunner{
   this.releaseIdleModel(id);if(this.lifecycleBlocked)throw new WorkerDisposalError();
   const result=await task;this.overlapTask=null;this.check();
   if(result.blocked)throw new WorkerDisposalError();
+  const overlapMs=Math.max(0,Math.min(result.endedAt,this.overlapAsrEndAt??result.startedAt)-result.startedAt);
   this.perf(id,'speakerPass',result.elapsedMs);
   const pass=result.pass;
   if(pass)this.bench(id,b=>{const prev=b.speakerPerformance??emptySpeakerPerformance();return {...b,speakerPerformance:{...prev,passes:prev.passes+1,failedPasses:prev.failedPasses+(pass.status==='passed'?0:1),lastPass:{...pass,threads:{...pass.threads}}}}});
-  if(result.turns===null){this.traceEvent(id,'speaker-overlap-fallback','speaker',{elapsedMs:result.elapsedMs});this.traceEvent(id,'speaker-error','speaker',{elapsedMs:result.elapsedMs,errorKind:'other'});return null}
+  if(result.turns===null){this.traceEvent(id,'speaker-overlap-fallback','speaker',{elapsedMs:result.elapsedMs,overlapMs});this.traceEvent(id,'speaker-error','speaker',{elapsedMs:result.elapsedMs,errorKind:'other'});return null}
   this.finishAttempt(id,'diarization');
   this.bench(id,b=>addBenchmarkTiming(b,'speakerMs',result.elapsedMs));
-  this.traceEvent(id,'speaker-overlap-join','speaker',{elapsedMs:result.elapsedMs,segmentCount:result.turns.length});
+  this.traceEvent(id,'speaker-overlap-join','speaker',{elapsedMs:result.elapsedMs,overlapMs,segmentCount:result.turns.length});
   this.traceEvent(id,'speaker-result','speaker',{elapsedMs:result.elapsedMs,segmentCount:result.turns.length});
   return result.turns;
  }
