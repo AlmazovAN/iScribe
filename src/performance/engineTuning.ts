@@ -1,6 +1,15 @@
 // Transformers.js 4.3.1 Whisper timestamp processor, with equivalent
 // Float32 rounding at the same two points as log_softmax().map(Math.exp).
 // No sampling, timestamp rules or model weights are changed.
+// The fast timestamp processor has an existing reference-equivalence suite.
+ // Default only for Small/WebGPU/Max, and keep an explicit A/B switch.
+export function timestampFastRequested(hash:string,model:string|null,backend:string|null,mode:string|undefined,auxiliary:boolean):boolean{
+ if(auxiliary)return false;
+ const flag=new URLSearchParams(hash.replace(/^#/,'')).get('timestamp-fast');
+ if(flag==='0')return false;
+ if(flag==='1')return true;
+ return model==='whisper-small'&&backend==='webgpu'&&mode==='max';
+}
 export function timestampMassWins(logits:Float32Array,begin:number):boolean{
  let textMax=logits[0],hasTimestamp=false;
  for(let i=1;i<begin;i++)if(logits[i]>textMax)textMax=logits[i];
@@ -12,10 +21,11 @@ export function timestampMassWins(logits:Float32Array,begin:number):boolean{
  }
  if(!hasTimestamp||!Number.isFinite(maximum))return false;
  let sum=0;
- for(let i=0;i<logits.length;i++)sum+=Math.exp(logits[i]-maximum);
+ // Masked logits contribute exact +0; omit these unnecessary exp calls.
+ for(let i=0;i<logits.length;i++)if(logits[i]!==-Infinity)sum+=Math.exp(logits[i]-maximum);
  const logSum=Math.log(sum);
  let timestampSum=0;
- for(let i=begin;i<logits.length;i++)timestampSum+=Math.fround(Math.exp(Math.fround(logits[i]-maximum-logSum)));
+ for(let i=begin;i<logits.length;i++)if(logits[i]!==-Infinity)timestampSum+=Math.fround(Math.exp(Math.fround(logits[i]-maximum-logSum)));
  return Math.log(timestampSum)>Math.fround(textMax-maximum-logSum);
 }
 export type TimestampRules={no_timestamps_token_id:number;timestamp_begin:number;begin_index:number;eos_token_id:number};
