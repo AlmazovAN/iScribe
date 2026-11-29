@@ -33,7 +33,7 @@ import {observeWasmThreads} from './performance/wasmThreads';
 import {AsrPayloadPool,emptyMemoryObservations,observePayload,shouldReleaseAfterQueue} from './performance/memoryPolicy';
 import {emptyStorageUi,ProgressGate,shouldPersistStreamEvent,type StorageUiObservations} from './performance/storageUiPolicy';
 import {emptySpeakerPerformance,type SpeakerPassObservation} from './performance/speakerPerformance';
-import {overlapAdmission,readOverlapRequest,SpeakerOverlapGuard,type OverlapAdmission} from './performance/speakerOverlap';
+import {overlapAdmission,overlapJobBlock,readOverlapRequest,SpeakerOverlapGuard,type OverlapAdmission} from './performance/speakerOverlap';
 import {captureRunContext} from './performance/runContext';
 import {AudioPipeline,emptyPipeline} from './performance/audioPipeline';
 import {prepareStreamWindow,type PreparedStreamWindow} from './performance/prefetchStream';
@@ -1439,11 +1439,12 @@ export class JobRunner{
  private async startSpeakerOverlap(id:string,audio:Float32Array,params:JobParams){
   const request=this.overlapOptions??this.overlapRequest;
   const job=this.job(id),hints=collectDeviceHints();
+  const jobBlock=overlapJobBlock({...job,params},this.alignmentEnabled,this.wordSpeakerEnabled,audio.length);
   const decision=overlapAdmission({...request,deviceMemoryGiB:this.overlapOptions?this.overlapOptions.deviceMemoryGiB:hints.deviceMemoryGiB,
    logicalProcessors:this.overlapOptions?this.overlapOptions.logicalProcessors:hints.logicalProcessors,
-   eligible:params.diarize&&params.model==='whisper-small'&&!this.alignmentEnabled&&!this.wordSpeakerEnabled&&!job.alignmentCheckpoint&&!job.wordSpeakerStats&&!job.windowPlan&&!job.recoveryLedger?.operations.diarization&&(job.recoveryLedger?.totalRecoveries??0)===0&&(job.benchmark?.resumedRuns??0)===0,
+   eligible:jobBlock===null,
    maxMode:this.resources.policy().effective==='max',webgpu:this.manager.capabilities?.active==='webgpu',pcmBytes:audio.byteLength});
-  const fields={overlapHeadroomMiB:typeof request.availableMiB==='number'&&Number.isFinite(request.availableMiB)&&request.availableMiB>=0&&request.availableMiB<=1048576?request.availableMiB:undefined,overlapHeadroomKnown:request.availableMiB!==null};
+  const fields={overlapHeadroomMiB:typeof request.availableMiB==='number'&&Number.isFinite(request.availableMiB)&&request.availableMiB>=0&&request.availableMiB<=1048576?request.availableMiB:undefined,overlapHeadroomKnown:request.availableMiB!==null,overlapJobBlock:jobBlock??undefined,overlapRecoveryCount:job.recoveryLedger?.totalRecoveries??0};
   if(decision!=='admitted'){if(params.diarize)this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:decision});return}
   const auxiliary=this.overlapOptions?.createManager()??new ModelManager();
   let cached=false;
