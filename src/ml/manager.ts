@@ -260,6 +260,12 @@ export class ModelManager{
   this.lastGpuProfile=null;
   const fastTimestamp=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('timestamp-fast')==='1'&&!this.forceSingleWasmThread;
   const profileId=this.resourcePolicy?.effective==='max'||fastTimestamp||this.gpuProfilingEnabled||this.encoderGpuOutput||this.encoderCapture?++this.gpuProfileId:null;
+  const doc=typeof document==='undefined'?null:document;
+  const visibility=()=>doc?.visibilityState??'unavailable';
+  const visibilityStart=visibility(),visibilityChanges:{atMs:number;state:string}[]=[];
+  let visibilityDropped=0;
+  const onVisibility=()=>{if(visibilityChanges.length<64)visibilityChanges.push({atMs:performance.timeOrigin+performance.now(),state:visibility()});else visibilityDropped++};
+  if(profileId!==null)doc?.addEventListener('visibilitychange',onVisibility);
   try{
    if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,fastTimestamp})}catch{/* Optional telemetry. */}
    this.onProgress(language==='ru'?'Распознавание русской речи…':'Распознавание английской речи…',null);
@@ -268,12 +274,16 @@ export class ModelManager{
    if(profileId!==null){
     const sample=await this.readGpuProfile(profileId);
     if(generation!==this.generation)throw new Error('Операция отменена.');
+    if(sample?.engine?.decoderTrace)sample.engine.decoderTrace.host={generation,visibilityStart,visibilityEnd:visibility(),visibilityChanges,visibilityDropped};
     this.lastGpuProfile={sample};
    }
    this.phase('ready');
    return result;
-  }catch(error){if(generation===this.generation)this.phase('error');throw error}
-  finally{if(generation===this.generation)this.busy=false}
+  }catch(error){
+   if(profileId!==null&&generation===this.generation)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-end',id:profileId})}catch{/* Worker retirement also stops instrumentation. */}
+   if(generation===this.generation)this.phase('error');throw error
+  }
+  finally{if(profileId!==null)doc?.removeEventListener('visibilitychange',onVisibility);if(generation===this.generation)this.busy=false}
  }
  async diarize(audio:Float32Array):Promise<SpeakerTurn[]>{
   if(this.busy)throw new Error('Дождитесь текущей операции.');

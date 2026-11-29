@@ -242,3 +242,6 @@ Added comparison against pinned Whisper timestamp processor, mock GPU output own
 
 ## ENGINE-03
 Opt-in #backend-compare=1 runs the first four identical full-decoded windows on WASM then WebGPU, fresh session per backend, no transcript/checkpoint commits or speaker pass. Export benchmark.backendComparison; initialization separate, text equality only, first window cold, no automatic winner. Fast timestamp experiment disabled by default after regression. Decoder evidence optional. Local gates/hardware NOT TESTED.
+
+
+- ENGINE-04: decoder trace bounds, validation, mock session run and cache observation; local test suite and real-device five-run comparison NOT TESTED at authoring.
