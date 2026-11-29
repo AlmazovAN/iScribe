@@ -136,12 +136,13 @@ try {
     $raw=Join-Path $temp 'fixture.log'
     [IO.File]::WriteAllLines($raw,[string[]]@('HTTP 404','-----BEGIN PRIVATE KEY-----','HTTP 500','-----END PRIVATE KEY-----','example.ts(12,3): error TS2322: secret text','unknown private line'),[Text.UTF8Encoding]::new($false))
     Check 'multiline secret block and original unchanged' {
-        $before=(Get-FileHash -LiteralPath $raw -Algorithm SHA256).Hash
+        $before=[Convert]::ToBase64String([IO.File]::ReadAllBytes($raw))
         $result=Get-SafeLogExcerpt $raw
         Equal $result.lines.Count 2
         Equal $result.lines[0].message 'HTTP 404'
         Equal $result.lines[1].message 'TypeScript TS2322; line 12, column 3'
-        Equal (Get-FileHash -LiteralPath $raw -Algorithm SHA256).Hash $before
+        $after=[Convert]::ToBase64String([IO.File]::ReadAllBytes($raw))
+        Equal ($after -ceq $before) $true
     }
     $journal=[IO.Path]::ChangeExtension($raw,'.diagnostic.json')
     Check 'synthetic journal contains no arbitrary source text' {
