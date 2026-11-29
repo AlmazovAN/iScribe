@@ -1,6 +1,6 @@
 import {expect,it,vi} from 'vitest';
 import {Tensor,WhisperTimeStampLogitsProcessor} from '@huggingface/transformers';
-import {fastWhisperTimestamp,installWhisperTuning,emptyEngineMetrics} from './engineTuning';
+import {fastWhisperTimestamp,installWhisperTuning,emptyEngineMetrics,timestampFastRequested} from './engineTuning';
 import {emptyGpuKernelSample,readGpuKernelSample,mergeGpuProfile} from './gpuProfile';
 it('matches the installed Whisper timestamp processor including masks and exceptional logits',()=>{
  const rules={no_timestamps_token_id:15,timestamp_begin:16,begin_index:2,eos_token_id:12};
@@ -49,4 +49,15 @@ it('retains bounded per-window observations and rejects malformed counters',()=>
  expect(summary.engine?.encoderCalls).toBe(320);
  expect(summary.engineWindows).toHaveLength(150);
  expect(summary.engineWindows?.[0].window).toBe(1);
+});
+
+it('D-04.1 enables fast timestamps only on the default Small/WebGPU/Max route and supports explicit control',()=>{
+ expect(timestampFastRequested('','whisper-small','webgpu','max',false)).toBe(true);
+ expect(timestampFastRequested('#memory-profile=1','whisper-small','webgpu','max',false)).toBe(true);
+ expect(timestampFastRequested('#timestamp-fast=0','whisper-small','webgpu','max',false)).toBe(false);
+ expect(timestampFastRequested('','whisper-small','wasm','max',false)).toBe(false);
+ expect(timestampFastRequested('','whisper-tiny','webgpu','max',false)).toBe(false);
+ expect(timestampFastRequested('','whisper-small','webgpu','medium',false)).toBe(false);
+ expect(timestampFastRequested('#timestamp-fast=1','whisper-small','wasm','max',false)).toBe(true);
+ expect(timestampFastRequested('#timestamp-fast=1','whisper-small','webgpu','max',true)).toBe(false);
 });
