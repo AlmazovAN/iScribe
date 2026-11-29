@@ -144,3 +144,5 @@ Opt-in #backend-compare=1 runs the first four identical full-decoded windows on 
 - ENGINE-05: actual root cause and static-UI performance gain remain unverified. Separate live encoder-window completion is unavailable; UI uses saved checkpoints.
 
 - Speaker progress reports weighted stage work; final cluster count is not available until diarization returns. Do not equate clusters with verified people or percentage with measured audio duration.
+
+- ENGINE-07: recovery can be costly or ineffective, thresholds are provisional. If recovery fails, resume from saved checkpoint. Missing/transitioning/truncated evidence does not trigger a restart. No proof of hardware cause or speedup yet.

@@ -251,3 +251,5 @@ Opt-in #backend-compare=1 runs the first four identical full-decoded windows on 
 - ENGINE-05: text-only progress, real count semantics, no progress bar/control, status placement, visibility diagnostics; local full suite and device tests NOT TESTED at authoring.
 
 - ENGINE-06 speaker-counter: unit regression for final cluster count, unknown active/retry/legacy count, unchanged text exports. Local npm/Playwright and hardware NOT TESTED.
+
+- ENGINE-07: synthetic steady/slow/cold calls, missing evidence, visibility/generation transitions, one-restart budget, committed-checkpoint integration; full local CI and real hardware NOT TESTED at authoring.

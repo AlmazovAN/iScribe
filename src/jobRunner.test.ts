@@ -759,3 +759,37 @@ it('compares identical four PCM windows on both backends without committing text
   expect(j.nextWindow).toBe(0);expect(j.segments).toEqual([]);expect(j.asrComplete).toBe(false);expect(fake.diarize).not.toHaveBeenCalled();
  }finally{vi.unstubAllGlobals()}
 });
+
+// Synthetic timings only; this checks transaction order, not hardware speed.
+it('restarts a persistently slow WebGPU session only after saving its checkpoint',async()=>{
+ const {runner,fake,store,decode}=setup();
+ const {newDecoderTrace,recordDecoderCall}=await import('./performance/decoderTrace');
+ const {emptyGpuKernelSample}=await import('./performance/gpuProfile');
+ decode.mockResolvedValue(new Float32Array(120*16000));
+ const manager=Object.assign(fake,{capabilities:{active:'webgpu'},lastGpuProfile:null as ModelManager['lastGpuProfile'],restartSlowWebGpu:vi.fn(async(_model:string)=>({cached:true,backend:'webgpu' as const}))});
+ fake.prepare.mockImplementation(async(id:string)=>{fake.active=id;return {cached:true,backend:'webgpu'}});
+ let window=0;
+ fake.transcribe.mockImplementation(async()=>{
+  window++;
+  const trace=newDecoderTrace(0,1000);trace.sessionHookAvailable=true;
+  trace.host={generation:window<=2?1:2,visibilityStart:'visible',visibilityEnd:'visible',visibilityChanges:[],visibilityDropped:0,renderStart:'static',renderEnd:'static',renderChanges:[],renderDropped:0};
+  const ms=window<=2?580:65;
+  for(let i=0;i<30;i++)recordDecoderCall(trace,i*(ms+1),ms,1,ms,1,24,24);
+  manager.lastGpuProfile={sample:{...emptyGpuKernelSample(),engine:{encoderCalls:1,encoderMs:100,gpuEncoderOutputs:0,timestampFastCalls:0,decoderCalls:30,decoderMs:30*ms,decoderTrace:trace}}};
+  return [{start:3,end:4,text:'window '+window}];
+ });
+ await runner.init();runner.setPerformanceMode('max');
+ await runner.add([new File(['a'],'slow-gpu.wav')],{model:'whisper-small',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ manager.restartSlowWebGpu.mockImplementation(async()=>{
+  expect((await store.list()).find(j=>j.id===id)?.nextWindow).toBe(2);
+  return {cached:true,backend:'webgpu'};
+ });
+ runner.enqueue(id);await finished(runner);
+ const saved=(await store.list()).find(j=>j.id===id)!;
+ expect(manager.restartSlowWebGpu).toHaveBeenCalledTimes(1);
+ expect(fake.transcribe).toHaveBeenCalledTimes(5);
+ expect(saved.nextWindow).toBe(5);expect(saved.asrComplete).toBe(true);
+ expect(saved.segments.map(s=>s.text)).toEqual(['window 1','window 2','window 3','window 4','window 5']);
+ expect(saved.trace?.some(e=>e.code==='decoder-speed-restart-ready')).toBe(true);
+});
