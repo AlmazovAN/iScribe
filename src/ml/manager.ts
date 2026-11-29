@@ -136,6 +136,7 @@ export class ModelManager{
   if(prepared.backend!=='webgpu'&&canRetry()){
    this.computeDisabled=true;this.gpuInitFallbacks++;
    memoryMark('compute-encoder-init-fallback');
+   this.disposeAsr();
    return this.prepareOnce(id,options);
   }
   return prepared;
