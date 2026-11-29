@@ -15,9 +15,15 @@ function Try-Cim([string]$Class) {
  try { Get-CimInstance -ClassName $Class -ErrorAction Stop } catch { $null }
 }
 function Sum-Property($Rows,[string]$Property) {
- $valid = @($Rows | Where-Object { $null -ne $_ -and $null -ne $_.$Property })
- if ($valid.Count -eq 0) { return $null }
- return [long](($valid | Measure-Object -Property $Property -Sum).Sum)
+ $sum = [long]0
+ $count = 0
+ foreach ($row in $Rows) {
+  if ($null -eq $row) { continue }
+  $value = if ($row -is [Collections.IDictionary]) { $row[$Property] } else { $row.$Property }
+  if ($null -ne $value) { $sum += [long]$value; $count++ }
+ }
+ if ($count -eq 0) { return $null }
+ return $sum
 }
 function Number-OrNull($Value) {
  if ($null -eq $Value) { return $null }
