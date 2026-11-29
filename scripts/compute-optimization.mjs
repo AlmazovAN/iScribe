@@ -39,7 +39,7 @@ export function patchComputeWorker(source){
     })();
 `;
  result=result.slice(0,start)+lazyInit+result.slice(stop);
- result=once(result,'        const inputs = await embProcessor(audio);','        await ensureEmbedding();\\n        const inputs = await embProcessor(audio);');
+ result=once(result,'        const inputs = await embProcessor(audio);','        await ensureEmbedding();\n        const inputs = await embProcessor(audio);');
  result=once(result,'        await Promise.all([segModel.dispose(), embModel.dispose()]);',`        const pending = [];
         if (segModel !== null) pending.push(segModel.dispose());
         if (embModel !== null) pending.push(embModel.dispose());
@@ -93,11 +93,11 @@ export function patchComputeDiarize(source){
                 pending.push(win);
                 if (pending.length === 2) await flush();
             }
+            if (win === plan[plan.length - 1]) await flush();
+            if (shouldAbort?.()) return [];
             onProgress?.(embeddings.length, plan.length);
         }
         await flush();
-        if (shouldAbort?.()) return [];
-        onProgress?.(embeddings.length, plan.length);
     } else {
 `+original+`    }
 `;
