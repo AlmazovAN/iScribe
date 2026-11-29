@@ -4,7 +4,7 @@ import {readRenderMode} from '../performance/renderIsolation';
 import {EngineClient,type CapabilityReport,type TranscriptSegment,type SpeakerTurn,type BackendId} from '@yourdevice/engine';
 import EngineWorker from './worker?worker';
 import {postSpeakerAudio} from './workerTransfer';
-import {SpeakerPassMeter,type SpeakerPassObservation} from '../performance/speakerPerformance';
+import {speakerStage,SpeakerPassMeter,type SpeakerPassObservation} from '../performance/speakerPerformance';
 import type {ResourcePolicy} from '../performance/types';
 import {localWasmThreadEnvironment,resolveWasmThreads,validWasmConfiguration,type WasmThreadConfiguration} from '../performance/wasmThreads';
 import {MAX_ASR_WINDOW_SAMPLES,withActivityWatchdog,WorkerStalledError} from './activityWatchdog';
@@ -446,6 +446,7 @@ export class ModelManager{
   this.busy=true;const generation=++this.generation;
   this.phase('diarizing',null,null);
   let worker:Worker|null=null,stopped=false;
+  let lastMemorySpeakerStage:string|null=null;
   try{
    worker=createEngineWorker(this.retirement);this.speakerWorker=worker;const requestId='speakers-'+generation;
    const turns=await withActivityWatchdog(heartbeat=>new Promise<SpeakerTurn[]>((resolve,reject)=>{
@@ -460,6 +461,7 @@ export class ModelManager{
      if(!('requestId' in d)||d.requestId!==requestId)return;
      if(d.type==='iscribe:speaker-progress'&&'status' in d&&typeof d.status==='string'){
       heartbeat();meter.progress(d.status,performance.now());
+      const stage=speakerStage(d.status);if(stage&&stage!==lastMemorySpeakerStage){lastMemorySpeakerStage=stage;memoryMark('speaker-'+stage)}
       this.onProgress(d.status,'percent' in d&&typeof d.percent==='number'&&Number.isFinite(d.percent)?d.percent:null);
      }
      if(d.type==='iscribe:preload-error'&&'message' in d&&typeof d.message==='string')reject(new Error(d.message));
