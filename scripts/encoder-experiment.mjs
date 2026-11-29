@@ -20,7 +20,7 @@ export function patchEncoderExperiment(source){
     if (globalThis.__iscribeEncoderGraphCapture === true && selectedDevice === 'webgpu' && fileName === 'encoder_model') {
         session_options.enableGraphCapture = true;
     }`+(late?'':residency));
- return late?result.replace(tail,residency+'\\n    '+tail):result;
+ return late?result.replace(tail,residency+'\n    '+tail):result;
 }
 export function encoderExperiment(){
  let applied=false;
@@ -28,7 +28,7 @@ export function encoderExperiment(){
   name:'iscribe-encoder-experiment',
   enforce:'pre',
   transform(code,id){
-   const path=id.replaceAll('\\\\','/').split('?')[0];
+   const path=id.replaceAll('\\','/').split('?')[0];
    if(!/\/@huggingface\/transformers\/(?:dist\/transformers(?:\.web)?\.js|src\/models\/session\.js)$/.test(path))return null;
    const result=patchEncoderExperiment(code);
    if(result===null){this.warn('ENGINE-02: encoder experiments unavailable: installed source anchor mismatch');return null}
