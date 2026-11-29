@@ -45,7 +45,8 @@ import {inspectRawAsr,inspectOwnedAsr,addAsrQuality,AsrQualityError} from './ml/
 import {ALIGNMENT_CONTRACT,ALIGNMENT_MAX_SEGMENTS,alignmentInputs,alignmentMatches,alignmentSummary,alignmentExport,validateAlignmentReport,validateAlignmentCheckpoint,type AlignmentCheckpoint,type AlignmentReport} from './ml/forcedAlignment';
 import {boundaryPauseMs,observeResourcePause,observeWindowPolicy} from './performance/resourcePolicy';
 import type {PerformanceMode,ResourcePolicy} from './performance/types';
-export type RunnerSnapshot={jobs:Job[];busy:boolean;ready:boolean;activeId:string|null;notice:string;backend:string;enginePhase:EnginePhase;operation:string;queueCount:number;queuePaused:boolean;queuePausePending:boolean;speakerDownload:'idle'|'pending'|'loading';performanceMode:PerformanceMode;activeResourcePolicy:ResourcePolicy|null};
+export type SpeakerOverlapProgress={state:'running'|'ready'|'fallback';percent:number|null};
+export type RunnerSnapshot={speakerOverlap?:SpeakerOverlapProgress;jobs:Job[];busy:boolean;ready:boolean;activeId:string|null;notice:string;backend:string;enginePhase:EnginePhase;operation:string;queueCount:number;queuePaused:boolean;queuePausePending:boolean;speakerDownload:'idle'|'pending'|'loading';performanceMode:PerformanceMode;activeResourcePolicy:ResourcePolicy|null};
 type StreamSession={audio:StreamedAudio;windows:number;rotations:number;closed:boolean};
 type SplitPart={part:number;totalParts:number};
 type SpeechPlan={windows:AudioWindow[];initial:CheckpointProgress};
@@ -617,7 +618,7 @@ export class JobRunner{
   try{await this.executeAudio(id,audio,audioStarted,decodeStarted,file,pipeline,session,checkpoints);completed=true}
   finally{
    try{await this.stopSpeakerOverlap();if(this.overlapTask&&(await this.overlapTask).blocked)throw new WorkerDisposalError()}
-   finally{this.overlapTask=null;this.overlapAsrEndAt=null;if(session)this.closeStreamSession(id,session,completed?'finish':this.cancelled?'cancel':'error')}
+   finally{this.overlapTask=null;this.overlapAsrEndAt=null;this.set({speakerOverlap:undefined});if(session)this.closeStreamSession(id,session,completed?'finish':this.cancelled?'cancel':'error')}
   }
  }
  private checkpointProfile(id:string){
@@ -1456,6 +1457,13 @@ export class JobRunner{
   // The auxiliary manager then transfers that copy, not the ASR buffer.
   auxiliary.forceSingleWasmThread=true;
   this.overlapManager=auxiliary;
+  this.set({speakerOverlap:{state:'running',percent:null}});
+  auxiliary.onProgress=(_status,percent)=>{
+   if(this.cancelled||this.state.activeId!==id||this.overlapManager!==auxiliary)return;
+   if(!this.progressGate.allow(id+':speaker-overlap',benchmarkNow()))return;
+   const value=typeof percent==='number'&&Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):null;
+   this.set({speakerOverlap:{state:'running',percent:value}});
+  };
   const started=benchmarkNow();this.overlapAsrEndAt=null;
   this.traceEvent(id,'speaker-overlap-start','speaker',{pcmSamples:audio.length});
   this.traceEvent(id,'speaker-start','speaker');
@@ -1467,6 +1475,7 @@ export class JobRunner{
    finally{if(auxiliary.resourceBlocked)this.overlapRetirementFailed=true;if(this.overlapManager===auxiliary)this.overlapManager=null}
    memoryMark(turns===null?'speaker-overlap-failed':'speaker-overlap-finished');
    const endedAt=benchmarkNow();
+   if(!this.cancelled&&this.state.activeId===id)this.set({speakerOverlap:{state:turns===null?'fallback':'ready',percent:turns===null?null:100}});
    return {turns,elapsedMs:endedAt-started,startedAt:started,endedAt,pass:auxiliary.lastSpeakerPass,blocked:auxiliary.resourceBlocked};
   })();
  }
@@ -1487,7 +1496,7 @@ export class JobRunner{
   this.perf(id,'speakerPass',result.elapsedMs);
   const pass=result.pass;
   if(pass)this.bench(id,b=>{const prev=b.speakerPerformance??emptySpeakerPerformance();return {...b,speakerPerformance:{...prev,passes:prev.passes+1,failedPasses:prev.failedPasses+(pass.status==='passed'?0:1),lastPass:{...pass,threads:{...pass.threads}}}}});
-  if(result.turns===null){this.traceEvent(id,'speaker-overlap-fallback','speaker',{elapsedMs:result.elapsedMs,overlapMs});this.traceEvent(id,'speaker-error','speaker',{elapsedMs:result.elapsedMs,errorKind:'other'});return null}
+  if(result.turns===null){this.set({speakerOverlap:undefined});this.traceEvent(id,'speaker-overlap-fallback','speaker',{elapsedMs:result.elapsedMs,overlapMs});this.traceEvent(id,'speaker-error','speaker',{elapsedMs:result.elapsedMs,errorKind:'other'});return null}
   this.finishAttempt(id,'diarization');
   this.bench(id,b=>addBenchmarkTiming(b,'speakerMs',result.elapsedMs));
   this.traceEvent(id,'speaker-overlap-join','speaker',{elapsedMs:result.elapsedMs,overlapMs,segmentCount:result.turns.length});
