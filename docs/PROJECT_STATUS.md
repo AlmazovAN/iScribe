@@ -136,6 +136,47 @@ DEC-04 iteration 2: Vitest 238/238, primary Playwright 16/16, standalone/web bui
 
 DEC runtime follow-up: main 918d0f1 local CI PASS (239 unit, 22 browser); real full FFmpeg decode exit 1 twice, root cause unknown. New bounded diagnostic categories and real synthetic MP3 browser test; revised candidate NOT TESTED. Strict decode/PCM policies unchanged.
 
+## PIPE-02 candidate
+Shared PCM gate now exposes numeric quality evidence and absolute source positions in normal/streamed/prefetched paths. No change to PCM, retry policy or storage schema. Six isolated logic checks PASS; exact candidate local CI and real hardware NOT TESTED. See [PIPE-02](PIPE-02_AUDIO_QUALITY_GATE.md).
+
+## PIPE-03 candidate
+JobRunner now executes nine existing operations via a typed run-local controller. ASR/speaker methods separated, stage lifecycle reported, existing atomic checkpoints retained. Standalone controller tsc + 7/7 Node smoke PASS; full CI and real hardware NOT TESTED. See [PIPE-03](PIPE-03_PIPELINE_ORCHESTRATOR.md).
+
+## PIPE-04 candidate
+CheckpointManager stores full PCM, temporary stream window PCM, RAW ASR and RAW speaker intervals independently in additive IndexedDB v3; existing durable text transaction retained. Exact manager tsc + Node Web Crypto 8/8 PASS; full CI, real migration and hardware NOT TESTED. Old v2 binaries cannot reopen upgraded DB. See [PIPE-04](PIPE-04_CHECKPOINT_MANAGER.md).
+
+## PIPE-05 candidate
+RecoveryLedger revision 1 counts durable reservations for full/stream decode, initial stream open, ASR and diarization. Two attempts per unfinished operation, global 10 recoveries, existing tighter decoder caps retained; compatible RAW can be reused at exhaustion. Standalone exact manager tsc and 8/8 Node PASS; full CI and actual hardware NOT TESTED. See [PIPE-05](PIPE-05_RECOVERY_MANAGER.md).
+
+## PIPE-06 candidate
+Resource lifecycle policy adds early release of unused/incompatible models, 120s idle lease, guarded Worker retirement and queue pause on unconfirmed termination. FFmpeg cleanup preserves pending request settlement and Blob URL release. Standalone exact helper tsc + 5/5 Node PASS; full CI and hardware NOT TESTED. See [PIPE-06](PIPE-06_RESOURCE_LIFECYCLE.md).
+
+## PIPE-07 candidate
+Opt-in full-PCM Silero v5.1.2 advisory VAD, pinned upstream revision/blob, stateful frame processing and local RAW map checkpoint. Baseline fixed windows unchanged; long stream VAD deferred. Exact vad.ts tsc + 6/6 synthetic inference Node checks PASS; real model/ORT/build/CI NOT TESTED. See [PIPE-07](PIPE-07_VOICE_ACTIVITY_DETECTION.md).
+
+## PIPE-08 candidate
+Opt-in pause-aware full-PCM segmentation, 30s max with unchanged 5s overlap and full source coverage. Immutable plan pinned before ASR; legacy jobs and streaming remain fixed. Actual plan used in UI and diagnostics. Exact planner/VAD tsc + 6/6 Node smoke including 1000 generated maps PASS; real VAD/full CI/quality NOT TESTED. See [PIPE-08](PIPE-08_SPEECH_SEGMENTATION.md).
+
+## PIPE-09 candidate
+ASR QA inspects saved RAW before commit, preserves existing hard timestamp validation and adds advisory repeat/near-silence/density/timestamp evidence; atomic summary and local WER script. Exact helper tsc + 7/7 Node and exact script 4/4 smoke PASS; full CI/real accuracy NOT TESTED. No engine option, batching or automatic text suppression change. See [PIPE-09](PIPE-09_WHISPER_ASR_QUALITY.md).
+
+## PIPE-10 candidate
+Opt-in full PCM Wav2Vec2 CTC word alignment (RU/EN pinned q8 candidates), original text retained, separate versioned RAW artifact and private JSON word export. Exact CTC helper strict tsc + 7/7 Node groups PASS including 200 exhaustive short cases; actual ONNX/browser/full CI NOT TESTED. TXT and speaker assignment unchanged. See [PIPE-10](PIPE-10_FORCED_ALIGNMENT.md).
+
+## PIPE-11 candidate
+Production turn bounds/unknown-label handling plus opt-in word speaker assignment via validated CTC intervals. Preserve full-pass global clusters on word-mode replay; atomic speaker rows/numeric summary, no change to model clustering. Exact helper/dependencies strict tsc + 6/6 Node smoke PASS; full CI/real acoustic quality NOT TESTED. Streamed route remains without speakers. See [PIPE-11](PIPE-11_SPEAKER_DIARIZATION.md).
+
+## PIPE-12 candidate
+Non-preemptive high/normal priority with FIFO within each level; persistent queue pause, explicit resume, shared UI/scheduler order and storage guards. Exact queueManager.ts strict tsc + 5/5 Node smoke PASS; JobRunner/IndexedDB/Playwright/build/full CI NOT TESTED. See [PIPE-12](PIPE-12_QUEUE_MANAGEMENT.md).
+
+## PIPE-13 candidate
+Final structural quality report, durable output readback before terminal commit, pending-finalization replay without neural inference, controlled automatic/manual TXT and recovery export. Exact finalQuality.ts strict tsc + 8/8 Node PASS; full CI/IndexedDB/Playwright/build NOT TESTED. See [PIPE-13](PIPE-13_FINAL_QUALITY_EXPORT.md).
+
+## PIPE-14 candidate
+Bounded cumulative stage timings/outcomes, artifact reuse, recovery reservation and engine-reported ASR backend counts in existing durable job metadata; unified JSON and expandable diagnostics panel. Exact helper strict tsc + 7/7 Node PASS including 6000 events; full CI/IndexedDB/Playwright/hardware NOT TESTED. CPU/GPU utilization, system RAM/VRAM/WASM usage remain unmeasured. Fix legacy empty-ASR guard for PIPE-13 warning path. See [PIPE-14](PIPE-14_OBSERVABILITY.md).
+
+## PIPE-15 integration candidate
+PIPE-00–14 stack ancestry verified against audited main; prepare history-preserving integration branch and draft final PR. Fix backend telemetry at actual ASR dispatch after recovery setup. #76 decoder acceptance/reconciliation BLOCKED; integrated npm/TypeScript/lint/Vitest/Playwright/build, real-device and optional-model acceptance NOT TESTED (DNS failures). See [PIPE-15](PIPE-15_BUSINESS_PIPELINE_RELEASE.md).
 
 DEC frame recovery candidate: actual full-route failure classified damaged-frame/other twice. One durable timestamp-compensated recovery before any checkpoint, strict default and validation/diagnostic gate; streaming unchanged. Native synthetic damaged MP3 experiment PASS; new browser regression and real recording NOT TESTED. See DEC-06_FRAME_RECOVERY.md.
 

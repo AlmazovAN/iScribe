@@ -47,3 +47,37 @@ it('retains a complete 154-window diagnostic sequence within the bounded journal
  expect(trace[0]).toMatchObject({window:1,code:'stream-read-start'});
  expect(trace.at(-1)).toMatchObject({window:154,code:'checkpoint-committed'});
 });
+
+it('PIPE-10 exports only alignment counts, not identities or words, in diagnostic JSON',()=>{
+ const j=createJob(new File(['hidden audio'],'private.wav'),{model:'whisper-small',language:'ru',diarize:false});
+ const alignmentCheckpoint={revision:1 as const,contract:'ctc-v1-q8-stride320-min035-word-offsets' as const,language:'ru' as const,samples:16000,segmentCount:1,decoderProfile:'PRIVATE PROFILE',pcmFingerprint:'a'.repeat(64),transcriptFingerprint:'b'.repeat(64),alignedSegments:1,alignedWords:1};
+ const report=diagnosticReport({...j,alignmentCheckpoint,segments:[{start:0,end:1,text:'PRIVATE WORD'}]});
+ expect(report.wordAlignment).toEqual({alignedSegments:1,unalignedSegments:0,alignedWords:1});
+ expect(JSON.stringify(report)).not.toContain('PRIVATE');
+ expect(JSON.stringify(report)).not.toContain(alignmentCheckpoint.pcmFingerprint);
+});
+
+it('PIPE-11 diagnostic JSON keeps only validated numeric word-speaker summary',()=>{
+ const j=createJob(new File(['hidden audio'],'private.wav'),{model:'whisper-small',language:'ru',diarize:true});
+ const wordSpeakerStats={...{revision:1 as const,mode:'word-v1' as const,sourceSegments:1,alignedSourceSegments:1,fallbackSourceSegments:0,outputSegments:2,alignedWords:2,labeledWords:1,unknownWords:1,ambiguousWords:1,weakWords:0,uncoveredWords:0,splitSourceSegments:1},private:'SECRET SPEAKER'};
+ const result=diagnosticReport({...j,wordSpeakerStats,speakerSegments:[{start:0,end:1,text:'SECRET TRANSCRIPT',speaker:'SECRET LABEL'}]});
+ expect(result.wordSpeakerAssignment).toMatchObject({alignedWords:2,labeledWords:1,unknownWords:1});
+ expect(JSON.stringify(result)).not.toContain('SECRET');
+});
+
+it('PIPE-13 diagnostic summary exposes closed counts and issue codes only',()=>{
+ const j=createJob(new File(['private audio'],'private.wav'),{model:'whisper-small',language:'ru',diarize:false});
+ const finalQuality={revision:1 as const,status:'warnings' as const,samples:16000,expectedWindows:1,committedWindows:1,sourceSegments:1,textSegments:1,outputSpeakerSegments:0,unknownSpeakerSegments:0,asrExaminedWindows:1,asrWarningWindows:1,speakerState:'disabled' as const,issues:['asr-warnings' as const],private:'SECRET'};
+ const report=diagnosticReport({...j,finalQuality,segments:[{start:0,end:1,text:'SECRET'}]});
+ expect(report.finalQuality).toMatchObject({status:'warnings',committedWindows:1,issues:['asr-warnings']});
+ expect(JSON.stringify(report)).not.toContain('SECRET');
+});
+
+it('PIPE-14 exports cumulative observations without private fields or fabricated resource readings',()=>{
+ const j=createJob(new File(['private audio'],'private.wav'),{model:'whisper-small',language:'ru',diarize:false});
+ const pipelineObservations={revision:1 as const,runs:1,stages:{},artifacts:{},recovery:{},stageFailures:{},asrAttempts:{wasm:2},private:'SECRET'};
+ const report=diagnosticReport({...j,pipelineObservations});
+ expect(report.pipelineObservability?.asrAttemptsByInitializedBackend.wasm).toBe(2);
+ expect(report.pipelineObservability?.resourceMeasurementLimits.gpuUtilizationPercent).toBeNull();
+ expect(JSON.stringify(report)).not.toContain('SECRET');
+});

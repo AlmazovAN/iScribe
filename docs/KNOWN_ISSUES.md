@@ -101,6 +101,33 @@ DEC-04 iteration 2: Vitest 238/238, primary Playwright 16/16, standalone/web bui
 
 DEC runtime follow-up: main 918d0f1 local CI PASS (239 unit, 22 browser); real full FFmpeg decode exit 1 twice, root cause unknown. New bounded diagnostic categories and real synthetic MP3 browser test; revised candidate NOT TESTED. Strict decode/PCM policies unchanged.
 
+PIPE-02: finite PCM and advisory signal statistics cannot establish absence of compressed frame damage, speech loss or discontinuity between independent windows. Actual validation cost and real audio acceptance remain pending. PIPE-01/#76 remain unaccepted.
+
+PIPE-03: stage trace observations are not independent durable checkpoints; abrupt closure can lose latest stage events. Streaming decode-open/PCM deferred does not prove all windows valid. VAD, forced alignment and streaming speaker support remain unimplemented; stage persistence is PIPE-04. Full project gates pending.
+
+PIPE-04: database v3 upgrade is forward-only for older v2 readers; require separate-profile migration rehearsal before deployment. Full PCM cache consumes local quota; orphan stream PCM can remain after abrupt exit until job removal; no immutable model weight hashes, no independent VAD/alignment or full reusable streamed PCM yet. Source uses SHA-256-of-chunk-hashes, not standard whole-file hash. Browser Web Crypto and actual storage/performance gates pending.
+
+PIPE-05: speculative prefetch accounted on consumption, model initialization/rotation/manual preload outside durable ledger. Legacy retry history incomplete; prior decoder reservations conservatively retained. Global cap 10 is a design default, hardware and additional metadata I/O acceptance pending. #76 integration must reconcile full decoder recovery with ledger. No claim of confirmed Worker disposal when a lower layer suppresses failure.
+
+PIPE-06: successful terminate request is not proof of RAM/VRAM returned to OS. Browser idle timers can be throttled; 120s lease is provisional. Full PCM can remain resident through speaker/export; lower-level suppressed or late opening cleanup failures are not fully observable. Actual memory and 10-job regression acceptance pending. #76 reconciliation remains mandatory.
+
+PIPE-07: VAD is opt-in and advisory, no audio suppression; actual Silero weights, CORS/cache, ORT standalone/web initialization and RU/EN speech recall NOT TESTED. Model fetch and npm blocked by DNS in development. Thresholds provisional, no streaming VAD or per-frame durable recurrent state. Do not use empty speech map to drop audio.
+
+PIPE-08: adaptive mode opt-in, no speech exclusion, variable window count and added PCM hashing/plan transaction. No real Silero, WER, boundary quality or hardware acceptance yet. Identical midpoint ownership does not prove equivalent ASR predictions. Streamed input stays fixed. Pinned plan requires compatible source/PCM; no automatic geometry reset.
+
+PIPE-09: quality thresholds provisional, advisory not proof of hallucinations, whole-window near-zero signal only; repetition heuristics may flag correct speech. Engine generation options/batching not verified, real WER and overhead pending. No automatic deletion or inference retry on quality warning. Older committed windows not retrospectively checked.
+
+PIPE-10: experimental alignment requires real model/provider and word timing/coverage validation. Unknown characters, digits, mixed language and weak scores can leave segments unaligned. No streaming or durable per-segment progress; no automatic retry. Original TXT/speaker timing unchanged; private word JSON contains text and must not enter diagnostics upload. Actual cost of q8 model loading and memory unknown.
+
+PIPE-11: word speaker thresholds provisional, CTC coverage/real assignment quality and overhead not verified. Output rows may increase, compare counts with correct denominator. Full-pass labels are not identities across independent recordings/passes. Streaming requires verified embedding access/global clustering and remains unsupported; no DER improvement claimed. Pinned word mode fails closed on missing RAW; new acoustic pass requires new job.
+
+PIPE-12: pause is at recording boundary, not mid-window. No aging guarantee for normal jobs, no complete cross-tab live queue synchronization; single controlling tab recommended. A failed control write cannot guarantee restored pause; UI marks it unconfirmed and blocks dispatch locally. Full local CI, browser UI and actual queue recovery not yet accepted.
+
+PIPE-13: final QA is structural, not proof of speech accuracy or saved browser download. Full readback overhead and integration not measured. Readback mismatch blocks queue until reload; unconfirmed pause write may leave previous disk state. Earlier stage failures use existing partial/failure path, legacy results not retrospectively certified. Real browser and hardware acceptance pending.
+
+PIPE-14: cumulative observations begin with this version, lost uncommitted events are not reconstructed, current in-memory report may exceed last checkpoint. Stage wall time and initialized backend do not establish hardware utilization. JS heap is sampled, not total RAM or GPU memory. Full-project tests, UI overhead and actual hardware measurements pending.
+
+PIPE-15 release blocker: #76 DEC-FRAME-001 remains separate and overlaps 12 files. PIPE-01 comparison does not fix strict decoding. Resolve with real reference evidence before making final PR eligible. Do not mix PCM checkpoint identities. Integrated full CI and actual hardware not tested; no claim that all authored stage tests pass.
 
 DEC frame recovery candidate: actual full-route failure classified damaged-frame/other twice. One durable timestamp-compensated recovery before any checkpoint, strict default and validation/diagnostic gate; streaming unchanged. Native synthetic damaged MP3 experiment PASS; new browser regression and real recording NOT TESTED. See DEC-06_FRAME_RECOVERY.md.
 
