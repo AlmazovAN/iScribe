@@ -232,3 +232,6 @@ ENGINE-07: bounded proactive WebGPU recovery at committed window boundaries in m
 
 ## MEM-01 — Memory Profiler (candidate)
 Opt-in #memory-profile=1 exports bounded page-session memory timeline in existing diagnostic JSON; Windows JSONL collector records system/browser/GPU counters. See docs/MEM-01.md. CI and hardware NOT TESTED; no provider/model/checkpoint changes.
+
+## PLAN-D / D-01: baseline and observability (NOT TESTED)
+Main priority: Whisper Small WebGPU + CPU PCM preparation + WASM Speakers, resource-gated overlap after correctness. Full PCM exists before ASR; prefetch only applies to streamed audio (speakers unavailable on that path). JobRunner awaits ASR and manager.diarize disposes ASR, so current execution is sequential. Real MEM-01 evidence: 30/30 ASR, 225 text rows, 59/59 speaker turns rejected; no verified parallel run. D-01 adds numeric speaker rejection reasons and optional system-wide top-20 private working sets, CPU, pool/standby and pagefile size telemetry; no backend/model/checkpoint changes. Diagnostic-only: no new concurrency or second Whisper. No raw speaker labels, transcript or audio in JSON. System process names/PIDs are opt-in and should be reviewed before sharing. All gates and Windows hardware NOT TESTED on this revision.
