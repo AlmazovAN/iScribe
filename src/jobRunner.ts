@@ -1458,7 +1458,8 @@ export class JobRunner{
   auxiliary.forceSingleWasmThread=true;
   this.overlapManager=auxiliary;
   this.set({speakerOverlap:{state:'running',percent:null}});
-  auxiliary.onProgress=(_status,percent)=>{
+  auxiliary.onProgress=(status,percent)=>{
+   void status;
    if(this.cancelled||this.state.activeId!==id||this.overlapManager!==auxiliary)return;
    if(!this.progressGate.allow(id+':speaker-overlap',benchmarkNow()))return;
    const value=typeof percent==='number'&&Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):null;
