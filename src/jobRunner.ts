@@ -32,7 +32,8 @@ import {BackendPolicy,resourceFailure} from './performance/backendPolicy';
 import {observeWasmThreads} from './performance/wasmThreads';
 import {AsrPayloadPool,emptyMemoryObservations,observePayload,shouldReleaseAfterQueue} from './performance/memoryPolicy';
 import {emptyStorageUi,ProgressGate,shouldPersistStreamEvent,type StorageUiObservations} from './performance/storageUiPolicy';
-import {emptySpeakerPerformance} from './performance/speakerPerformance';
+import {emptySpeakerPerformance,type SpeakerPassObservation} from './performance/speakerPerformance';
+import {overlapAdmission,readOverlapRequest,type OverlapAdmission} from './performance/speakerOverlap';
 import {captureRunContext} from './performance/runContext';
 import {AudioPipeline,emptyPipeline} from './performance/audioPipeline';
 import {prepareStreamWindow,type PreparedStreamWindow} from './performance/prefetchStream';
@@ -49,6 +50,8 @@ type StreamSession={audio:StreamedAudio;windows:number;rotations:number;closed:b
 type SplitPart={part:number;totalParts:number};
 type SpeechPlan={windows:AudioWindow[];initial:CheckpointProgress};
 type SpeakerTurns=Awaited<ReturnType<ModelManager['diarize']>>;
+type OverlapResult={turns:SpeakerTurns|null;elapsedMs:number;pass:SpeakerPassObservation|null;blocked:boolean};
+type OverlapTestOptions=Pick<OverlapAdmission,'enabled'|'availableMiB'|'deviceMemoryGiB'|'logicalProcessors'>&{createManager:()=>ModelManager};
 type JobPipeline=PipelineOrchestrator<Float32Array|StreamedAudio,SpeechPlan,SpeakerTurns>;
 export class JobRunner{
  readonly manager:ModelManager;
@@ -82,6 +85,10 @@ export class JobRunner{
  private readonly adaptiveSegmentation:boolean;
  private readonly alignmentEnabled:boolean;
  private readonly wordSpeakerEnabled:boolean;
+ private readonly overlapOptions?:OverlapTestOptions;
+ private readonly overlapRequest=readOverlapRequest();
+ private overlapManager:ModelManager|null=null;
+ private overlapTask:Promise<OverlapResult>|null=null;
  private initialization:Promise<void>|undefined;
  private lease:Promise<unknown>|undefined;
  private committedWindows=new Map<string,number>();
@@ -96,7 +103,8 @@ export class JobRunner{
  private readonly streamResampleIdleMs:number;
  private readonly streamPcmIdleMs:number;
  private readonly streamRotateWindows:number;
- constructor(options:{wordSpeakerEnabled?:boolean;alignmentEnabled?:boolean;adaptiveSegmentation?:boolean;vadEnabled?:boolean;checkpointArtifacts?:boolean;decoderPreference?:AudioDecoderKind;backendPolicy?:BackendPolicy;resources?:ResourceManager;boundaryWait?:typeof waitAtBoundary;store?:JobStore;manager?:ModelManager;decode?:(file:File,signal?:AbortSignal,recovery?:FfmpegFrameRecovery)=>Promise<Float32Array>;openStream?:typeof openSelectedStream;download?:typeof downloadTranscript;downloadDiagnostic?:typeof downloadDiagnosticJson;asrIdleMs?:number;streamOpenIdleMs?:number;streamDecodeIdleMs?:number;streamResampleIdleMs?:number;streamPcmIdleMs?:number;streamRotateWindows?:number}={}){
+ constructor(options:{speakerOverlap?:OverlapTestOptions;wordSpeakerEnabled?:boolean;alignmentEnabled?:boolean;adaptiveSegmentation?:boolean;vadEnabled?:boolean;checkpointArtifacts?:boolean;decoderPreference?:AudioDecoderKind;backendPolicy?:BackendPolicy;resources?:ResourceManager;boundaryWait?:typeof waitAtBoundary;store?:JobStore;manager?:ModelManager;decode?:(file:File,signal?:AbortSignal,recovery?:FfmpegFrameRecovery)=>Promise<Float32Array>;openStream?:typeof openSelectedStream;download?:typeof downloadTranscript;downloadDiagnostic?:typeof downloadDiagnosticJson;asrIdleMs?:number;streamOpenIdleMs?:number;streamDecodeIdleMs?:number;streamResampleIdleMs?:number;streamPcmIdleMs?:number;streamRotateWindows?:number}={}){
+  this.overlapOptions=options.speakerOverlap;
   this.backendPolicy=options.backendPolicy??new BackendPolicy();
   this.resources=options.resources??new ResourceManager();this.boundaryWait=options.boundaryWait??waitAtBoundary;
   this.state={...this.state,performanceMode:this.resources.selected};
@@ -355,7 +363,7 @@ export class JobRunner{
    });
   }else await task();
  }
- private get lifecycleBlocked(){return this.resourceBlocked||this.manager.resourceBlocked}
+ private get lifecycleBlocked(){return this.resourceBlocked||this.manager.resourceBlocked||Boolean(this.overlapManager?.resourceBlocked)}
  private blockResources(){
   this.resourceBlocked=true;this.idleModelLease.cancel();
   this.set({notice:'Не подтверждено завершение Worker. Новые задания остановлены; сохранённый текст доступен. Обновите страницу для нового сеанса.'});
@@ -603,7 +611,10 @@ export class JobRunner{
   const session=audio instanceof Float32Array?undefined:this.newStreamSession(audio);
   let completed=false;
   try{await this.executeAudio(id,audio,audioStarted,decodeStarted,file,pipeline,session,checkpoints);completed=true}
-  finally{if(session)this.closeStreamSession(id,session,completed?'finish':this.cancelled?'cancel':'error')}
+  finally{
+   try{await this.stopSpeakerOverlap();if(this.overlapTask&&(await this.overlapTask).blocked)throw new WorkerDisposalError()}
+   finally{this.overlapTask=null;if(session)this.closeStreamSession(id,session,completed?'finish':this.cancelled?'cancel':'error')}
+  }
  }
  private checkpointProfile(id:string){
   // The pending #76 recovery PR pins a separate sample count for recovered PCM.
@@ -917,7 +928,7 @@ export class JobRunner{
   const useWords=pinnedWords||Boolean(this.wordSpeakerEnabled&&speakerJob.alignmentCheckpoint?.alignedWords&&checkpoints&&audio instanceof Float32Array);
   if(params.diarize&&audio instanceof Float32Array){
    const turns=await pipeline.run('diarization',async()=>{
-    if(!checkpoints)return this.runDiarization(id,audio);
+    if(!checkpoints)return (await this.joinSpeakerOverlap(id))??this.runDiarization(id,audio);
     const inputs=[this.checkpointProfile(id),await checkpoints.pcmInput(audio),'speaker-engine-0.1.1-wasm-v1'];
     // In word mode, keep the same global speaker clusters across explicit
     // resume; an independent pass cannot be assumed to share identities.
@@ -932,7 +943,7 @@ export class JobRunner{
      }
     }
     if(pinnedWords)throw new CheckpointIntegrityError();
-    const result=await this.runDiarization(id,audio);
+    const result=(await this.joinSpeakerOverlap(id))??await this.runDiarization(id,audio);
     await checkpoints.saveRaw('diarization',inputs,result);
     this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'diarization',artifactState:'saved'});
     return result;
@@ -1119,6 +1130,7 @@ export class JobRunner{
     // WASM sessions are replaced only if their thread target changes.
     const policy=this.resources.policy();this.manager.resourcePolicy=policy;
     this.set({activeResourcePolicy:policy});
+    if(this.overlapManager&&(policy.effective!=='max'||this.manager.capabilities?.active!=='webgpu'))await this.stopSpeakerOverlap();
     this.bench(id,b=>({...b,resources:observeWindowPolicy(b.resources,policy)}));
     if(this.manager.needsWasmThreadRefresh?.()){
      this.set({operation:'Настройка потоков WASM'});
@@ -1292,6 +1304,7 @@ export class JobRunner{
       this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',elapsed),attempts:b.attempts+1,failedAttempts:b.failedAttempts+1}));
       this.traceEvent(id,'window-error','asr',{window:index+1,totalWindows:windows.length,attempt,workerGeneration,elapsedMs:Date.now()-attemptStarted,errorKind:traceErrorKind(error),backend:traceBackend(attemptBackend)});
       this.check();
+      await this.stopSpeakerOverlap();this.check();
       this.backendPolicy.invalidate(params.model,params.language,attemptBackend);
       if(this.manager.resourceBlocked)throw new WorkerDisposalError();
       if(!shouldRetryAsrWindow(error,attempt))throw error;
@@ -1361,6 +1374,8 @@ export class JobRunner{
     previousInferenceMs=successfulAttemptMs;
     this.traceEvent(id,'checkpoint-committed','checkpoint',{window:index+1,totalWindows:windows.length,committedWindows:index+1,elapsedMs:checkpointMs});
     this.check();
+    // Launch at the first durable window, not during model initialization.
+    if(index===0&&windows.length>1&&initial.completedWindows===0&&audio instanceof Float32Array)await this.startSpeakerOverlap(id,audio,params);
     // Only successful, durable windows may trigger a proactive restart.
     // The last profile belongs to this completed attempt; missing data
     // breaks the consecutive-window sequence. Never replay committed audio.
@@ -1373,6 +1388,7 @@ export class JobRunner{
      await this.persist(id);this.check();
      const recoveryStarted=benchmarkNow();
      try{
+      await this.stopSpeakerOverlap();this.check();
       const prepared=await this.manager.restartSlowWebGpu(params.model);
       this.check();
       if(prepared){
@@ -1397,6 +1413,63 @@ export class JobRunner{
    // All windows may be valid even when no speech is recognized. Final QA
    // records empty-text and suppresses the automatic empty download.
    await this.commit(id,{asrComplete:true,percent:100,status:'Текст готов и сохранён'});this.check();
+ }
+ // Auxiliary manager owns its own worker, progress callbacks and generation.
+ // It never writes JobStore or modifies the ASR manager. Only the main
+ // runner consumes its result after the ASR checkpoint barrier.
+ private async startSpeakerOverlap(id:string,audio:Float32Array,params:JobParams){
+  const job=this.job(id),hints=collectDeviceHints(),request=this.overlapOptions??this.overlapRequest;
+  const decision=overlapAdmission({...request,deviceMemoryGiB:this.overlapOptions?this.overlapOptions.deviceMemoryGiB:hints.deviceMemoryGiB,
+   logicalProcessors:this.overlapOptions?this.overlapOptions.logicalProcessors:hints.logicalProcessors,
+   eligible:params.diarize&&params.model==='whisper-small'&&!this.alignmentEnabled&&!this.wordSpeakerEnabled&&!job.alignmentCheckpoint&&!job.wordSpeakerStats&&!job.windowPlan&&!job.recoveryLedger?.operations.diarization&&(job.benchmark?.resumedRuns??0)===0,
+   maxMode:this.resources.policy().effective==='max',webgpu:this.manager.capabilities?.active==='webgpu',pcmBytes:audio.byteLength});
+  if(decision==='disabled')return;
+  const fields={overlapHeadroomMiB:Number.isFinite(request.availableMiB)&&request.availableMiB>=0&&request.availableMiB<=1048576?request.availableMiB:undefined};
+  if(decision!=='admitted'){this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:decision});return}
+  const auxiliary=this.overlapOptions?.createManager()??new ModelManager();
+  let cached=false;
+  try{const c=await auxiliary.speakersCached();cached=c.segmentation&&c.embedding}catch{/* Missing/unreadable cache: normal sequential path. */}
+  this.check();
+  if(!cached){this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:'cache'});return}
+  if(this.resources.policy().effective!=='max'){this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:'mode'});return}
+  this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:'admitted'});
+  this.reserveAttempt(id,'diarization');await this.persist(id);this.check();
+  // ASR must retain its original PCM. Copy exactly once, bounded by admission.
+  // The auxiliary manager then transfers that copy, not the ASR buffer.
+  auxiliary.forceSingleWasmThread=true;
+  this.overlapManager=auxiliary;
+  const started=benchmarkNow();
+  this.traceEvent(id,'speaker-overlap-start','speaker',{pcmSamples:audio.length});
+  memoryMark('speaker-overlap-start',{pcmBytes:audio.byteLength});
+  this.overlapTask=(async():Promise<OverlapResult>=>{
+   let turns:SpeakerTurns|null=null;
+   try{turns=await auxiliary.diarize(audio.slice())}
+   catch{/* Bounded sequential fallback after ASR; no background writes/retry. */}
+   finally{if(this.overlapManager===auxiliary)this.overlapManager=null}
+   memoryMark(turns===null?'speaker-overlap-failed':'speaker-overlap-finished');
+   return {turns,elapsedMs:benchmarkNow()-started,pass:auxiliary.lastSpeakerPass,blocked:auxiliary.resourceBlocked};
+  })();
+ }
+ private async stopSpeakerOverlap(){
+  const auxiliary=this.overlapManager;
+  if(auxiliary){auxiliary.cancel();const result=await this.overlapTask;if(result?.blocked||auxiliary.resourceBlocked)throw new WorkerDisposalError()}
+ }
+ private async joinSpeakerOverlap(id:string):Promise<SpeakerTurns|null>{
+  const task=this.overlapTask;if(!task)return null;
+  this.set({operation:'Завершение разделения говорящих'});
+  this.patch(id,{stage:'speakers',status:'Текст сохранён · ожидание Speakers',percent:null});
+  // No ASR inference remains. Free GPU memory before waiting for Speakers.
+  this.releaseIdleModel(id);if(this.lifecycleBlocked)throw new WorkerDisposalError();
+  const result=await task;this.overlapTask=null;this.check();
+  if(result.blocked)throw new WorkerDisposalError();
+  this.perf(id,'speakerPass',result.elapsedMs);
+  const pass=result.pass;
+  if(pass)this.bench(id,b=>{const prev=b.speakerPerformance??emptySpeakerPerformance();return {...b,speakerPerformance:{...prev,passes:prev.passes+1,failedPasses:prev.failedPasses+(pass.status==='passed'?0:1),lastPass:{...pass,threads:{...pass.threads}}}}});
+  if(result.turns===null){this.traceEvent(id,'speaker-overlap-fallback','speaker',{elapsedMs:result.elapsedMs});return null}
+  this.finishAttempt(id,'diarization');
+  this.bench(id,b=>addBenchmarkTiming(b,'speakerMs',result.elapsedMs));
+  this.traceEvent(id,'speaker-overlap-join','speaker',{elapsedMs:result.elapsedMs,segmentCount:result.turns.length});
+  return result.turns;
  }
  private async runDiarization(id:string,audio:Float32Array):Promise<SpeakerTurns>{
   for(;;){
@@ -1444,7 +1517,7 @@ export class JobRunner{
    if(wordResult){await this.commit(id,{...patch,wordSpeakerStats:wordResult.wordStats});this.check()}
    else this.patch(id,patch);
  }
- cancel(){if(!this.state.busy)return;const audioCheck=this.state.operation.startsWith('Проверка аудио');this.cancelled=true;this.abort?.abort();if(!audioCheck)this.manager.cancel();if(!audioCheck)this.set({backend:'Не инициализировано'});if(this.manager.resourceBlocked)this.blockResources()}
+ cancel(){if(!this.state.busy)return;const audioCheck=this.state.operation.startsWith('Проверка аудио');this.cancelled=true;this.abort?.abort();this.overlapManager?.cancel();if(!audioCheck)this.manager.cancel();if(!audioCheck)this.set({backend:'Не инициализировано'});if(this.manager.resourceBlocked)this.blockResources()}
  async prepare(model:WhisperId,wasmOnly=false){
   if(this.state.busy)return;
   if(this.lifecycleBlocked){this.blockResources();return}
