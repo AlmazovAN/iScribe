@@ -100,13 +100,14 @@ export class MemoryWindow{
   }catch{/* no inference impact */}
  }
  observeEncoder(tensor:unknown){
+  this.encoderCalls++;
   try{
-   const m=tensorFootprint({encoder_outputs:tensor},true);this.encoderCalls++;
+   const m=tensorFootprint({encoder_outputs:tensor},true);
    const found=m.gpuTensorCount+m.cpuTensorCount+m.unknownTensorCount;
    this.encoderUnknownCount+=!found||m.unknownTensorCount>0?1:0;
    this.encoderGpuBytes=this.encoderGpuBytes===null||!found||m.unknownTensorCount>0||m.gpuTensorBytes===null?null:Math.max(this.encoderGpuBytes,m.gpuTensorBytes);
    this.encoderCpuBytes=this.encoderCpuBytes===null||!found||m.unknownTensorCount>0||m.cpuTensorBytes===null?null:Math.max(this.encoderCpuBytes,m.cpuTensorBytes);
-  }catch{this.encoderCalls++;this.encoderUnknownCount++;this.encoderGpuBytes=null;this.encoderCpuBytes=null}
+  }catch{this.encoderUnknownCount++;this.encoderGpuBytes=null;this.encoderCpuBytes=null}
  }
  report():MemoryFields{return {calls:this.calls,gpuTensorBytes:this.calls?this.gpuTensorBytes:null,cpuTensorBytes:this.calls?this.cpuTensorBytes:null,gpuTensorCount:this.gpuTensorCount,cpuTensorCount:this.cpuTensorCount,unknownTensorCount:this.unknownTensorCount,cpuEmptyTensorCount:this.cpuEmptyTensorCount,cpuNonemptyTensorCount:this.cpuNonemptyTensorCount,encoderCalls:this.encoderCalls,encoderGpuBytes:this.encoderCalls?this.encoderGpuBytes:null,encoderCpuBytes:this.encoderCalls?this.encoderCpuBytes:null,encoderUnknownCount:this.encoderUnknownCount}}
 }
