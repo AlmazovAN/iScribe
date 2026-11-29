@@ -1383,3 +1383,20 @@ it('D-03 falls back once after auxiliary failure without replaying ASR or detach
  expect(saved.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'speaker-overlap-fallback'})]));
  await store.remove(id);
 });
+
+it('D-03 cancels the independent speaker worker when cancelling the job and never dispatches a fallback',async()=>{
+ const {runner,store,fake,auxiliary,download}=overlapFixture();
+ await runner.init();await runner.add([new File(['fixture'],'overlap-cancel.wav')],{model:'whisper-small',language:'ru',diarize:true});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ let rejectSpeaker!:(error:Error)=>void;
+ auxiliary.diarize.mockImplementation(()=>new Promise((_,reject)=>{rejectSpeaker=reject}));
+ auxiliary.cancel.mockImplementation(()=>rejectSpeaker(new Error('cancelled')));
+ let calls=0;
+ fake.transcribe.mockImplementation(async()=>{calls++;if(calls===2)runner.cancel();return [{start:3,end:4,text:'текст'}]});
+ runner.enqueue(id);await finished(runner);
+ expect(auxiliary.cancel).toHaveBeenCalled();expect(fake.cancel).toHaveBeenCalled();
+ expect(fake.diarize).not.toHaveBeenCalled();
+ expect(download).not.toHaveBeenCalled();
+ expect((await store.get(id,false))!).toMatchObject({stage:'cancelled',nextWindow:1});
+ await store.remove(id);
+});
