@@ -1327,7 +1327,7 @@ function overlapFixture(availableMiB=4096){
  const {store,fake,decode,download}=setup();
  fake.prepare.mockImplementation(async(id:string)=>{fake.active=id;return {cached:true,backend:'webgpu'}});
  const primary={...fake,get active(){return fake.active},capabilities:{active:'webgpu'},releaseIdle:vi.fn(()=>{fake.active=null;return true})};
- const auxiliary={speakersCached:vi.fn(async()=>({segmentation:true,embedding:true})),diarize:vi.fn(async(_pcm:Float32Array)=>[{start:0,end:60,speaker:'A'}]),cancel:vi.fn(),lastSpeakerPass:null,resourceBlocked:false};
+ const auxiliary={speakersCached:vi.fn(async()=>({segmentation:true,embedding:true})),diarize:vi.fn(async(pcm:Float32Array)=>[{start:0,end:pcm.length/16000,speaker:'A'}]),cancel:vi.fn(),lastSpeakerPass:null,resourceBlocked:false};
  const runner=new JobRunner({store,manager:primary as unknown as ModelManager,decode,download,speakerOverlap:{enabled:true,availableMiB,deviceMemoryGiB:8,logicalProcessors:12,createManager:()=>auxiliary as unknown as ModelManager}});
  runner.setPerformanceMode('max');
  return {runner,store,fake,primary,auxiliary,decode,download};
