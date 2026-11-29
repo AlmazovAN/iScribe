@@ -144,3 +144,13 @@ button.trash-button:hover:not(:disabled) { color: #843f32; border-color: #c2988c
  .audio-panel .file-row { transition: none; }
 }
 
+
+/* ENGINE-05: avoid continuous compositor activity while retaining standard controls. */
+.app[hidden]{display:none!important}
+.app[data-iscribe-render-mode="static"] *, .app[data-iscribe-render-mode="static"] *::before, .app[data-iscribe-render-mode="static"] *::after{animation:none!important;transition:none!important}
+.app[data-iscribe-render-mode="static"] .file-progress-track[data-processing="true"]::after{display:none}
+.render-mode-control{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0;color:#526357;font-size:12px}
+.render-mode-control small{flex-basis:100%}
+.render-isolation-screen{padding:32px;max-width:680px;margin:auto;color:#252c2b}
+.render-isolation-screen p{margin:12px 0}
+.render-isolation-screen button{animation:none;transition:none}

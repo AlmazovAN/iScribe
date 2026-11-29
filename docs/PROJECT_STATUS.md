@@ -174,3 +174,7 @@ Opt-in #backend-compare=1 runs the first four identical full-decoded windows on 
 
 ### ENGINE-04 (candidate)
 Decoder per-call trace and optional session-run observations; diagnosis only. Real-device verification and local ADLS pending. See docs/performance/ENGINE-04.md.
+
+
+### ENGINE-05 (candidate)
+Static rendering default and optional Normal/Isolation controls; per-window render-state observations. Local ADLS and hardware acceptance pending. See docs/performance/ENGINE-05.md.

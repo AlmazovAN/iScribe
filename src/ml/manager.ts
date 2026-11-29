@@ -1,4 +1,5 @@
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
+import {readRenderMode,type RenderObservation} from '../performance/renderIsolation';
 import {EngineClient,type CapabilityReport,type TranscriptSegment,type SpeakerTurn,type BackendId} from '@yourdevice/engine';
 import EngineWorker from './worker?worker';
 import {postSpeakerAudio} from './workerTransfer';
@@ -265,7 +266,15 @@ export class ModelManager{
   const visibilityStart=visibility(),visibilityChanges:{atMs:number;state:string}[]=[];
   let visibilityDropped=0;
   const onVisibility=()=>{if(visibilityChanges.length<64)visibilityChanges.push({atMs:performance.timeOrigin+performance.now(),state:visibility()});else visibilityDropped++};
-  if(profileId!==null)doc?.addEventListener('visibilitychange',onVisibility);
+  const renderStart=readRenderMode(doc),renderChanges:{atMs:number;state:RenderObservation}[]=[];
+  let lastRender=renderStart,renderDropped=0;
+  const observeRender=()=>{const current=readRenderMode(doc);if(current===lastRender)return;lastRender=current;if(renderChanges.length<64)renderChanges.push({atMs:performance.timeOrigin+performance.now(),state:current});else renderDropped++};
+  let renderObserver:MutationObserver|undefined;
+  if(profileId!==null){
+   doc?.addEventListener('visibilitychange',onVisibility);
+   const target=doc?.querySelector('[data-iscribe-render-mode]');
+   if(target&&typeof MutationObserver!=='undefined'){renderObserver=new MutationObserver(observeRender);renderObserver.observe(target,{attributes:true,attributeFilter:['data-iscribe-render-mode']})}
+  }
   try{
    if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,fastTimestamp})}catch{/* Optional telemetry. */}
    this.onProgress(language==='ru'?'Распознавание русской речи…':'Распознавание английской речи…',null);
@@ -274,7 +283,8 @@ export class ModelManager{
    if(profileId!==null){
     const sample=await this.readGpuProfile(profileId);
     if(generation!==this.generation)throw new Error('Операция отменена.');
-    if(sample?.engine?.decoderTrace)sample.engine.decoderTrace.host={generation,visibilityStart,visibilityEnd:visibility(),visibilityChanges,visibilityDropped};
+    observeRender();
+    if(sample?.engine?.decoderTrace)sample.engine.decoderTrace.host={generation,visibilityStart,visibilityEnd:visibility(),visibilityChanges,visibilityDropped,renderStart,renderEnd:lastRender,renderChanges,renderDropped};
     this.lastGpuProfile={sample};
    }
    this.phase('ready');
@@ -283,7 +293,7 @@ export class ModelManager{
    if(profileId!==null&&generation===this.generation)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-end',id:profileId})}catch{/* Worker retirement also stops instrumentation. */}
    if(generation===this.generation)this.phase('error');throw error
   }
-  finally{if(profileId!==null)doc?.removeEventListener('visibilitychange',onVisibility);if(generation===this.generation)this.busy=false}
+  finally{renderObserver?.disconnect();if(profileId!==null)doc?.removeEventListener('visibilitychange',onVisibility);if(generation===this.generation)this.busy=false}
  }
  async diarize(audio:Float32Array):Promise<SpeakerTurn[]>{
   if(this.busy)throw new Error('Дождитесь текущей операции.');
