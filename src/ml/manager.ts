@@ -279,7 +279,10 @@ export class ModelManager{
    }
    this.phase('ready');
    return result;
-  }catch(error){if(generation===this.generation)this.phase('error');throw error}
+  }catch(error){
+   if(profileId!==null&&generation===this.generation)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-end',id:profileId})}catch{/* Worker retirement also stops instrumentation. */}
+   if(generation===this.generation)this.phase('error');throw error
+  }
   finally{if(profileId!==null)doc?.removeEventListener('visibilitychange',onVisibility);if(generation===this.generation)this.busy=false}
  }
  async diarize(audio:Float32Array):Promise<SpeakerTurn[]>{
