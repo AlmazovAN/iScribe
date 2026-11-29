@@ -6,13 +6,21 @@ export function patchEncoderExperiment(source){
  const start=source.indexOf(anchor);
  const context=source.slice(Math.max(0,start-8000),start);
  if(!/async function getSession\s*\(/.test(context)||!context.includes('selectedDevice')||!context.includes('fileName'))return null;
- return source.replace(anchor,anchor+`
+ const residency=`
+    if (globalThis.__iscribeEncoderGpuOutput === true && selectedDevice === 'webgpu' && fileName === 'encoder_model' && typeof pretrained_model_name_or_path === 'string' && pretrained_model_name_or_path.includes('/whisper-')) {
+        const previous = session_options.preferredOutputLocation;
+        if (previous == null || typeof previous === 'object') {
+            session_options.preferredOutputLocation = { ...previous, last_hidden_state: 'gpu-buffer' };
+            globalThis.__iscribeObserveEncoderOption?.();
+        }
+    }`;
+ const tail='return { buffer_or_path, session_options, session_config };';
+ const late=source.split(tail).length===2&&source.indexOf(tail)>start;
+ const result=source.replace(anchor,anchor+`
     if (globalThis.__iscribeEncoderGraphCapture === true && selectedDevice === 'webgpu' && fileName === 'encoder_model') {
         session_options.enableGraphCapture = true;
-    }
-    if (globalThis.__iscribeEncoderGpuOutput === true && selectedDevice === 'webgpu' && fileName === 'encoder_model' && typeof pretrained_model_name_or_path === 'string' && pretrained_model_name_or_path.includes('/whisper-')) {
-        session_options.preferredOutputLocation = { last_hidden_state: 'gpu-buffer' };
-    }`);
+    }`+(late?'':residency));
+ return late?result.replace(tail,residency+'\\n    '+tail):result;
 }
 export function encoderExperiment(){
  let applied=false;
@@ -20,7 +28,8 @@ export function encoderExperiment(){
   name:'iscribe-encoder-experiment',
   enforce:'pre',
   transform(code,id){
-   if(!id.replaceAll('\\','/').endsWith('/@huggingface/transformers/dist/transformers.web.js'))return null;
+   const path=id.replaceAll('\\\\','/').split('?')[0];
+   if(!/\/@huggingface\/transformers\/(?:dist\/transformers(?:\.web)?\.js|src\/models\/session\.js)$/.test(path))return null;
    const result=patchEncoderExperiment(code);
    if(result===null){this.warn('ENGINE-02: encoder experiments unavailable: installed source anchor mismatch');return null}
    applied=true;
