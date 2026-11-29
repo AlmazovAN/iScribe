@@ -1,3 +1,4 @@
+import {memoryEnabled,memoryWorkerCreated,memoryWorkerMessage,memoryMark} from './performance/memoryProfiler';
 import {MAX_SECONDS,usesStreamedAudio,validateFile} from './audio';
 import {PCM_SAMPLE_RATE,inspectDecodedPcm} from './audioValidation';
 import workerSource from './ffmpegWorker.js?raw';
@@ -48,6 +49,7 @@ export async function decodeFfmpegAudio(file:File,signal?:AbortSignal,recovery?:
  const terminate=()=>{const owned=worker;worker=undefined;retirement.terminate(owned)};
  try{
   worker=new Worker(source);
+  memoryWorkerCreated(worker,'ffmpeg');
   const active=worker;
   const buffer=await new Promise<ArrayBuffer>((resolve,reject)=>{
    let settled=false;
@@ -63,7 +65,9 @@ export async function decodeFfmpegAudio(file:File,signal?:AbortSignal,recovery?:
    if(signal?.aborted){abort();return;}
    active.onmessage=(event:MessageEvent<Reply>)=>{
     const reply=event.data;
+    if(reply&&typeof reply==='object'&&'type' in reply&&reply.type==='iscribe:memory-sample'){memoryWorkerMessage(active,reply);return;}
     if(reply?.kind==='pcm'&&reply.buffer instanceof ArrayBuffer){
+     memoryMark('ffmpeg-pcm-received',{pcmBytes:reply.buffer.byteLength});
      recoveredDiagnostic=safeFfmpegDetails(reply.details,reply.errorLines);
      finish(undefined,reply.buffer);return;
     }
@@ -72,7 +76,7 @@ export async function decodeFfmpegAudio(file:File,signal?:AbortSignal,recovery?:
    };
    active.onerror=()=>finish(new FfmpegDecoderError('worker','decode'));
    active.onmessageerror=()=>finish(new FfmpegDecoderError('protocol','decode'));
-   try{active.postMessage({file,...assets.input,maxSamples:MAX_SAMPLES,frameRecovery:recovery!==undefined});}
+   try{active.postMessage({file,...assets.input,maxSamples:MAX_SAMPLES,frameRecovery:recovery!==undefined,memoryProfile:memoryEnabled()});}
    catch(error){finish(error);}
   });
   // Release the WASM heap before PCM inspection / Whisper.

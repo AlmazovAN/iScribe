@@ -337,3 +337,11 @@ Opt-in #backend-compare=1 runs the first four identical full-decoded windows on 
 Локально пройдены typecheck, lint, 18 сценариев Playwright E2E, 6 сценариев Playwright offline, сборки и обе проверки пакетов. Тест CI-06 проверяет точное совпадение байтов журнала до и после чтения. Это позволяет запускать проверку и в средах Windows PowerShell 5.1, где недоступен `Get-FileHash`.
 
 - ENGINE-06/07 local candidate 7e4a084: npm ci and TypeScript passed; ESLint exit 1, later checks not reached (sanitized diagnostic excludes lint rule/location). Removed unused mock parameter under typescript-eslint recommended rules; retained exact model-argument assertion and simplified speaker count narrowing. Revised candidate requires full local CI rerun; not yet verified.
+
+
+## MEM-01
+| Gate | Expected | Status |
+| --- | --- | --- |
+| MEM-UNIT | Opt-in, bounded timeline, deduplicated shape-only KV estimates, unknown values | NOT TESTED (test added) |
+| MEM-SYSTEM | Windows JSONL counters, missing counters null, flush on stop | NOT TESTED |
+| MEM-REAL | 30-window real WebGPU job, existing ASR checkpoints intact, timeline correlated with external collection | NOT TESTED |

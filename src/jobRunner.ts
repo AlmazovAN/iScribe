@@ -1,3 +1,4 @@
+import {memoryMark} from './performance/memoryProfiler';
 import {comparisonText,type BackendComparison,type ComparedBackend} from './performance/backendComparison';
 import {mergeGpuProfile} from './performance/gpuProfile';
 import {decoderHealth,DecoderStabilityGuard} from './performance/decoderStability';
@@ -189,6 +190,9 @@ export class JobRunner{
   const job=this.job(id);
   const decoder=this.activeDecoder??job.decoderIdentity;
    const event:TraceEvent={at:Date.now(),phase,code,...(decoder?{decoderKind:decoder.kind,decoderRoute:decoder.route}:{}),...fields};
+   if(['job-start','audio-start','audio-ready','model-start','model-ready','window-start','checkpoint-committed','speaker-start','speaker-result','speaker-error','job-complete','job-error','job-cancelled'].includes(code)){
+    memoryMark(code,{window:event.window,pcmBytes:typeof event.pcmSamples==='number'?event.pcmSamples*4:undefined});
+   }
    const pipelineObservations=observePipeline(job.pipelineObservations,event);
    this.patch(id,{trace:appendTrace(job.trace,event),pipelineObservations});
  }
@@ -236,7 +240,7 @@ export class JobRunner{
   await this.init();
   for(const file of files){
    try{
-    validateFile(file);const job=createJob(file,params);await this.store.save(job,file);this.committedWindows.set(job.id,0);this.set({jobs:[...this.state.jobs,job]});
+    validateFile(file);const job=createJob(file,params);await this.store.save(job,file);memoryMark('file-added',{bytes:file.size});this.committedWindows.set(job.id,0);this.set({jobs:[...this.state.jobs,job]});
     if(typeof document!=='undefined')void audioDuration(file).then(async duration=>{if(!duration||!this.state.jobs.some(j=>j.id===job.id&&j.stage==='waiting'))return;this.patch(job.id,{duration});try{await this.persist(job.id)}catch{/* Notice is set by persist. */}});
    }catch(error){this.set({notice:`${file.name}: ${message(error)}`})}
   }

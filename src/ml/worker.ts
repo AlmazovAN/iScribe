@@ -1,3 +1,4 @@
+import {MemoryWindow,type MemoryFields} from '../performance/memoryProfiler';
 import {emptyGpuKernelSample,observeGpuKernel,type GpuKernelSample} from '../performance/gpuProfile';
 import {compressedWasmFetch,validatedModelFetch,observedWhisperHttpFetch,offlineModelFetch} from './runtimeFetch';
 import {env,WhisperForConditionalGeneration,WhisperTimeStampLogitsProcessor} from '@huggingface/transformers';
@@ -19,6 +20,11 @@ if(import.meta.env.PROD&&import.meta.env.MODE!=='standalone')env.fetch=compresse
 env.experimental_useCrossOriginStorage=false;
 // Optional profiling is installed before engine initialization. No per-kernel
 // console logging, unbounded arrays or model data leave the worker.
+let memoryEnabled=false;
+let memoryWindow:MemoryWindow|null=null;
+function memorySample(event:string,fields:MemoryFields={}){
+ if(memoryEnabled)try{postMessage({type:'iscribe:memory-sample',event,atMs:Date.now(),...fields})}catch{/* optional */}
+}
 let gpuProfiling=false;
 let gpuSample:{id:number;value:GpuKernelSample}|null=null;
 let fastTimestamp=false;
@@ -27,7 +33,7 @@ function stopLagTimer(){if(lagTimer!==undefined){clearInterval(lagTimer);lagTime
 let tuningInstalled=false;
 function ensureTuning(){
  if(tuningInstalled)return;
- try{installWhisperTuning(WhisperTimeStampLogitsProcessor,WhisperForConditionalGeneration,()=>gpuSample?.value.engine??null,()=>fastTimestamp,()=>((globalThis as typeof globalThis&{__iscribeEncoderGpuOutput?:boolean}).__iscribeEncoderGpuOutput===true));tuningInstalled=true}catch{/* Keep the original inference route if unsupported. */}
+ try{installWhisperTuning(WhisperTimeStampLogitsProcessor,WhisperForConditionalGeneration,()=>gpuSample?.value.engine??null,()=>fastTimestamp,()=>((globalThis as typeof globalThis&{__iscribeEncoderGpuOutput?:boolean}).__iscribeEncoderGpuOutput===true),result=>memoryWindow?.observe(result));tuningInstalled=true}catch{/* Keep the original inference route if unsupported. */}
 }
 function enableGpuProfiling(){
  if(gpuProfiling)return;
@@ -57,6 +63,24 @@ let preloading=false;
 addEventListener('message',(event:MessageEvent<unknown>)=>{
  const data=event.data;
  if(data&&typeof data==='object'&&'type' in data){
+  if(data.type==='iscribe:memory-enable'){
+   if(!memoryEnabled){
+    memoryEnabled=true;ensureTuning();memorySample('worker-sample',{wasmHeapBytes:null});
+    const original=env.fetch;
+    env.fetch=async(input,init)=>{
+     const response=await original(input,init);
+     try{
+      const u=new URL(String(input));
+      if(u.hostname==='huggingface.co'&&u.pathname.startsWith('/onnx-community/')&&u.pathname.includes('/resolve/')&&u.pathname.endsWith('.onnx')&&response.ok&&response.status===200&&(response.headers.get('content-encoding')??'identity')==='identity'){
+       const raw=response.headers.get('content-length'),n=raw===null?null:Number(raw);
+       memorySample('model-file-header',{bytes:n!==null&&Number.isSafeInteger(n)&&n>=0?n:null});
+      }
+     }catch{/* header telemetry only */}
+     return response;
+    };
+   }
+   return;
+  }
   if(data.type==='iscribe:encoder-experiment'){
    if(!threadsConfigured){
     const flags=globalThis as typeof globalThis&{__iscribeEncoderGraphCapture?:boolean;__iscribeEncoderGpuOutput?:boolean};
@@ -76,6 +100,7 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
   if(data.type==='iscribe:gpu-profile-begin'&&'id' in data&&typeof data.id==='number'){
    ensureTuning();fastTimestamp='fastTimestamp' in data&&data.fastTimestamp===true;
    stopLagTimer();
+   memoryWindow=memoryEnabled&&tuningInstalled?new MemoryWindow():null;
    const trace=newDecoderTrace();
    gpuSample={id:data.id,value:{...emptyGpuKernelSample(),...(tuningInstalled?{engine:{...emptyEngineMetrics(),decoderTrace:trace}}:{})}};
    if(tuningInstalled){
@@ -85,7 +110,9 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
    return;
   }
   if(data.type==='iscribe:gpu-profile-end'&&'id' in data&&typeof data.id==='number'){
-   const sample=gpuSample?.id===data.id?gpuSample.value:null;stopLagTimer();gpuSample=null;fastTimestamp=false;
+   const sample=gpuSample?.id===data.id?gpuSample.value:null;
+   if(memoryEnabled&&gpuSample?.id===data.id)memorySample('decoder-window',memoryWindow?.report()??{calls:0,gpuTensorBytes:null,cpuTensorBytes:null});
+   memoryWindow=null;stopLagTimer();gpuSample=null;fastTimestamp=false;
    postMessage({type:'iscribe:gpu-profile-result',id:data.id,sample});return;
   }
  }
@@ -101,6 +128,7 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
  if(import.meta.env.MODE==='standalone'&&wasm&&data&&typeof data==='object'&&
     'type' in data&&data.type==='iscribe:runtime-wasm'&&'binary' in data&&data.binary instanceof ArrayBuffer){
   wasm.wasmBinary=data.binary;
+  memorySample('runtime-binary',{wasmBinaryBytes:data.binary.byteLength,wasmHeapBytes:null});
   return;
  }
  if(!data||typeof data!=='object'||!('type' in data)||(data.type!=='iscribe:preload'&&data.type!=='iscribe:speakers')||!('requestId' in data)||typeof data.requestId!=='string')return;
@@ -111,7 +139,13 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
   ? ('audio' in data&&data.audio instanceof Float32Array&&data.audio.length>0&&data.audio.length<=3600*16000
      ? runSpeakerPass(data.audio,(status,percent)=>postMessage({type:'iscribe:speaker-progress',requestId,status,percent})).then(turns=>postMessage({type:'iscribe:speaker-result',requestId,turns}))
      : Promise.reject(new Error('Некорректное аудио для диаризации.')))
-  : preloadDiarizationModels(info=>postMessage({type:'iscribe:preload-progress',requestId,...info}));
+  : preloadDiarizationModels(info=>{
+  if(info.status==='ready'){
+   if(info.model==='onnx-community/pyannote-segmentation-3.0')memorySample('speaker-segmentation-ready');
+   if(info.model==='onnx-community/wespeaker-voxceleb-resnet34-LM')memorySample('speaker-embedding-ready');
+  }
+  postMessage({type:'iscribe:preload-progress',requestId,...info});
+ });
  void task
   .then(()=>postMessage({type:'iscribe:preload-complete',requestId}))
   .catch((error:unknown)=>postMessage({type:'iscribe:preload-error',requestId,message:error instanceof Error?error.message:String(error)}))

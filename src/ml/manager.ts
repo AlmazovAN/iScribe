@@ -1,9 +1,10 @@
+import {memoryEnabled,memoryMark,memoryWorkerCreated,memoryWorkerMessage} from '../performance/memoryProfiler';
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
 import {readRenderMode} from '../performance/renderIsolation';
 import {EngineClient,type CapabilityReport,type TranscriptSegment,type SpeakerTurn,type BackendId} from '@yourdevice/engine';
 import EngineWorker from './worker?worker';
 import {postSpeakerAudio} from './workerTransfer';
-import {SpeakerPassMeter,type SpeakerPassObservation} from '../performance/speakerPerformance';
+import {speakerStage,SpeakerPassMeter,type SpeakerPassObservation} from '../performance/speakerPerformance';
 import type {ResourcePolicy} from '../performance/types';
 import {localWasmThreadEnvironment,resolveWasmThreads,validWasmConfiguration,type WasmThreadConfiguration} from '../performance/wasmThreads';
 import {MAX_ASR_WINDOW_SAMPLES,withActivityWatchdog,WorkerStalledError} from './activityWatchdog';
@@ -15,10 +16,18 @@ declare const __iscribeWasmBinary:ArrayBuffer;
 function createEngineWorker(retirement:WorkerRetirement):Worker{
  retirement.assertUsable();
  const worker=new EngineWorker();
+ memoryWorkerCreated(worker,'engine');
  // This message arrives before the engine's init/preload message. Keep the
  // original buffer for replacement workers used by recovery and diarization.
  try{
-  if(import.meta.env.MODE==='standalone')worker.postMessage({type:'iscribe:runtime-wasm',binary:__iscribeWasmBinary});
+  if(memoryEnabled()){
+   worker.addEventListener('message',event=>memoryWorkerMessage(worker,event.data));
+   worker.postMessage({type:'iscribe:memory-enable'});
+  }
+  if(import.meta.env.MODE==='standalone'){
+   memoryMark('runtime-copy-requested',{wasmBinaryBytes:__iscribeWasmBinary.byteLength});
+   worker.postMessage({type:'iscribe:runtime-wasm',binary:__iscribeWasmBinary});
+  }
   return worker;
  }catch(error){retirement.terminate(worker);throw error}
 }
@@ -37,6 +46,7 @@ export class ModelManager{
  onLifecycleChange:(state:EngineLifecycle)=>void=()=>{};
  private phase(phase:EnginePhase,model:WhisperId|null=this.active,backend:BackendId|null=this.capabilities?.active??null){
   this.lifecycle={phase,model,backend,generation:this.generation};
+  memoryMark('engine-'+phase);
   this.onLifecycleChange({...this.lifecycle});
  }
  constructor(options:{initIdleMs?:number;speakerIdleMs?:number}={}){
@@ -189,6 +199,7 @@ export class ModelManager{
    progress('checking');
    const cached=await recordWhisperCache(repos[id]);
    if(generation!==this.generation)throw new Error('Операция отменена.');
+   memoryMark('model-download-progress-final',{loadedBytes,totalBytes});
    progress('ready',undefined,cached);
    this.phase('ready',id,report.active);
    return {cached,backend:report.active};
@@ -285,7 +296,7 @@ export class ModelManager{
   this.phase('transcribing');
   this.lastGpuProfile=null;
   const fastTimestamp=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('timestamp-fast')==='1'&&!this.forceSingleWasmThread;
-  const profileId=this.resourcePolicy?.effective==='max'||fastTimestamp||this.gpuProfilingEnabled||this.encoderGpuOutput||this.encoderCapture?++this.gpuProfileId:null;
+  const profileId=this.resourcePolicy?.effective==='max'||fastTimestamp||this.gpuProfilingEnabled||this.encoderGpuOutput||this.encoderCapture||memoryEnabled()?++this.gpuProfileId:null;
   const doc=typeof document==='undefined'?null:document;
   const visibility=()=>doc?.visibilityState??'unavailable';
   const visibilityStart=visibility(),visibilityChanges:{atMs:number;state:string}[]=[];
@@ -435,6 +446,7 @@ export class ModelManager{
   this.busy=true;const generation=++this.generation;
   this.phase('diarizing',null,null);
   let worker:Worker|null=null,stopped=false;
+  let lastMemorySpeakerStage:string|null=null;
   try{
    worker=createEngineWorker(this.retirement);this.speakerWorker=worker;const requestId='speakers-'+generation;
    const turns=await withActivityWatchdog(heartbeat=>new Promise<SpeakerTurn[]>((resolve,reject)=>{
@@ -449,6 +461,7 @@ export class ModelManager{
      if(!('requestId' in d)||d.requestId!==requestId)return;
      if(d.type==='iscribe:speaker-progress'&&'status' in d&&typeof d.status==='string'){
       heartbeat();meter.progress(d.status,performance.now());
+      const stage=speakerStage(d.status);if(stage&&stage!==lastMemorySpeakerStage){lastMemorySpeakerStage=stage;memoryMark('speaker-'+stage)}
       this.onProgress(d.status,'percent' in d&&typeof d.percent==='number'&&Number.isFinite(d.percent)?d.percent:null);
      }
      if(d.type==='iscribe:preload-error'&&'message' in d&&typeof d.message==='string')reject(new Error(d.message));
@@ -461,7 +474,8 @@ export class ModelManager{
      }
     });
     worker!.postMessage({type:'iscribe:wasm-threads',requested});
-    meter.observation.transfer=postSpeakerAudio(worker!,{type:'iscribe:speakers',requestId,audio});
+    memoryMark('speaker-input',{pcmBytes:audio.byteLength});
+   meter.observation.transfer=postSpeakerAudio(worker!,{type:'iscribe:speakers',requestId,audio});
    }),{timeoutMs:this.speakerIdleMs,pollMs:Math.min(1000,Math.max(5,this.speakerIdleMs/4)),onTimeout:()=>{stopped=true;this.retirement.terminate(worker);this.rejectPreload?.(new WorkerStalledError())}});
    if(generation!==this.generation)throw new Error('Операция отменена.');
    meter.finish(true,performance.now());this.phase('idle',null,null);

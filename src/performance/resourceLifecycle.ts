@@ -1,3 +1,4 @@
+import {memoryWorkerRetired} from './memoryProfiler';
 import type {PerformanceMode} from './types';
 import {WorkerDisposalError} from '../ml/activityWatchdog';
 
@@ -34,7 +35,7 @@ export class WorkerRetirement{
  assertUsable():void{if(this.failed)throw new WorkerDisposalError()}
  terminate(worker:Pick<Worker,'terminate'>|null|undefined):void{
   if(!worker||this.retired.has(worker))return;
-  try{worker.terminate?.();this.retired.add(worker)}
+  try{worker.terminate?.();this.retired.add(worker);memoryWorkerRetired(worker)}
   catch{this.failed=true;throw new WorkerDisposalError()}
  }
 }

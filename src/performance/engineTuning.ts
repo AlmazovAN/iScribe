@@ -55,7 +55,7 @@ export function observeDecoderResult(m:EngineMetrics,result:unknown,elapsed:numb
 // The real exported Whisper classes are patched once, inside the ASR Worker.
 // Only our own GPU encoder outputs are disposed, after a completed generation
 // or immediately before its next sequential encoder pass.
-export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,metrics:()=>EngineMetrics|null,fastEnabled:()=>boolean,gpuOutputEnabled:()=>boolean=()=>false){
+export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,metrics:()=>EngineMetrics|null,fastEnabled:()=>boolean,gpuOutputEnabled:()=>boolean=()=>false,observeMemory?:(result:unknown)=>void){
  const timestamp=(timestampClass as {prototype:{_call:TimestampCall}}).prototype;
  const original=timestamp._call;
  const model=(modelClass as {prototype:{generate:ModelCall;_prepare_encoder_decoder_kwargs_for_generation:ModelCall;forward?:ModelCall}}).prototype;
@@ -119,6 +119,7 @@ export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,m
   try{
    const result=await forward.apply(this,args),ended=performance.now();
    observeDecoderResult(m,result,ended-started);
+   if(observeMemory)try{observeMemory(result)}catch{/* optional memory observation */}
    if(trace){
     recordDecoderCall(trace,started,ended-started,observation.calls,observation.ms,previous===undefined?null:started-previous,(m.cacheGpuTensors??0)-gpuBefore,(m.cacheCpuTensors??0)-cpuBefore);
     lastEnd.set(trace,ended);

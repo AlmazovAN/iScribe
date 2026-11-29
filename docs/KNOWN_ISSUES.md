@@ -177,3 +177,7 @@ Opt-in #backend-compare=1 runs the first four identical full-decoded windows on 
 ## PARALLEL-01
 
 Эффективность буфера на 2 и 4 окна, повторяемость WebGPU и качество на контрольной записи требуют аппаратной приёмки. Журнал не измеряет свободную RAM/VRAM и загрузку GPU. Для PARALLEL-02 нужна воспроизводимая последовательная контрольная точка.
+
+
+## MEM-01 measurement limits
+Main heap excludes native/worker/GPU memory; ORT heap and actual tensor residency are unavailable. Shape-derived KV output peaks are not global live tensor counts. Browser-wide Windows counters cannot isolate a single tab, and shared GPU/RAM metrics overlap. Separate baseline speaker assignment defect: all 59 reported turns rejected; root cause not established, not fixed by MEM-01.

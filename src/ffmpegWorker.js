@@ -21,11 +21,16 @@ async function initializeCore({coreURL,wasmURL,wasmBlob}){
   });
  }catch{throw new Error('initialize')}
 }
-self.onmessage=async({data:{file,coreURL,wasmURL,wasmBlob,maxSamples,frameRecovery}})=>{
+self.onmessage=async({data:{file,coreURL,wasmURL,wasmBlob,maxSamples,frameRecovery,memoryProfile}})=>{
  let core;
+ const memorySample=(event,fields={})=>{
+  if(memoryProfile!==true)return;
+  try{const heap=core?.HEAPU8?.buffer?.byteLength;self.postMessage({type:'iscribe:memory-sample',event,atMs:Date.now(),wasmHeapBytes:Number.isSafeInteger(heap)?heap:null,...fields})}catch{/* optional */}
+ };
  const errors=globalThis.createFfmpegErrorCollector();
  try{
   core=await initializeCore({coreURL,wasmURL,wasmBlob});
+  memorySample('ffmpeg-ready');
   core.setLogger(errors.observe);
   const fs=core.FS,workerfs=fs.filesystems?.WORKERFS;
   if(!workerfs){self.postMessage({kind:'error',code:'workerfs'});return;}
@@ -49,6 +54,7 @@ self.onmessage=async({data:{file,coreURL,wasmURL,wasmBlob,maxSamples,frameRecove
   }
   // FS ownership is not guaranteed. Transfer an independently owned buffer.
   const result=Uint8Array.from(bytes).buffer;
+  memorySample('ffmpeg-output',{pcmBytes:result.byteLength});
   self.postMessage({kind:'pcm',buffer:result,...(frameRecovery===true?errors.snapshot(status):{})},[result]);
  }catch(error){
   const code=error?.message==='asset'||error?.message==='initialize'?error.message:'runtime';

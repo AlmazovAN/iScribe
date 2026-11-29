@@ -1,3 +1,4 @@
+import {memoryReport} from './performance/memoryProfiler';
 import type {Job} from './jobs';
 import {qualitySummary,type AsrWindowQuality} from './ml/asrQuality';
 import {validateAlignmentCheckpoint} from './ml/forcedAlignment';
@@ -155,6 +156,7 @@ export function diagnosticReport(job:Job){
  }:null;
  return {
   schema:'iscribe.diagnostics.v1',
+  ...((profile=>profile?{memoryProfile:profile}:{ })(memoryReport())),
   generatedAt:new Date(now).toISOString(),
   activeAsrAttempt:activeAttempt,
   benchmark:job.benchmark?.runs?benchmarkReport(job):null,
