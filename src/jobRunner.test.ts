@@ -766,7 +766,7 @@ it('restarts a persistently slow WebGPU session only after saving its checkpoint
  const {newDecoderTrace,recordDecoderCall}=await import('./performance/decoderTrace');
  const {emptyGpuKernelSample}=await import('./performance/gpuProfile');
  decode.mockResolvedValue(new Float32Array(120*16000));
- const manager=Object.assign(fake,{capabilities:{active:'webgpu'},lastGpuProfile:null as ModelManager['lastGpuProfile'],restartSlowWebGpu:vi.fn(async(_model:string)=>({cached:true,backend:'webgpu' as const}))});
+ const manager=Object.assign(fake,{capabilities:{active:'webgpu'},lastGpuProfile:null as ModelManager['lastGpuProfile'],restartSlowWebGpu:vi.fn(async()=>({cached:true,backend:'webgpu' as const}))});
  fake.prepare.mockImplementation(async(id:string)=>{fake.active=id;return {cached:true,backend:'webgpu'}});
  let window=0;
  fake.transcribe.mockImplementation(async()=>{
@@ -787,7 +787,7 @@ it('restarts a persistently slow WebGPU session only after saving its checkpoint
  });
  runner.enqueue(id);await finished(runner);
  const saved=(await store.list()).find(j=>j.id===id)!;
- expect(manager.restartSlowWebGpu).toHaveBeenCalledTimes(1);
+ expect(manager.restartSlowWebGpu).toHaveBeenCalledExactlyOnceWith('whisper-small');
  expect(fake.transcribe).toHaveBeenCalledTimes(5);
  expect(saved.nextWindow).toBe(5);expect(saved.asrComplete).toBe(true);
  expect(saved.segments.map(s=>s.text)).toEqual(['window 1','window 2','window 3','window 4','window 5']);

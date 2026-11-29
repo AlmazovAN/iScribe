@@ -32,7 +32,8 @@ export const JobRow=memo(function JobRow({job,active,onStart,onExport,onTrash,on
   lastTextEnd);
  const speakerPercent=job.stage==='speakers'?(job.percent===null?null:Math.max(0,Math.min(job.percent,100))):job.speakerSegments?100:0;
  const speakerTime=progress&&speakerPercent!==null?progress.totalSeconds*speakerPercent/100:null;
- const speakerCount=job.stage!=='speakers'&&job.speakerSegments&&Number.isSafeInteger(job.diagnostics?.speakerCount)&&job.diagnostics!.speakerCount!>=0?job.diagnostics!.speakerCount:'—';
+ const detectedSpeakerCount=job.diagnostics?.speakerCount;
+ const speakerCount=job.stage!=='speakers'&&job.speakerSegments&&typeof detectedSpeakerCount==='number'&&Number.isSafeInteger(detectedSpeakerCount)&&detectedSpeakerCount>=0?detectedSpeakerCount:'—';
  const percentText=(value:number|null)=>value===null||!Number.isFinite(value)?'—':Math.max(0,Math.min(100,value)).toLocaleString('ru-RU',{maximumFractionDigits:1})+'%';
  const timeCodePercent=progress?(job.asrComplete?100:progress.totalSeconds?timeCodeEnd/progress.totalSeconds*100:0):null;
  const speakerStatus=!job.params.diarize?'Отключено':streamed?'Недоступно в потоковом режиме':null;

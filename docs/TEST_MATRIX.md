@@ -253,3 +253,5 @@ Opt-in #backend-compare=1 runs the first four identical full-decoded windows on 
 - ENGINE-06 speaker-counter: unit regression for final cluster count, unknown active/retry/legacy count, unchanged text exports. Local npm/Playwright and hardware NOT TESTED.
 
 - ENGINE-07: synthetic steady/slow/cold calls, missing evidence, visibility/generation transitions, one-restart budget, committed-checkpoint integration; full local CI and real hardware NOT TESTED at authoring.
+
+- ENGINE-06/07 local candidate 7e4a084: npm ci and TypeScript passed; ESLint exit 1, later checks not reached (sanitized diagnostic excludes lint rule/location). Removed unused mock parameter under typescript-eslint recommended rules; retained exact model-argument assertion and simplified speaker count narrowing. Revised candidate requires full local CI rerun; not yet verified.
