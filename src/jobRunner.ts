@@ -1,5 +1,6 @@
 import {comparisonText,type BackendComparison,type ComparedBackend} from './performance/backendComparison';
 import {mergeGpuProfile} from './performance/gpuProfile';
+import {decoderHealth,DecoderStabilityGuard} from './performance/decoderStability';
 import type {TranscriptSegment} from '@yourdevice/engine';
 import {usesStreamedAudio,validateFile} from './audio';
 import {chooseAudioDecoder,providerForDecoder,openSelectedStream} from './audioDecoderProvider';
@@ -695,6 +696,7 @@ export class JobRunner{
    this.set({operation:'Распознавание'});
    this.patch(id,{stage:'recognizing',status:checkpointLabel(initial),percent:initial.percent,backend:this.manager.capabilities?.active??this.state.backend});
    let previousAttemptEnd:number|undefined,previousInferenceMs=0;
+   const decoderGuard=new DecoderStabilityGuard();
    let pipeline=session?new AudioPipeline<PreparedStreamWindow>(this.abort!.signal):undefined;
    const payloadPool=new AsrPayloadPool();
    try{for(let index=initial.completedWindows;index<windows.length;index++){
@@ -868,6 +870,34 @@ export class JobRunner{
     previousInferenceMs=successfulAttemptMs;
     this.traceEvent(id,'checkpoint-committed','checkpoint',{window:index+1,totalWindows:windows.length,committedWindows:index+1,elapsedMs:checkpointMs});
     this.check();
+    // Only successful, durable windows may trigger a proactive restart.
+    // The last profile belongs to this completed attempt; missing data
+    // breaks the consecutive-window sequence. Never replay committed audio.
+    const health=policy.effective==='max'&&this.resources.selected==='max'&&this.manager.capabilities?.active==='webgpu'&&!this.manager.forceSingleWasmThread
+     ?decoderHealth(this.manager.lastGpuProfile?.sample?.engine?.decoderTrace):null;
+    const restart=decoderGuard.observe(health,windows.length-index-1);
+    if(restart&&health){
+     const fields={window:index+1,totalWindows:windows.length,committedWindows:index+1,backend:'webgpu' as const,decoderMedianMs:health.medianMs,decoderSlowFraction:health.slowFraction,decoderSteadyCalls:health.calls};
+     this.traceEvent(id,'decoder-slow-sustained','asr',fields);
+     await this.persist(id);this.check();
+     const recoveryStarted=benchmarkNow();
+     try{
+      const prepared=await this.manager.restartSlowWebGpu(params.model);
+      this.check();
+      if(prepared){
+       this.bench(id,b=>({...b,workerRecoveries:b.workerRecoveries+1}));
+       this.set({backend:prepared.backend});
+       this.patch(id,{backend:prepared.backend});
+       this.traceEvent(id,'decoder-speed-restart-ready','asr',{...fields,elapsedMs:benchmarkNow()-recoveryStarted});
+      }else this.traceEvent(id,'decoder-speed-restart-skipped','asr',{...fields,elapsedMs:benchmarkNow()-recoveryStarted});
+     }catch(error){
+      this.traceEvent(id,'decoder-speed-restart-error','asr',{...fields,elapsedMs:benchmarkNow()-recoveryStarted,errorKind:traceErrorKind(error)});
+      throw error; // Already committed text remains available for resume.
+     }finally{this.perf(id,'workerRecovery',benchmarkNow()-recoveryStarted)}
+     decoderGuard.resetSequence();
+     previousAttemptEnd=undefined; // Restart cost is accounted separately.
+     await this.persist(id);this.check();
+    }
    }}finally{payloadPool.clear();await pipeline?.dispose()}
    if(!this.job(id).segments.some(s=>s.text.trim()))throw new Error('Распознанного текста нет. Проверьте запись.');
    await this.commit(id,{asrComplete:true,percent:100,status:'Текст готов и сохранён'});this.check();

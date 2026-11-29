@@ -194,6 +194,19 @@ export class ModelManager{
    throw error;
   }finally{initHeartbeat=null;if(generation===this.generation){this.busy=false;this.preparingId=null}}
  }
+ // A proactive performance recovery must not change provider, download a
+ // missing model deliberately or run while an inference owns the session.
+ async restartSlowWebGpu(id:WhisperId):Promise<{cached:boolean,backend:'webgpu'}|null>{
+  if(this.busy||this.active!==id||this.capabilities?.active!=='webgpu')return null;
+  const generation=this.generation;
+  if(!await this.cached(id))return null;
+  if(generation!==this.generation||this.busy||this.active!==id||this.capabilities?.active!=='webgpu')return null;
+  this.phase('recovering',id,null);
+  this.disposeAsr();
+  const prepared=await this.prepare(id,{backend:'webgpu'});
+  if(prepared.backend!=='webgpu')throw new Error('WebGPU не восстановлен.');
+  return {...prepared,backend:'webgpu'};
+ }
  async recover(id:WhisperId,wasmOnly:boolean):Promise<{cached:boolean,backend:BackendId}>{
   // A failed inference worker must be discarded; ONNX session and pending
   // requests in that worker are not safe to reuse on the next attempt.

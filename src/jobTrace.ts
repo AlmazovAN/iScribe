@@ -14,6 +14,7 @@ export type TraceCode=
  'stream-recovery-start'|'stream-reopen-ready'|'stream-recovered'|'stream-recovery-stop'|
  'stream-read-start'|'stream-samples'|'stream-read-end'|'stream-resample-start'|'stream-resample-end'|'stream-pcm-check-start'|'stream-pcm-check-end'|'checkpoint-start'|
  'window-start'|'window-attempt'|'window-result'|'window-error'|'window-retry'|
+ 'decoder-slow-sustained'|'decoder-speed-restart-ready'|'decoder-speed-restart-skipped'|'decoder-speed-restart-error'|
  'checkpoint-committed'|'checkpoint-error'|'speaker-start'|'speaker-result'|'speaker-alignment'|'speaker-error'|
  'job-complete'|'job-error'|'job-cancelled';
 export type TraceErrorKind='worker'|'timeout'|'inference'|'network'|'storage'|'cancelled'|'invalid-audio'|'decoder'|'other';
@@ -54,6 +55,9 @@ export type TraceEvent={
  sourceSampleRate?:number;
  jsHeapBytes?:number;
  committedWindows?:number;
+ decoderMedianMs?:number;
+ decoderSlowFraction?:number;
+ decoderSteadyCalls?:number;
  segmentCount?:number;
  unlabeled?:number;
  ambiguous?:number;
