@@ -1,6 +1,6 @@
 // MEM-01: bounded, opt-in, page-session telemetry. Never retain tensors/audio.
 export const MEMORY_LIMIT=8192;
-export type MemoryFields={worker?:number;role?:'engine'|'ffmpeg';window?:number;bytes?:number|null;pcmBytes?:number;loadedBytes?:number;totalBytes?:number;wasmBinaryBytes?:number|null;wasmHeapBytes?:number|null;workerHeapBytes?:number|null;gpuTensorBytes?:number|null;cpuTensorBytes?:number|null;gpuTensorCount?:number;cpuTensorCount?:number;unknownTensorCount?:number;cpuEmptyTensorCount?:number;cpuNonemptyTensorCount?:number;encoderCalls?:number;encoderGpuBytes?:number|null;encoderCpuBytes?:number|null;encoderUnknownCount?:number;calls?:number};
+export type MemoryFields={worker?:number;role?:'engine'|'ffmpeg';window?:number;bytes?:number|null;pcmBytes?:number;loadedBytes?:number;totalBytes?:number;wasmBinaryBytes?:number|null;wasmHeapBytes?:number|null;workerHeapBytes?:number|null;gpuTensorBytes?:number|null;cpuTensorBytes?:number|null;gpuTensorCount?:number;cpuTensorCount?:number;unknownTensorCount?:number;cpuEmptyTensorCount?:number;cpuNonemptyTensorCount?:number;encoderCalls?:number;encoderGpuBytes?:number|null;encoderCpuBytes?:number|null;encoderUnknownCount?:number;batchAttempts?:number;batchAccepted?:number;batchFallbacks?:number;batchCalibrations?:number;batchSingleCalls?:number;batchMs?:number;batchSingleMs?:number;calls?:number};
 export type MemoryPoint=MemoryFields&{atMs:number;event:string;mainHeapBytes:number|null;activeWorkers:number};
 export function memoryRequested(hash=typeof location==='undefined'?'':location.hash):boolean{return new URLSearchParams(hash.replace(/^#/,'')).get('memory-profile')==='1'}
 export function heapBytes():number|null{
@@ -36,8 +36,8 @@ export function memoryWorkerRetired(worker:object){
  const info=workers.get(worker);if(!info)return;
  workers.delete(worker);activeWorkers--;memoryMark('worker-terminate-requested',{worker:info.id,role:info.role});
 }
-const numericKeys=['bytes','pcmBytes','loadedBytes','totalBytes','wasmBinaryBytes','wasmHeapBytes','workerHeapBytes','gpuTensorBytes','cpuTensorBytes','gpuTensorCount','cpuTensorCount','unknownTensorCount','cpuEmptyTensorCount','cpuNonemptyTensorCount','encoderCalls','encoderGpuBytes','encoderCpuBytes','encoderUnknownCount','calls'] as const;
-const workerEvents=new Set(['runtime-binary','worker-sample','decoder-window','ffmpeg-ready','ffmpeg-output','model-file-header','speaker-segmentation-ready','speaker-embedding-ready','speaker-pass-start','speaker-pass-end']);
+const numericKeys=['bytes','pcmBytes','loadedBytes','totalBytes','wasmBinaryBytes','wasmHeapBytes','workerHeapBytes','gpuTensorBytes','cpuTensorBytes','gpuTensorCount','cpuTensorCount','unknownTensorCount','cpuEmptyTensorCount','cpuNonemptyTensorCount','encoderCalls','encoderGpuBytes','encoderCpuBytes','encoderUnknownCount','batchAttempts','batchAccepted','batchFallbacks','batchCalibrations','batchSingleCalls','batchMs','batchSingleMs','calls'] as const;
+const workerEvents=new Set(['runtime-binary','worker-sample','decoder-window','ffmpeg-ready','ffmpeg-output','model-file-header','speaker-segmentation-ready','speaker-embedding-ready','speaker-pass-start','speaker-pass-end','speaker-batch']);
 export function memoryWorkerMessage(worker:object,value:unknown){
  if(!enabled||!value||typeof value!=='object')return;
  const data=value as Record<string,unknown>,info=workers.get(worker);
