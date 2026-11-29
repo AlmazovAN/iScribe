@@ -1322,3 +1322,81 @@ it('D-02 never dispatches detached PCM after failed Speakers transfer; explicit 
  expect((await store.get(id,false))!).toMatchObject({stage:'done',nextWindow:3,finalQuality:{samples:960000,speakerState:'complete'}});
  await store.remove(id);
 });
+
+function overlapFixture(availableMiB=4096){
+ const {store,fake,decode,download}=setup();
+ fake.prepare.mockImplementation(async(id:string)=>{fake.active=id;return {cached:true,backend:'webgpu'}});
+ const primary={...fake,get active(){return fake.active},capabilities:{active:'webgpu'},releaseIdle:vi.fn(()=>{fake.active=null;return true})};
+ const auxiliary={speakersCached:vi.fn(async()=>({segmentation:true,embedding:true})),diarize:vi.fn(async(pcm:Float32Array)=>[{start:0,end:pcm.length/16000,speaker:'A'}]),cancel:vi.fn(),lastSpeakerPass:null,resourceBlocked:false};
+ const runner=new JobRunner({store,manager:primary as unknown as ModelManager,decode,download,speakerOverlap:{enabled:true,availableMiB,deviceMemoryGiB:8,logicalProcessors:12,createManager:()=>auxiliary as unknown as ModelManager}});
+ runner.setPerformanceMode('max');
+ return {runner,store,fake,primary,auxiliary,decode,download};
+}
+it('D-03 overlaps one Speakers pass after the first durable ASR window and transfers only a bounded copy',async()=>{
+ const {runner,store,fake,primary,auxiliary}=overlapFixture();
+ await runner.init();await runner.add([new File(['fixture'],'overlap.wav')],{model:'whisper-small',language:'ru',diarize:true});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ let finishSpeaker!:()=>void;
+ const secondWindow=new Promise<void>(resolve=>{finishSpeaker=resolve});
+ let calls=0;
+ fake.transcribe.mockImplementation(async()=>{calls++;if(calls===2){expect(auxiliary.diarize).toHaveBeenCalledOnce();finishSpeaker()}return [{start:3,end:4,text:'текст'}]});
+ auxiliary.diarize.mockImplementation(async(pcm:Float32Array)=>{
+  expect((await store.get(id,false))?.nextWindow).toBeGreaterThanOrEqual(1);
+  const received=structuredClone(pcm,{transfer:[pcm.buffer as ArrayBuffer]});expect(pcm.length).toBe(0);
+  expect(received.length).toBe(960000);await secondWindow;
+  return [{start:0,end:60,speaker:'A'}];
+ });
+ runner.enqueue(id);await finished(runner);
+ const saved=(await store.get(id,false))!;
+ expect(fake.transcribe).toHaveBeenCalledTimes(3);
+ expect(primary.diarize).not.toHaveBeenCalled();expect(auxiliary.diarize).toHaveBeenCalledOnce();
+ expect(saved).toMatchObject({stage:'done',nextWindow:3,asrComplete:true,finalQuality:{samples:960000,speakerState:'complete'}});
+ expect(saved.recoveryLedger?.operations.diarization).toMatchObject({attempts:1,done:true});
+ expect(saved.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'speaker-overlap-decision',overlapReason:'admitted'}),expect.objectContaining({code:'speaker-overlap-join',segmentCount:1})]));
+ await store.remove(id);
+});
+it('D-03 defers Speakers to sequential processing when baseline RAM is insufficient',async()=>{
+ const {runner,store,fake,auxiliary}=overlapFixture(1024);
+ await runner.init();await runner.add([new File(['fixture'],'overlap-denied.wav')],{model:'whisper-small',language:'ru',diarize:true});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ runner.enqueue(id);await finished(runner);
+ expect(auxiliary.diarize).not.toHaveBeenCalled();expect(fake.diarize).toHaveBeenCalledOnce();
+ expect((await store.get(id,false))?.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'speaker-overlap-decision',overlapReason:'headroom'})]));
+ await store.remove(id);
+});
+it('D-03 falls back once after auxiliary failure without replaying ASR or detaching original PCM',async()=>{
+ const {runner,store,fake,auxiliary}=overlapFixture();
+ await runner.init();await runner.add([new File(['fixture'],'overlap-fallback.wav')],{model:'whisper-small',language:'ru',diarize:true});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ auxiliary.diarize.mockImplementation(async(pcm:Float32Array)=>{structuredClone(pcm,{transfer:[pcm.buffer as ArrayBuffer]});throw new Error('auxiliary failure')});
+ const sequential=vi.fn(async(pcm:Float32Array)=>{expect(pcm.length).toBe(960000);return [{start:0,end:60,speaker:'A'}]});
+ // The primary fixture shares the original mock; use its implementation
+ // without adding a new manager or replaying committed windows.
+ fake.diarize.mockImplementation(async()=>[{start:0,end:60,speaker:'A'}]);
+ const original=runner.manager.diarize;
+ runner.manager.diarize=async pcm=>{await sequential(pcm);return original.call(runner.manager,pcm)};
+ runner.enqueue(id);await finished(runner);
+ const saved=(await store.get(id,false))!;
+ expect(fake.transcribe).toHaveBeenCalledTimes(3);expect(auxiliary.diarize).toHaveBeenCalledOnce();expect(sequential).toHaveBeenCalledOnce();
+ expect(saved).toMatchObject({stage:'done',nextWindow:3,finalQuality:{samples:960000,speakerState:'complete'}});
+ expect(saved.recoveryLedger?.operations.diarization).toMatchObject({attempts:2,done:true});
+ expect(saved.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'speaker-overlap-fallback'})]));
+ await store.remove(id);
+});
+
+it('D-03 cancels the independent speaker worker when cancelling the job and never dispatches a fallback',async()=>{
+ const {runner,store,fake,auxiliary,download}=overlapFixture();
+ await runner.init();await runner.add([new File(['fixture'],'overlap-cancel.wav')],{model:'whisper-small',language:'ru',diarize:true});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ let rejectSpeaker!:(error:Error)=>void;
+ auxiliary.diarize.mockImplementation(()=>new Promise((_,reject)=>{rejectSpeaker=reject}));
+ auxiliary.cancel.mockImplementation(()=>rejectSpeaker(new Error('cancelled')));
+ let calls=0;
+ fake.transcribe.mockImplementation(async()=>{calls++;if(calls===2)runner.cancel();return [{start:3,end:4,text:'текст'}]});
+ runner.enqueue(id);await finished(runner);
+ expect(auxiliary.cancel).toHaveBeenCalled();expect(fake.cancel).toHaveBeenCalled();
+ expect(fake.diarize).not.toHaveBeenCalled();
+ expect(download).not.toHaveBeenCalled();
+ expect((await store.get(id,false))!).toMatchObject({stage:'cancelled',nextWindow:1});
+ await store.remove(id);
+});
