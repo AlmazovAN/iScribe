@@ -420,3 +420,7 @@ Added pure policy/validation regressions, actual installed engine transform opti
 ## Счётчик Time codes
 
 Time codes: проверяется оценка по сохранённой длительности, прочерк до первого результата и точный итог после завершения ASR.
+
+## Возврат WebGPU после WASM
+
+Возврат WebGPU проверяется после тайм-аута окна: успешное окно WASM сохранено до инициализации, следующие окна выполняются на WebGPU или на WASM при недоступности GPU.

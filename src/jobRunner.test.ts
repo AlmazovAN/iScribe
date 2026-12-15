@@ -12,6 +12,7 @@ import type {StreamedAudio,openStreamedAudio} from './streamedAudio';
 import {ResourceManager} from './performance/resourceManager';
 import {FfmpegDecoderError,decoderIdentity} from './decoderDiagnostics';
 import {ALIGNMENT_CONTRACT,type AlignmentReport,type AlignmentSegment} from './ml/forcedAlignment';
+import {initialLedger,reserveOperation} from './recoveryManager';
 beforeEach(()=>{globalThis.indexedDB=new IDBFactory()});
 function setup(){
  const fake={active:null as string|null,onProgress:(status:string,percent:number|null)=>{void status;void percent},recover:vi.fn(async(id:string,wasmOnly:boolean)=>{fake.active=id;return {cached:true,backend:wasmOnly?'wasm':'webgpu'}}),prepare:vi.fn(async(id:string)=>{fake.active=id;return {cached:true,backend:'wasm'}}),transcribe:vi.fn(async()=>[{start:3,end:4,text:'текст'}]),diarize:vi.fn(async()=>[{start:0,end:60,speaker:'A'}]),cancel:vi.fn(()=>{})};
@@ -270,9 +271,9 @@ it('refuses to run ASR when PCM contains nonfinite samples; prior checkpoints re
  expect(saved.trace?.some(e=>e.pipelineStage==='asr')).toBe(false);
 });
 
-it('remembers WebGPU for safe WASM fallback even when watchdog cancellation clears the active backend',async()=>{
+it.each([true,false])('commits a timed-out window on WASM before trying WebGPU again (available: %s)',async(webGpuAvailable)=>{
  const {fake,store,download}=setup();
- fake.prepare.mockImplementation(async id=>{fake.active=id;return {cached:true,backend:'webgpu'}});
+ fake.prepare.mockImplementationOnce(async id=>{fake.active=id;return {cached:true,backend:'webgpu'}});
  fake.cancel.mockImplementation(()=>{
   fake.active=null;
   (fake as unknown as {onLifecycleChange:(e:{phase:'cancelled';model:null;backend:null;generation:number})=>void})
@@ -284,14 +285,39 @@ it('remembers WebGPU for safe WASM fallback even when watchdog cancellation clea
  await runner.init();
  await runner.add([new File(['a'],'webgpu-device-lost.wav')],{model:'whisper-small',language:'ru',diarize:false});
  const id=runner.snapshot().jobs.at(-1)!.id;
+ fake.prepare.mockImplementationOnce(async model=>{
+  expect((await store.get(id,false))?.nextWindow).toBe(1);
+  if(!webGpuAvailable)throw new Error('WebGPU unavailable');
+  fake.active=model;return {cached:true,backend:'webgpu'};
+ });
  runner.enqueue(id);await finished(runner);
  expect(fake.cancel).toHaveBeenCalledTimes(1);
- expect(fake.recover).toHaveBeenCalledExactlyOnceWith('whisper-small',true);
+ expect(fake.prepare).toHaveBeenNthCalledWith(2,'whisper-small',{backend:'webgpu'});
+ expect(fake.prepare).toHaveBeenCalledTimes(2);
+ expect(fake.recover).toHaveBeenCalledTimes(webGpuAvailable?1:2);
+ expect(fake.recover.mock.calls.every(([,wasmOnly])=>wasmOnly)).toBe(true);
  const job=(await store.list(false)).find(j=>j.id===id)!;
  expect(job).toMatchObject({asrComplete:true,nextWindow:3});
  expect(job.trace?.some(e=>e.code==='window-error'&&e.backend==='webgpu'&&e.errorKind==='timeout')).toBe(true);
+ expect(job.trace?.filter(e=>e.code==='window-dispatch').map(e=>[e.window,e.backend])).toEqual([
+  [1,'webgpu'],[1,'wasm'],[2,webGpuAvailable?'webgpu':'wasm'],[3,webGpuAvailable?'webgpu':'wasm']
+ ]);
+ expect(job.trace?.some(e=>e.code===(webGpuAvailable?'asr-webgpu-return-ready':'asr-webgpu-return-fallback'))).toBe(true);
 });
 
+
+it('returns to WebGPU after committing a WASM retry of a window interrupted by reload',async()=>{
+ const {runner,fake,store}=setup(),file=new File(['a'],'resume-webgpu.wav');
+ const job=createJob(file,{model:'whisper-small',language:'ru',diarize:false});
+ await store.save({...job,stage:'recognizing',nextWindow:1,duration:60,backend:'webgpu',
+  segments:[{start:3,end:4,text:'сохранено'}],recoveryLedger:reserveOperation(initialLedger(),'asr',2)},file);
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
+ await runner.init();runner.enqueue(job.id);await finished(runner);
+ const saved=(await store.get(job.id,false))!;
+ expect(saved).toMatchObject({asrComplete:true,nextWindow:3});
+ expect(saved.segments[0].text).toBe('сохранено');
+ expect(saved.trace?.filter(e=>e.code==='window-dispatch').map(e=>[e.window,e.attempt,e.backend])).toEqual([[2,2,'wasm'],[3,1,'webgpu']]);
+});
 
 it('keeps complete TXT when speaker timeline has gaps; exports numeric reasons and retries diarization without ASR',async()=>{
  const {runner,fake,store,download,diagnosticDownload}=setup();await runner.init();

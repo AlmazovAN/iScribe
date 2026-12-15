@@ -1108,6 +1108,7 @@ export class JobRunner{
    this.set({operation:'Распознавание'});
    this.patch(id,{stage:'recognizing',status:checkpointLabel(initial),percent:initial.percent,backend:this.manager.capabilities?.active??this.state.backend});
    let previousAttemptEnd:number|undefined,previousInferenceMs=0;
+   let webGpuReturnTried=false;
    const decoderGuard=new DecoderStabilityGuard();
    let overlapGuard:SpeakerOverlapGuard|undefined;
    const signal=this.abort!.signal;
@@ -1232,6 +1233,7 @@ export class JobRunner{
     let result:TranscriptSegment[]|undefined=raw as TranscriptSegment[]|undefined,successfulAttemptMs=0;
     if(raw!==undefined)this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'asr',artifactState:'reused',window:index+1});
     let reservedAttempt:number|undefined;
+    let recoverWebGpu=false;
     if(raw===undefined)for(;;){
      this.check();
      const resumedAttempt=reservedAttempt===undefined;
@@ -1263,6 +1265,7 @@ export class JobRunner{
      // A reservation that survived a reload is still consumed. A second
      // inference after interruption uses a fresh reduced-pressure Worker.
      if(resumedAttempt&&attempt>1){
+      recoverWebGpu=(this.manager.capabilities?.active??this.state.backend)==='webgpu';
       this.manager.forceSingleWasmThread=true;this.resources.restrictAfterRecovery();
       const recoveryStarted=benchmarkNow();
       const prepared=await this.manager.recover(params.model,true).finally(()=>this.perf(id,'workerRecovery',benchmarkNow()-recoveryStarted));this.check();
@@ -1324,8 +1327,8 @@ export class JobRunner{
       if(resourceError||errorKind==='worker'||deviceLost)this.resources.restrictAfterRecovery();
       const next=this.reserveAttempt(id,'asr',index+1),wasmOnly=preferWasmAfterFailure(attemptBackend);
       reservedAttempt=next;
-      // A retry never increases compute pressure, and the rest of this run
-      // stays at one WASM thread even when the user selects maximum.
+      recoverWebGpu=attemptBackend==='webgpu';
+      // The retry itself always uses reduced compute pressure.
       if(wasmOnly)this.manager.forceSingleWasmThread=true;
       this.traceEvent(id,'window-retry','asr',{window:index+1,totalWindows:windows.length,attempt:next,backend:traceBackend(attemptBackend),recoveryReason:deviceLost?'gpu-device-lost':resourceError?'resource':errorKind});
       this.patch(id,{status:`Ошибка окна ${index+1}/${windows.length} · восстановление Worker · попытка ${next}/${MAX_ASR_WINDOW_ATTEMPTS} · ${checkpointLabel(checkpointProgress(windows,index))}`,error:message(error)});
@@ -1384,14 +1387,41 @@ export class JobRunner{
     previousInferenceMs=successfulAttemptMs;
     this.traceEvent(id,'checkpoint-committed','checkpoint',{window:index+1,totalWindows:windows.length,committedWindows:index+1,elapsedMs:checkpointMs});
     this.check();
+    if(recoverWebGpu&&!webGpuReturnTried&&index+1<windows.length){
+     webGpuReturnTried=true;
+     const fields={window:index+1,totalWindows:windows.length,committedWindows:index+1};
+     this.set({operation:'Восстановление WebGPU'});
+     const recoveryStarted=benchmarkNow();
+     let backend:string;
+     try{
+      try{
+       const prepared=await this.manager.prepare(params.model,{backend:'webgpu'});this.check();
+       if(prepared.backend!=='webgpu')throw new Error('WebGPU не восстановлен.');
+       backend=prepared.backend;
+       this.manager.forceSingleWasmThread=false;
+       this.traceEvent(id,'asr-webgpu-return-ready','model',{...fields,backend:'webgpu',elapsedMs:benchmarkNow()-recoveryStarted});
+      }catch(error){
+       this.check();
+       if(this.manager.resourceBlocked)throw new WorkerDisposalError();
+       this.traceEvent(id,'asr-webgpu-return-fallback','model',{...fields,backend:'webgpu',errorKind:traceErrorKind(error),elapsedMs:benchmarkNow()-recoveryStarted});
+       const prepared=await this.manager.recover(params.model,true);this.check();
+       backend=prepared.backend;
+      }
+     }finally{this.perf(id,'workerRecovery',benchmarkNow()-recoveryStarted)}
+     this.bench(id,b=>({...b,workerRecoveries:b.workerRecoveries+1}));
+     this.set({backend,operation:'Распознавание'});this.patch(id,{backend});
+     decoderGuard.resetSequence();
+     previousAttemptEnd=undefined;
+     await this.persist(id);this.check();
+    }
     // Only successful, durable windows may trigger a proactive restart.
     // The last profile belongs to this completed attempt; missing data
     // breaks the consecutive-window sequence. Never replay committed audio.
-    const health=policy.effective==='max'&&this.resources.selected==='max'&&this.manager.capabilities?.active==='webgpu'&&!this.manager.forceSingleWasmThread
+    const health=!recoverWebGpu&&policy.effective==='max'&&this.resources.selected==='max'&&this.manager.capabilities?.active==='webgpu'&&!this.manager.forceSingleWasmThread
      ?decoderHealth(this.manager.lastGpuProfile?.sample?.engine?.decoderTrace):null;
     // Launch only after the first durable window and model initialization.
     // Use this completed window as the pre-overlap latency reference.
-    if(index===0&&windows.length>1&&initial.completedWindows===0&&audio instanceof Float32Array){
+    if(!recoverWebGpu&&index===0&&windows.length>1&&initial.completedWindows===0&&audio instanceof Float32Array){
      overlapGuard=new SpeakerOverlapGuard(health);
      await this.startSpeakerOverlap(id,audio,params);
     }else if(this.overlapManager&&overlapGuard?.observe(health)&&index+1<windows.length){

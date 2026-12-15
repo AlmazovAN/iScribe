@@ -27,6 +27,7 @@ export type TraceCode=
  'window-start'|'window-attempt'|'asr-dispatched'|'window-result'|'window-error'|'window-retry'|
  'window-pcm-ready'|'window-dispatch'|'visibility-change'|
  'decoder-slow-sustained'|'decoder-speed-restart-ready'|'decoder-speed-restart-skipped'|'decoder-speed-restart-error'|
+ 'asr-webgpu-return-ready'|'asr-webgpu-return-fallback'|
  'checkpoint-committed'|'checkpoint-error'|'speaker-start'|'speaker-result'|'speaker-alignment'|'speaker-error'|
  'speaker-overlap-decision'|'speaker-overlap-start'|'speaker-overlap-join'|'speaker-overlap-fallback'|'speaker-overlap-stop'|
  'job-complete'|'job-error'|'job-cancelled'|'final-quality'|'final-readback-error';
