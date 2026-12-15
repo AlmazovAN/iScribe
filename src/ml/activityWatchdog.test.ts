@@ -37,6 +37,19 @@ it('pauses the idle clock in a hidden tab rather than treating throttling as a h
  expect(DEFAULT_ASR_IDLE_MS).toBeGreaterThan(100000);
  expect(MAX_ASR_WINDOW_SAMPLES).toBe(480000);
 });
+it('enforces a foreground deadline even when inference keeps sending heartbeats',async()=>{
+ vi.useFakeTimers();
+ let beat=()=>{};
+ const stop=vi.fn();
+ const work=withActivityWatchdog(heartbeat=>{beat=heartbeat;return new Promise(()=>{})},{
+  timeoutMs:1000,foregroundLimitMs:60,pollMs:5,visibility:null,onTimeout:stop
+ });
+ const timedOut=expect(work).rejects.toBeInstanceOf(WorkerStalledError);
+ for(let i=0;i<5;i++){await vi.advanceTimersByTimeAsync(10);beat()}
+ expect(stop).not.toHaveBeenCalled();
+ await vi.advanceTimersByTimeAsync(10);await timedOut;
+ expect(stop).toHaveBeenCalledOnce();
+});
 it('terminates stalled work exactly once and rejects with retryable Worker code',async()=>{
  vi.useFakeTimers();
  const timeout=vi.fn();

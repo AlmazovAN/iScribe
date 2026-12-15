@@ -8,7 +8,9 @@ it('serializes producer, bounds queue and consumes in FIFO order',async()=>{
  await vi.waitFor(()=>expect(load).toHaveBeenCalledTimes(1));
  expect(p.fill(1,2,load)).toBe(0);
  await expect(p.take(2)).rejects.toThrow('последовательность');
- release(1);expect((await p.take(1))?.result).toEqual({ok:true,value:1});
+ expect(await p.peekReady(1)).toBeUndefined();
+ release(1);await vi.waitFor(async()=>expect(await p.peekReady(1)).toBe(1));
+ expect((await p.take(1))?.result).toEqual({ok:true,value:1});
  expect((await p.take(2))?.result).toEqual({ok:true,value:2});
  expect(load).toHaveBeenCalledTimes(2);expect(p.size).toBe(0);
  await p.dispose();

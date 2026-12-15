@@ -256,7 +256,7 @@ export class ModelManager{
   if(prepared.backend!=='webgpu')throw new Error('WebGPU не восстановлен.');
   return {...prepared,backend:'webgpu'};
  }
- async recover(id:WhisperId,wasmOnly:boolean):Promise<{cached:boolean,backend:BackendId}>{
+ async recover(id:WhisperId,wasmOnly:boolean,backendPreference?:'webgpu'):Promise<{cached:boolean,backend:BackendId}>{
   this.retirement.assertUsable();
   // A failed inference worker must be discarded; ONNX session and pending
   // requests in that worker are not safe to reuse on the next attempt.
@@ -264,7 +264,7 @@ export class ModelManager{
   this.phase('recovering',id,null);
   this.computeDisabled=true;
   this.disposeAsr();
-  const prepared=await this.prepare(id,{wasmOnly});
+  const prepared=await this.prepare(id,{wasmOnly,backend:backendPreference});
   const backend=prepared.backend;
   if(backend!=='webnn'&&backend!=='webgpu'&&backend!=='wasm')throw new Error('Неизвестный backend после восстановления.');
   return {...prepared,backend};

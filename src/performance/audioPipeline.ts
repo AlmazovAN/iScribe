@@ -36,6 +36,12 @@ export class AudioPipeline<T>{
   }
   return added;
  }
+ async peekReady(index:number):Promise<T|undefined>{
+  const slot=this.slots.get(index);
+  if(this.closed||this.controller.signal.aborted||!slot||slot.readyAt===null||slot.claimed)return undefined;
+  const result=await slot.result;
+  return result.ok?result.value:undefined;
+ }
  async take(index:number):Promise<{result:PrefetchResult<T>;ready:boolean;queuedAt:number;readyAt:number|null}|undefined>{
   const slot=this.slots.get(index);
   if(!slot){
