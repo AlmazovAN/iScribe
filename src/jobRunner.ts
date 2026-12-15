@@ -22,7 +22,7 @@ import {PipelineOrchestrator} from './pipelineOrchestrator';
 import {CheckpointManager,sourceFingerprint,decoderProfile,CheckpointIntegrityError,ARTIFACT_CONTRACT} from './checkpointManager';
 import {MAX_ASR_WINDOW_ATTEMPTS,shouldRetryAsrWindow,preferWasmAfterFailure,isRetryableFullDecodeError,isRetryableStreamError,advanceStreamRecovery,STREAM_SUBWINDOW_SAMPLES,DEFAULT_STREAM_ROTATE_WINDOWS} from './ml/recoveryPolicy';
 import {initialLedger,reserveOperation,finishOperation,RecoveryExhaustedError,type RecoveryOperation} from './recoveryManager';
-import {DEFAULT_ASR_IDLE_MS,DEFAULT_STREAM_OPEN_IDLE_MS,DEFAULT_STREAM_DECODE_IDLE_MS,DEFAULT_STREAM_RESAMPLE_IDLE_MS,DEFAULT_STREAM_PCM_IDLE_MS,StreamDecodeStalledError,WorkerDisposalError,withActivityWatchdog} from './ml/activityWatchdog';
+import {DEFAULT_ASR_IDLE_MS,DEFAULT_STREAM_OPEN_IDLE_MS,DEFAULT_STREAM_DECODE_IDLE_MS,DEFAULT_STREAM_RESAMPLE_IDLE_MS,DEFAULT_STREAM_PCM_IDLE_MS,WEBGPU_WINDOW_LIMIT_MS,StreamDecodeStalledError,WorkerDisposalError,withActivityWatchdog} from './ml/activityWatchdog';
 import {ModelManager,type EnginePhase,type WhisperId} from './ml/manager';
 import {alignSpeakers,alignWordSpeakers,wordSpeakerSummary,diagnoseSpeakerTurns} from './ml/speakers';
 import {downloadTranscript,formatTranscript,formatRecoveryText} from './formatTranscript';
@@ -51,6 +51,7 @@ type StreamSession={audio:StreamedAudio;windows:number;rotations:number;closed:b
 type SplitPart={part:number;totalParts:number};
 type SpeechPlan={windows:AudioWindow[];initial:CheckpointProgress};
 type SpeakerTurns=Awaited<ReturnType<ModelManager['diarize']>>;
+type AheadAsr={segments:TranscriptSegment[];elapsedMs:number};
 type OverlapResult={turns:SpeakerTurns|null;elapsedMs:number;startedAt:number;endedAt:number;pass:SpeakerPassObservation|null;blocked:boolean};
 type OverlapTestOptions=Pick<OverlapAdmission,'enabled'|'availableMiB'|'deviceMemoryGiB'|'logicalProcessors'>&{createManager:()=>ModelManager};
 type JobPipeline=PipelineOrchestrator<Float32Array|StreamedAudio,SpeechPlan,SpeakerTurns>;
@@ -89,6 +90,8 @@ export class JobRunner{
  private readonly overlapOptions?:OverlapTestOptions;
  private readonly overlapRequest:ReturnType<typeof readOverlapRequest>;
  private overlapManager:ModelManager|null=null;
+ private readonly createRecoveryManager?:()=>ModelManager;
+ private recoveryManager:ModelManager|null=null;
  private overlapTask:Promise<OverlapResult>|null=null;
  private overlapRetirementFailed=false;
  private overlapAsrEndAt:number|null=null;
@@ -106,8 +109,9 @@ export class JobRunner{
  private readonly streamResampleIdleMs:number;
  private readonly streamPcmIdleMs:number;
  private readonly streamRotateWindows:number;
- constructor(options:{speakerOverlap?:OverlapTestOptions;wordSpeakerEnabled?:boolean;alignmentEnabled?:boolean;adaptiveSegmentation?:boolean;vadEnabled?:boolean;checkpointArtifacts?:boolean;decoderPreference?:AudioDecoderKind;backendPolicy?:BackendPolicy;resources?:ResourceManager;boundaryWait?:typeof waitAtBoundary;store?:JobStore;manager?:ModelManager;decode?:(file:File,signal?:AbortSignal,recovery?:FfmpegFrameRecovery)=>Promise<Float32Array>;openStream?:typeof openSelectedStream;download?:typeof downloadTranscript;downloadDiagnostic?:typeof downloadDiagnosticJson;asrIdleMs?:number;streamOpenIdleMs?:number;streamDecodeIdleMs?:number;streamResampleIdleMs?:number;streamPcmIdleMs?:number;streamRotateWindows?:number}={}){
+ constructor(options:{speakerOverlap?:OverlapTestOptions;wordSpeakerEnabled?:boolean;alignmentEnabled?:boolean;adaptiveSegmentation?:boolean;vadEnabled?:boolean;checkpointArtifacts?:boolean;decoderPreference?:AudioDecoderKind;backendPolicy?:BackendPolicy;resources?:ResourceManager;boundaryWait?:typeof waitAtBoundary;store?:JobStore;manager?:ModelManager;createRecoveryManager?:()=>ModelManager;decode?:(file:File,signal?:AbortSignal,recovery?:FfmpegFrameRecovery)=>Promise<Float32Array>;openStream?:typeof openSelectedStream;download?:typeof downloadTranscript;downloadDiagnostic?:typeof downloadDiagnosticJson;asrIdleMs?:number;streamOpenIdleMs?:number;streamDecodeIdleMs?:number;streamResampleIdleMs?:number;streamPcmIdleMs?:number;streamRotateWindows?:number}={}){
   this.overlapOptions=options.speakerOverlap;
+  this.createRecoveryManager=options.createRecoveryManager??(options.manager?undefined:()=>new ModelManager());
   // Injected runtimes remain deterministic unless a test explicitly enables overlap.
   this.overlapRequest=options.manager?{enabled:false,availableMiB:null}:readOverlapRequest();
   this.backendPolicy=options.backendPolicy??new BackendPolicy();
@@ -1109,6 +1113,7 @@ export class JobRunner{
    this.patch(id,{stage:'recognizing',status:checkpointLabel(initial),percent:initial.percent,backend:this.manager.capabilities?.active??this.state.backend});
    let previousAttemptEnd:number|undefined,previousInferenceMs=0;
    let webGpuReturnTried=false;
+   let gpuAhead:Promise<AheadAsr|undefined>|undefined;
    const decoderGuard=new DecoderStabilityGuard();
    let overlapGuard:SpeakerOverlapGuard|undefined;
    const signal=this.abort!.signal;
@@ -1133,6 +1138,17 @@ export class JobRunner{
    observeVisibility();doc?.addEventListener('visibilitychange',observeVisibility);
    try{for(let index=initial.completedWindows;index<windows.length;index++){
     this.check();const window=windows[index];
+    let ahead:AheadAsr|undefined;
+    if(gpuAhead){
+     ahead=await gpuAhead;gpuAhead=undefined;this.check();
+     if(this.manager.resourceBlocked)throw new WorkerDisposalError();
+     if(!ahead){
+      this.manager.forceSingleWasmThread=true;
+      await this.manager.recover(params.model,true);this.check();
+     }
+     const backend=ahead?'webgpu':'wasm';
+     this.set({backend});this.patch(id,{backend});
+    }
     // Apply the chosen profile only before a new, uncommitted window.
     // WASM sessions are replaced only if their thread target changes.
     const policy=this.resources.policy();this.manager.resourcePolicy=policy;
@@ -1230,16 +1246,18 @@ export class JobRunner{
     const rawInputs=checkpoints?[profile,window.start,window.end,await checkpoints.pcmInput(pcm),params.model,params.language,'engine-0.1.1-transformers-4.3.1-asr-v1',...(this.manager.computeTrial?['d04-compute-fix-v2']:[]),...(this.job(id).windowPlan?[SEGMENTATION_CONTRACT]:[])]:undefined;
     const raw=checkpoints&&rawInputs?await checkpoints.loadRaw('asr',rawInputs):undefined;
     this.set({operation:'Распознавание'});
-    let result:TranscriptSegment[]|undefined=raw as TranscriptSegment[]|undefined,successfulAttemptMs=0;
+    let result:TranscriptSegment[]|undefined=raw===undefined?ahead?.segments:raw as TranscriptSegment[],successfulAttemptMs=raw===undefined?ahead?.elapsedMs??0:0;
     if(raw!==undefined)this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'asr',artifactState:'reused',window:index+1});
     let reservedAttempt:number|undefined;
     let recoverWebGpu=false;
-    if(raw===undefined)for(;;){
+    let wasmRetry:ModelManager|undefined;
+    if(ahead&&raw===undefined)this.traceEvent(id,'asr-lookahead-reused','asr',{window:index+1,totalWindows:windows.length,backend:'webgpu'});
+    if(result===undefined)for(;;){
      this.check();
      const resumedAttempt=reservedAttempt===undefined;
      const attempt=reservedAttempt??this.reserveAttempt(id,'asr',index+1);
      reservedAttempt=undefined;
-     this.traceEvent(id,'window-attempt','asr',{window:index+1,totalWindows:windows.length,attempt,backend:traceBackend(this.manager.capabilities?.active??this.state.backend)});
+     this.traceEvent(id,'window-attempt','asr',{window:index+1,totalWindows:windows.length,attempt,backend:wasmRetry?'wasm':traceBackend(this.manager.capabilities?.active??this.state.backend)});
      // Start only read-only lookahead; it cannot commit or reserve retries.
      // Overlap preparation with the mandatory metadata transaction as well as ASR.
      let prefetchScheduledAt:number|undefined;
@@ -1276,34 +1294,43 @@ export class JobRunner{
       const leadMs=Math.max(0,benchmarkNow()-prefetchScheduledAt);
       this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...b,audioPipeline:{...prev,earlyDispatches:(prev.earlyDispatches??0)+1,preDispatchLeadMs:(prev.preDispatchLeadMs??0)+leadMs}}});
      }
-     const attemptBackend=this.manager.capabilities?.active??this.state.backend;
-     const workerGeneration=this.manager.lifecycle?.generation;
+     const worker=wasmRetry??this.manager;
+     const attemptBackend=wasmRetry?'wasm':worker.capabilities?.active??this.state.backend;
+     const workerGeneration=worker.lifecycle?.generation;
      const attemptStarted=Date.now(),attemptMeasured=benchmarkNow();
      if(previousAttemptEnd!==undefined)this.perf(id,'betweenAsrAttempts',attemptMeasured-previousAttemptEnd);
-     this.bench(id,b=>({...b,profiler:observeBackend(b.profiler??emptyPerformanceProfile(),attemptBackend,this.manager.requestedBackend),
-      ...(attemptBackend==='wasm'&&this.manager.wasmThreadConfiguration?{wasmThreads:observeWasmThreads(b.wasmThreads,this.manager.wasmThreadConfiguration)}:{})}));
+     this.bench(id,b=>({...b,profiler:observeBackend(b.profiler??emptyPerformanceProfile(),attemptBackend,worker.requestedBackend),
+      ...(attemptBackend==='wasm'&&worker.wasmThreadConfiguration?{wasmThreads:observeWasmThreads(b.wasmThreads,worker.wasmThreadConfiguration)}:{})}));
      let dispatched:Float32Array<ArrayBuffer>|undefined;
      try{
       try{
        result=await withActivityWatchdog(heartbeat=>{
-        this.asrHeartbeat=heartbeat;
+        if(wasmRetry)wasmRetry.onProgress=heartbeat;else this.asrHeartbeat=heartbeat;
         const copyStarted=benchmarkNow();const {payload,reused}=payloadPool.acquire(pcm);dispatched=payload;
         this.perf(id,'pcmCopy',benchmarkNow()-copyStarted);
         this.bench(id,b=>({...b,memory:observePayload(b.memory,reused,payload.byteLength)}));
         this.traceEvent(id,'window-dispatch','asr',{window:index+1,totalWindows:windows.length,attempt,workerGeneration,backend:traceBackend(attemptBackend)});
         const dispatchStarted=benchmarkNow();
         asrWallBoundary??=dispatchStarted;
-        try{return this.manager.transcribe(payload,false,()=>{},params.language)}finally{this.perf(id,'asrHostDispatch',benchmarkNow()-dispatchStarted)}
+        try{return worker.transcribe(payload,false,()=>{},params.language)}finally{this.perf(id,'asrHostDispatch',benchmarkNow()-dispatchStarted)}
        },{
         timeoutMs:this.asrIdleMs,pollMs:Math.min(1000,Math.max(5,this.asrIdleMs/4)),signal:this.abort!.signal,
-        onTimeout:()=>this.manager.cancel()
+        foregroundLimitMs:attemptBackend==='webgpu'?WEBGPU_WINDOW_LIMIT_MS:undefined,
+        onTimeout:()=>worker.cancel()
        });
-      }finally{previousAttemptEnd=benchmarkNow();this.asrHeartbeat=null}
+      }finally{
+       previousAttemptEnd=benchmarkNow();
+       if(wasmRetry){
+        wasmRetry.cancel();
+        if(wasmRetry.resourceBlocked){this.blockResources();throw new WorkerDisposalError()}
+        this.recoveryManager=null;
+       }else this.asrHeartbeat=null;
+      }
       this.check();this.patch(id,{error:undefined});
       if(dispatched&&payloadPool.retain(dispatched)==='detached')this.bench(id,b=>{const memory=b.memory??emptyMemoryObservations();return {...b,memory:{...memory,detachedPayloads:memory.detachedPayloads+1}}});
       dispatched=undefined;
       successfulAttemptMs=benchmarkNow()-attemptMeasured;
-      const gpuProfile=this.manager.lastGpuProfile;
+      const gpuProfile=worker.lastGpuProfile;
       if(gpuProfile)this.bench(id,b=>({...b,profiler:{...(b.profiler??emptyPerformanceProfile()),gpuProfile:mergeGpuProfile(b.profiler?.gpuProfile,gpuProfile.sample,index+1)}}));
       this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',successfulAttemptMs),attempts:b.attempts+1}));
       this.traceEvent(id,'window-result','asr',{window:index+1,totalWindows:windows.length,attempt,workerGeneration,elapsedMs:Date.now()-attemptStarted,segmentCount:Array.isArray(result)?result.length:undefined,backend:traceBackend(attemptBackend)});
@@ -1335,6 +1362,29 @@ export class JobRunner{
       // Throw on failed reinit instead of silently continuing on an unknown
       // backend. Explicit cancellation aborts before starting another window.
       await this.persist(id);this.check();
+      const nextWindow=windows[index+1];
+      let nextPcm:Float32Array|undefined;
+      if(recoverWebGpu&&nextWindow&&this.createRecoveryManager){
+       if(audio instanceof Float32Array)nextPcm=audio.subarray(nextWindow.start,nextWindow.end);
+       else if(session&&session.windows+1<this.streamRotateWindows){
+        const prepared=await pipeline?.peekReady(index+1);
+        if(prepared?.decoderId===session.audio.decoderId)nextPcm=prepared.pcm;
+       }
+      }
+      this.check();
+      if(nextPcm&&this.createRecoveryManager){
+       if(this.manager.resourceBlocked)throw new WorkerDisposalError();
+       wasmRetry=this.createRecoveryManager();
+       this.recoveryManager=wasmRetry;
+       wasmRetry.forceSingleWasmThread=true;
+       this.manager.forceSingleWasmThread=false;
+       gpuAhead=this.runWebGpuAhead(id,params,nextPcm,index+2,windows.length,signal);
+       this.set({operation:'Восстановление окна · WASM + WebGPU'});
+       const prepared=await wasmRetry.prepare(params.model,{wasmOnly:true});this.check();
+       if(prepared.backend!=='wasm')throw new Error('Резервный WASM не инициализирован.');
+       this.bench(id,b=>({...b,workerRecoveries:b.workerRecoveries+1}));
+       continue;
+      }
       const recoveryStarted=benchmarkNow();
       const prepared=await this.manager.recover(params.model,wasmOnly).finally(()=>this.perf(id,'workerRecovery',benchmarkNow()-recoveryStarted));this.check();
       this.bench(id,b=>({...b,workerRecoveries:b.workerRecoveries+1}));
@@ -1387,7 +1437,7 @@ export class JobRunner{
     previousInferenceMs=successfulAttemptMs;
     this.traceEvent(id,'checkpoint-committed','checkpoint',{window:index+1,totalWindows:windows.length,committedWindows:index+1,elapsedMs:checkpointMs});
     this.check();
-    if(recoverWebGpu&&!webGpuReturnTried&&index+1<windows.length){
+    if(recoverWebGpu&&!gpuAhead&&!webGpuReturnTried&&index+1<windows.length){
      webGpuReturnTried=true;
      const fields={window:index+1,totalWindows:windows.length,committedWindows:index+1};
      this.set({operation:'Восстановление WebGPU'});
@@ -1454,6 +1504,10 @@ export class JobRunner{
      await this.persist(id);this.check();
     }
    }}finally{
+    const worker=this.recoveryManager;
+    this.recoveryManager=null;
+    if(worker){worker.cancel();if(worker.resourceBlocked)this.blockResources()}
+    if(gpuAhead){this.manager.cancel();await gpuAhead}
     doc?.removeEventListener('visibilitychange',observeVisibility);
     flushVisibility();
     payloadPool.clear();await pipeline?.dispose();
@@ -1462,6 +1516,34 @@ export class JobRunner{
    // records empty-text and suppresses the automatic empty download.
    if(this.overlapTask)this.overlapAsrEndAt=benchmarkNow();
    await this.commit(id,{asrComplete:true,percent:100,status:'Текст готов и сохранён'});this.check();
+ }
+ private async runWebGpuAhead(id:string,params:JobParams,pcm:Float32Array,window:number,totalWindows:number,signal:AbortSignal):Promise<AheadAsr|undefined>{
+  const fields={window,totalWindows,backend:'webgpu' as const};
+  let started:number|undefined;
+  try{
+   const prepared=await this.manager.recover(params.model,false,'webgpu');
+   signal.throwIfAborted();
+   if(prepared.backend!=='webgpu')throw new Error('WebGPU не восстановлен.');
+   // Keep the source PCM intact for validation and pass a dedicated buffer to the worker.
+   const payload=pcm.slice();
+   this.bench(id,b=>({...b,profiler:observeBackend(b.profiler??emptyPerformanceProfile(),'webgpu','webgpu')}));
+   const segments=await withActivityWatchdog(heartbeat=>{
+    this.asrHeartbeat=heartbeat;
+    started=benchmarkNow();
+    this.traceEvent(id,'asr-lookahead-dispatch','asr',fields);
+    return this.manager.transcribe(payload,false,()=>{},params.language);
+   },{timeoutMs:this.asrIdleMs,foregroundLimitMs:WEBGPU_WINDOW_LIMIT_MS,signal,onTimeout:()=>this.manager.cancel()});
+   signal.throwIfAborted();
+   if(inspectRawAsr(segments,pcm).invalidSegments>0)throw new AsrQualityError();
+   const elapsedMs=benchmarkNow()-started!;
+   this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',elapsedMs),attempts:b.attempts+1}));
+   return {segments,elapsedMs};
+  }catch(error){
+   if(!signal.aborted){
+    if(started!==undefined)this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',benchmarkNow()-started!),attempts:b.attempts+1,failedAttempts:b.failedAttempts+1}));
+    this.traceEvent(id,'asr-lookahead-error','asr',{...fields,errorKind:traceErrorKind(error)});
+   }
+  }finally{this.asrHeartbeat=null}
  }
  // Auxiliary manager owns its own worker, progress callbacks and generation.
  // It never writes JobStore or modifies the ASR manager. Only the main
@@ -1582,7 +1664,7 @@ export class JobRunner{
    if(wordResult){await this.commit(id,{...patch,wordSpeakerStats:wordResult.wordStats});this.check()}
    else this.patch(id,patch);
  }
- cancel(){if(!this.state.busy)return;const audioCheck=this.state.operation.startsWith('Проверка аудио');this.cancelled=true;this.abort?.abort();this.overlapManager?.cancel();if(!audioCheck)this.manager.cancel();if(!audioCheck)this.set({backend:'Не инициализировано'});if(this.manager.resourceBlocked)this.blockResources()}
+ cancel(){if(!this.state.busy)return;const audioCheck=this.state.operation.startsWith('Проверка аудио');this.cancelled=true;this.abort?.abort();this.overlapManager?.cancel();this.recoveryManager?.cancel();if(!audioCheck)this.manager.cancel();if(!audioCheck)this.set({backend:'Не инициализировано'});if(this.manager.resourceBlocked||this.recoveryManager?.resourceBlocked)this.blockResources()}
  async prepare(model:WhisperId,wasmOnly=false){
   if(this.state.busy)return;
   if(this.lifecycleBlocked){this.blockResources();return}

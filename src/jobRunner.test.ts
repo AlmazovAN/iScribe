@@ -306,6 +306,33 @@ it.each([true,false])('commits a timed-out window on WASM before trying WebGPU a
 });
 
 
+it.each([true,false])('commits recovery and lookahead in order (GPU available: %s)',async(gpuAvailable)=>{
+ const {fake,store}=setup(),wasm=setup().fake;
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,
+  createRecoveryManager:()=>wasm as unknown as ModelManager,
+  decode:async()=>new Float32Array(60*16000),download:()=>{},asrIdleMs:75});
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
+ if(!gpuAvailable)fake.recover.mockRejectedValueOnce(new Error('WebGPU unavailable'));
+ fake.transcribe.mockImplementationOnce(()=>new Promise(()=>{}))
+  .mockResolvedValueOnce([{start:3,end:4,text:'следующее'}])
+  .mockResolvedValueOnce([{start:3,end:4,text:'последнее'}]);
+ let release:(value:{start:number;end:number;text:string}[])=>void=()=>{};
+ wasm.transcribe.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve}));
+ await runner.init();await runner.add([new File(['a'],'parallel-recovery.wav')],{model:'whisper-small',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ runner.enqueue(id);
+ await vi.waitFor(()=>{expect(fake.transcribe).toHaveBeenCalledTimes(gpuAvailable?2:1);expect(wasm.transcribe).toHaveBeenCalledOnce()});
+ expect((await store.get(id,false))?.nextWindow).toBe(0);
+ release([{start:3,end:4,text:'восстановлено'}]);
+ await finished(runner);
+ const saved=(await store.get(id,false))!;
+ expect(saved.nextWindow).toBe(3);
+ expect(saved.segments.map(s=>s.text)).toEqual(['восстановлено','следующее','последнее']);
+ expect(fake.transcribe).toHaveBeenCalledTimes(3);
+ expect(saved.trace?.filter(e=>e.code==='checkpoint-committed').map(e=>e.window)).toEqual([1,2,3]);
+ expect(saved.trace?.some(e=>e.code===(gpuAvailable?'asr-lookahead-reused':'asr-lookahead-error'))).toBe(true);
+});
+
 it('returns to WebGPU after committing a WASM retry of a window interrupted by reload',async()=>{
  const {runner,fake,store}=setup(),file=new File(['a'],'resume-webgpu.wav');
  const job=createJob(file,{model:'whisper-small',language:'ru',diarize:false});

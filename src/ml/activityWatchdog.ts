@@ -2,6 +2,7 @@
 // may freeze legitimate inference, so elapsed wall-clock time is not proof
 // that a worker is stuck. Heartbeats must represent actual model progress.
 export const DEFAULT_ASR_IDLE_MS=5*60*1000;
+export const WEBGPU_WINDOW_LIMIT_MS=60*1000;
 export const DEFAULT_STREAM_DECODE_IDLE_MS=2*60*1000;
 export const DEFAULT_STREAM_RESAMPLE_IDLE_MS=2*60*1000;
 export const DEFAULT_STREAM_PCM_IDLE_MS=30*1000;
@@ -26,6 +27,7 @@ export class StreamDecodeStalledError extends Error{
 type Visibility=Pick<Document,'visibilityState'|'addEventListener'|'removeEventListener'>;
 export interface WatchdogOptions{
  timeoutMs?:number;
+ foregroundLimitMs?:number;
  pollMs?:number;
  signal?:AbortSignal;
  visibility?:Visibility|null;
@@ -34,12 +36,13 @@ export interface WatchdogOptions{
 }
 export function withActivityWatchdog<T>(work:(heartbeat:()=>void,beginStage:(timeoutMs:number)=>void)=>Promise<T>,options:WatchdogOptions):Promise<T>{
  let timeoutMs=options.timeoutMs??DEFAULT_ASR_IDLE_MS;
+ const foregroundLimitMs=options.foregroundLimitMs??Infinity;
  const pollMs=options.pollMs??1000;
- if(!Number.isFinite(timeoutMs)||timeoutMs<=0||!Number.isFinite(pollMs)||pollMs<=0)
+ if(!Number.isFinite(timeoutMs)||timeoutMs<=0||!(foregroundLimitMs>0)||!Number.isFinite(pollMs)||pollMs<=0)
   return Promise.reject(new Error('Некорректные настройки watchdog.'));
  const visible=options.visibility===undefined?(typeof document==='undefined'?null:document):options.visibility;
  return new Promise<T>((resolve,reject)=>{
-  let finished=false,active=visible?.visibilityState!=='hidden',last=Date.now(),idleMs=0;
+  let finished=false,active=visible?.visibilityState!=='hidden',last=Date.now(),idleMs=0,foregroundMs=0;
   const timer:{id?:ReturnType<typeof setInterval>}={};
   const cleanup=()=>{
    if(timer.id!==undefined)clearInterval(timer.id);
@@ -53,9 +56,9 @@ export function withActivityWatchdog<T>(work:(heartbeat:()=>void,beginStage:(tim
   const tick=()=>{
    if(finished)return;
    const now=Date.now();
-   if(active)idleMs+=Math.max(0,now-last);
+   if(active){const elapsed=Math.max(0,now-last);idleMs+=elapsed;foregroundMs+=elapsed}
    last=now;
-   if(active&&idleMs>=timeoutMs){
+   if(active&&(idleMs>=timeoutMs||foregroundMs>=foregroundLimitMs)){
     // Terminate the old worker BEFORE the caller retries. Any late result
     // from the disposed EngineClient cannot be treated as a checkpoint.
     try{options.onTimeout()}catch{settle(new WorkerDisposalError());return}
