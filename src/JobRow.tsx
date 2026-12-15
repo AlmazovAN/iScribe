@@ -33,6 +33,13 @@ export const JobRow=memo(function JobRow({job,active,speakerOverlap,onStart,onEx
  const timeline=(seconds:number)=>progress
   ?`${formatTime(seconds)} / ${formatTime(progress.totalSeconds)}`:'—';
  const timeCodeEnd=Math.min(progress?.seconds??0,lastTextEnd);
+ const savedTimeCodes=job.segments.length;
+ const timeCodesComplete=job.asrComplete||Boolean(progress&&progress.completedWindows===progress.totalWindows);
+ const totalTimeCodes=timeCodesComplete?savedTimeCodes
+  :savedTimeCodes>0&&progress&&progress.seconds>0?Math.ceil(savedTimeCodes*progress.totalSeconds/progress.seconds):'—';
+ const timeCodesTitle=timeCodesComplete?'Итоговое число сохранённых фрагментов и последняя временная метка'
+  :totalTimeCodes==='—'?'Общее число фрагментов пока неизвестно'
+  :'Общее число фрагментов оценено по уже сохранённой части записи';
  const overlap=active?speakerOverlap:undefined;
  const speakerPercent=overlap?.state==='running'?overlap.percent:overlap?.state==='ready'?100:job.stage==='speakers'?(job.percent===null?null:Math.max(0,Math.min(job.percent,100))):job.speakerSegments?100:0;
  const speakerTime=progress&&speakerPercent!==null?progress.totalSeconds*speakerPercent/100:null;
@@ -57,7 +64,7 @@ export const JobRow=memo(function JobRow({job,active,speakerOverlap,onStart,onEx
    {hasMeter&&<dl className="file-progress-metrics">
     <dt>Сохранено:</dt><dd title="Окна Whisper, записанные в контрольную точку">{progress?`${progress.completedWindows}/${progress.totalWindows} (${timeline(progress.seconds)})`:'—'} <span className="metric-percent">{percentText(progress?.percent??null)}</span></dd>
     {progress&&job.stage==='recognizing'&&progress.completedWindows<progress.totalWindows&&<><dt>Окно Whisper:</dt><dd>{currentWindow} / {progress.totalWindows}</dd></>}
-    <dt>Time codes:</dt><dd title="Сохранённые текстовые фрагменты и позиция последней временной метки">{job.segments.length} фрагм. ({timeline(timeCodeEnd)})</dd>
+    <dt>Time codes:</dt><dd title={timeCodesTitle}>{savedTimeCodes}/{totalTimeCodes} ({timeline(timeCodeEnd)})</dd>
     <dt>Speakers:</dt><dd title="Число кластеров говорящих после завершения диаризации; до результата неизвестно. Время и процент во время работы — оценка по прогрессу стадий, не измеренная длительность обработанного аудио.">{speakerStatus??<>{speakerCount} ({speakerTime===null?'—':((job.stage==='speakers'||overlap?.state==='running')&&speakerPercent!==null&&speakerPercent>0&&speakerPercent<100?'≈ ':'')+timeline(speakerTime)}) <span className="metric-percent">{percentText(speakerPercent)}</span></>}</dd>
    </dl>}
    <small>{job.params.language}{job.backend?' · '+job.backend:''}{job.decoderIdentity?' · '+(job.decoderIdentity.kind==='ffmpeg'?'FFmpeg':job.decoderIdentity.route==='windowed'?'MediaBunny':'Web Audio'):''}{job.fullFrameRecoveryExpectedSamples!==undefined?' · восстановление кадров':''}{job.windowPlan?' · адаптивные окна':''}{!job.asrComplete&&hasText?' · промежуточный текст':''}</small>
