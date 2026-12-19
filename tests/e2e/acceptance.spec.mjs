@@ -138,8 +138,6 @@ test('14m31s: committed windows survive refresh; resume once; all three real TXT
 
 test('speaker failures do not destroy complete TXT or rerun ASR on retry',async({page})=>{
  const clustering=page.getByRole('group',{name:'Кластеризация'});
- await expect(clustering.getByRole('button',{name:'JS',exact:true})).toHaveAttribute('aria-pressed','true');
- await clustering.getByRole('button',{name:'RUST',exact:true}).click();
  await expect(clustering.getByRole('button',{name:'RUST',exact:true})).toHaveAttribute('aria-pressed','true');
  await page.evaluate(()=>localStorage.setItem('iscribe-e2e:failSpeakers','1'));
  await loadFixture(page);

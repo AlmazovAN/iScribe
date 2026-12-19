@@ -1,5 +1,7 @@
 # Known issues and risks
 
+New jobs default to RUST clustering. On a WASM clustering failure, the worker falls back to JS and records the backend that actually ran in diagnostics.
+
 The default update launcher needs the same dependencies, Chromium and local test ports even when there are no ready release PRs. If a required check fails, the previously installed HTML stays in `dist`.
 
 Time code totals are estimates while transcription is running. The percentage uses the fragment count, so completed text can reach 100% before the audio end timestamp. An unknown or zero denominator displays a dash.

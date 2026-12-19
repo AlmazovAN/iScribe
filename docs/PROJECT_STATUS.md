@@ -38,7 +38,7 @@ Medium remains the default and now shares the existing Max WebGPU pipeline, incl
 
 ## Experimental Rust/WASM speaker clustering (2026-12-19)
 
-- Model panel: **Кластеризация: JS / RUST**, default JS for new sessions and old jobs. The chosen backend is captured at enqueue, including the independent overlap worker. An explicit retry may change only clustering until final output or immutable word assignments are committed.
+- Model panel: **Кластеризация: JS / RUST** selects RUST by default for new jobs. The chosen backend is captured at enqueue, including for the independent overlap worker. Older jobs without a saved choice use JS. An explicit retry may change clustering until final output or immutable word assignments are committed.
 - Rust replaces only the engine's full `clusterEmbeddings` calculation (cosine, collapse guard, deterministic average linkage, bounded sampling and float32 centroids). Pyannote, WeSpeaker, smoothing, turn assembly, Whisper, ASR checkpoints and TXT exports are unchanged. The pinned engine hook is checksum-validated by `prepare:engine`.
 - Compiled WASM (~24 KB) is committed as a generated base64 TS module (no network, new worker or extra runtime asset). Rebuild: `rustup target add wasm32-unknown-unknown`, then `node scripts/build-clustering-wasm.mjs` (Rust 1.100.1 used here).
 - The diagnostics panel and JSON `benchmark.speakerOptimization.lastPass.clustering` show requested/actual backend, vector count/dimension, JS/Rust ms and fallback. Rust timing includes instantiation and copying; both timings exclude model inference. A failed Rust attempt falls back to original JS, explicitly identified in diagnostics. No speech/no clustering call means no timing. No embeddings or audio are logged.
