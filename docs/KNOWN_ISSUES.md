@@ -1,5 +1,39 @@
 # Known issues and risks
 
+Time code totals are estimates while transcription is running. The percentage uses the fragment count, so completed text can reach 100% before the audio end timestamp. An unknown or zero denominator displays a dash.
+
+A WebGPU timeout can stop the parallel speaker worker. The sequential pass runs after transcription. Live worker numbers are transient and are not restored from the saved queue.
+
+Decoder session time is inclusive wall time. KV locations are observed at the ONNX session boundary and do not measure upload, readback or GPU kernel time. A failed worker may leave only a partial profile.
+
+The elapsed deadline is checked when the browser runs the watchdog. A suspended page can defer recovery. Auto-restarted diarization reads from the beginning because intermediate segmentation and embeddings are not checkpointed.
+
+The browser file picker does not expose filesystem creation time. If the original is unavailable and has no saved date, legacy TXT exports use the date in its name or the job timestamp.
+
+A dash in the Whisper window row during recognition indicates that neither backend is currently processing an ASR window.
+
+## Short Whisper tail and worker recovery
+
+An HTTP request count does not measure transfer bytes. Browser HTTP cache hits are possible. Tail recovery can change text or timestamps at the seam.
+
+## Whisper seek recovery
+
+Seek recovery can change text or timestamps near a slice boundary. If the smaller slices cannot place speech or advance, the attempt reports an error for normal window recovery. The synthetic regression suite cannot establish output quality on the affected recording.
+
+## Unified diagnostics
+
+The unified export covers jobs still present on this device. Each retains up to 4096 recent trace events. Recording numbers are local to the download and ordered by first retained event. Paused logging does not stop recognition, recovery or the live progress display.
+
+## Unified streaming and CPU speakers
+
+A legacy full job can move to streaming only with the same decoder revision and compatible checkpoints. Jobs pinned to experimental full PCM segmentation, alignment or word speaker artifacts require a new job. Existing saved text remains available. Streaming skips the old full PCM VAD and word alignment experiments. Speaker overlap requires cached speaker models, eligible fresh multi-window jobs, WebGPU and device hints. Recovery or sustained slowdown can return processing to sequential speakers. The 20,000-second speaker limit is unchanged. Actual device throughput and GPU utilization are unverified.
+
+## Whisper Base optimization parity
+
+Base WebGPU speed, output equivalence on real speech and memory usage on integrated GPUs remain unverified. Encoder output placement is a request. Check gpuEncoderOutputs before attributing any speedup to it. Speaker overlap retains the existing admission and slowdown checks.
+
+Diagnostics distinguish the selected mode (requested) from the execution profile (effective). Medium normally runs as max. Both modes use browser backends. Dedicated NVIDIA CUDA support remains future work.
+
 ## Experimental clustering
 
 - **RUST** is opt-in. Unsupported vector shape, WASM failure or invalid labels trigger explicit JS fallback; timings are not a Rust success when fallback occurs.
@@ -271,3 +305,17 @@ Added pure policy/validation regressions, actual installed engine transform opti
 ## Параллельное восстановление окна Whisper
 
 В потоке опережение доступно при уже подготовленном PCM следующего окна вне границы ротации. При недоступности WebGPU работа продолжается последовательно на WASM. Опережающий результат хранится до очереди в памяти, чтобы при закрытии вкладки возобновление сохраняло непрерывную контрольную точку.
+
+### MP3 recovery limits
+Raw MP3 indexing skips Xing, Info and VBRI headers and requires consistent rate and channel count. It accepts up to 16 gaps of at most 64 KiB with independent restart frames and a trailer of at most 1 MiB. Unsupported inputs retain normal FFmpeg handling. Discarded partial frames cannot be reconstructed. Jobs that exhausted their opening attempts before this change require a new import.
+
+### Streaming speakers
+The engine supports up to 20,000 seconds with its one-second embedding stride. The speaker pass reads the source twice, requires the original decoder and uses WASM. A failed speaker pass can be restarted from saved ASR. Intermediate speaker embeddings are not persisted. Word-level forced alignment and simultaneous ASR/speaker processing remain full-PCM features. The two speaker models must be available locally for offline use.
+
+### ASR resumption and model availability
+The four-attempt sequence applies to recoverable WebGPU inference failures with the independent recovery worker. Cancellation, storage, integrity and model download errors do not become transcript gaps. The original non-GPU route and decoder retry limits are unchanged. During a persistent gap, later transcript rows remain in local job metadata until ordered publication. A long unresolved tail can increase IndexedDB write costs. Speaker processing waits for the full text.
+
+Base requires its own weights. A Tiny or Small cache does not satisfy a Base request. Hardware throughput and recognition accuracy depend on the device and audio.
+
+### Download concurrency
+During processing in the same tab, the radio selector sets the model for future jobs. Start manual model preparation when the tab is idle. A manual request waiting for another tab can be cancelled from the audio panel. Browser cache entries are profile-specific.

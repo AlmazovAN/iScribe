@@ -1,14 +1,15 @@
+import {supportsWhisperOptimizations} from './computePolicy';
 // Transformers.js 4.3.1 Whisper timestamp processor, with equivalent
 // Float32 rounding at the same two points as log_softmax().map(Math.exp).
 // No sampling, timestamp rules or model weights are changed.
 // The fast timestamp processor has an existing reference-equivalence suite.
- // Default only for Small/WebGPU/Max, and keep an explicit A/B switch.
+ // Default only for Base or Small on WebGPU/Max, and keep an explicit A/B switch.
 export function timestampFastRequested(hash:string,model:string|null,backend:string|null,mode:string|undefined,auxiliary:boolean):boolean{
  if(auxiliary)return false;
  const flag=new URLSearchParams(hash.replace(/^#/,'')).get('timestamp-fast');
  if(flag==='0')return false;
  if(flag==='1')return true;
- return model==='whisper-small'&&backend==='webgpu'&&mode==='max';
+ return supportsWhisperOptimizations(model)&&backend==='webgpu'&&mode==='max';
 }
 export function timestampMassWins(logits:Float32Array,begin:number):boolean{
  let textMax=logits[0],hasTimestamp=false;
@@ -44,7 +45,7 @@ export function fastWhisperTimestamp(logits:Float32Array,ids:readonly (bigint|nu
  if(timestampMassWins(logits,begin))logits.fill(-Infinity,0,begin);
  return true;
 }
-import {recordDecoderCall,type DecoderTrace} from './decoderTrace';
+import {recordDecoderCall,type DecoderTrace,type KvPlacement} from './decoderTrace';
 import type {ComputeMetrics} from './computePolicy';
 export type EngineMetrics=ComputeMetrics&{decoderTrace?:DecoderTrace;encoderCalls:number;encoderMs:number;gpuEncoderOutputs:number;timestampFastCalls:number;decoderCalls?:number;decoderMs?:number;cacheGpuTensors?:number;cacheCpuTensors?:number};
 export const emptyEngineMetrics=():EngineMetrics=>({encoderCalls:0,encoderMs:0,gpuEncoderOutputs:0,timestampFastCalls:0});
@@ -66,7 +67,7 @@ export function observeDecoderResult(m:EngineMetrics,result:unknown,elapsed:numb
 // The real exported Whisper classes are patched once, inside the ASR Worker.
 // Only our own GPU encoder outputs are disposed, after a completed generation
 // or immediately before its next sequential encoder pass.
-export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,metrics:()=>EngineMetrics|null,fastEnabled:()=>boolean,gpuOutputEnabled:()=>boolean=()=>false,observeMemory?:(result:unknown)=>void,observeEncoderMemory?:(tensor:unknown)=>void){
+export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,metrics:()=>EngineMetrics|null,fastEnabled:()=>boolean,gpuOutputEnabled:()=>boolean=()=>false,observeMemory?:(result:unknown)=>void,observeEncoderMemory?:(tensor:unknown)=>void,onDecoderProgress?:()=>void){
  const timestamp=(timestampClass as {prototype:{_call:TimestampCall}}).prototype;
  const original=timestamp._call;
  const model=(modelClass as {prototype:{generate:ModelCall;_prepare_encoder_decoder_kwargs_for_generation:ModelCall;forward?:ModelCall}}).prototype;
@@ -89,7 +90,17 @@ export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,m
  // reported as unavailable. Do not touch feeds, outputs, provider or GPU queues.
  type SessionRun=(this:object,...args:unknown[])=>unknown;
  type Session={run?:SessionRun};
- type RunObservation={calls:number;ms:number};
+ type RunObservation={calls:number;ms:number;trace:DecoderTrace};
+ const observePlacement=(tensors:unknown,prefix:string,rows:KvPlacement[])=>{
+  if(!tensors||typeof tensors!=='object')return;
+  for(const [name,value] of Object.entries(tensors)){
+   if(!name.startsWith(prefix)||!value||typeof value!=='object')continue;
+   const tensor=value as {dims?:number[];location?:string};
+   const row=rows[name.includes('.encoder.')?1:0];
+   const index=tensor.dims?.includes(0)?3:tensor.location==='gpu-buffer'?0:tensor.location==='cpu'||tensor.location==='cpu-pinned'?1:2;
+   row[index]++;
+  }
+ };
  const sessionObservers=new WeakMap<object,{current:RunObservation|null}>();
  const lastEnd=new WeakMap<DecoderTrace,number>();
  const attachSessions=(self:object,trace:DecoderTrace,observation:RunObservation)=>{
@@ -108,8 +119,23 @@ export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,m
       const current=state.current;
       if(!current)return originalRun.apply(this,args);
       const started=performance.now();
-      try{return await originalRun.apply(this,args)}
-      finally{current.calls++;current.ms+=performance.now()-started}
+      const trace=current.trace;
+      const first=trace.firstSessionStartMs===undefined;
+      trace.activeSessionStartMs=Math.max(0,started-trace.startedMs);
+      if(first)trace.firstSessionStartMs=trace.activeSessionStartMs;
+      observePlacement(args[0],'past_key_values.',trace.kvInputs??=[[0,0,0,0],[0,0,0,0]]);
+      if(first)onDecoderProgress?.();
+      try{
+       const outputs=await originalRun.apply(this,args);
+       observePlacement(outputs,'present.',trace.kvOutputs??=[[0,0,0,0],[0,0,0,0]]);
+       return outputs;
+      }
+      finally{
+       const elapsed=performance.now()-started;
+       current.calls++;current.ms+=elapsed;
+       if(first)trace.firstSessionElapsedMs=elapsed;
+       delete trace.activeSessionStartMs;
+      }
      };
      try{session.run=wrapped}catch{continue}
      if(session.run!==wrapped)continue;
@@ -123,17 +149,18 @@ export function installWhisperTuning(timestampClass:unknown,modelClass:unknown,m
  const forward=model.forward;
  if(typeof forward==='function')model.forward=async function(...args){
   const m=metrics();if(!m)return forward.apply(this,args);
-  const trace=m.decoderTrace,observation={calls:0,ms:0};
-  const attached=trace?attachSessions(this,trace,observation):[];
+  const trace=m.decoderTrace,observation=trace?{calls:0,ms:0,trace}:undefined;
+  const attached=observation?attachSessions(this,observation.trace,observation):[];
   const started=performance.now(),previous=trace?lastEnd.get(trace):undefined;
   const gpuBefore=m.cacheGpuTensors??0,cpuBefore=m.cacheCpuTensors??0;
   try{
    const result=await forward.apply(this,args),ended=performance.now();
    observeDecoderResult(m,result,ended-started);
    if(observeMemory)try{observeMemory(result)}catch{/* optional memory observation */}
-   if(trace){
+   if(trace&&observation){
     recordDecoderCall(trace,started,ended-started,observation.calls,observation.ms,previous===undefined?null:started-previous,(m.cacheGpuTensors??0)-gpuBefore,(m.cacheCpuTensors??0)-cpuBefore);
     lastEnd.set(trace,ended);
+    onDecoderProgress?.();
    }
    return result;
   }finally{for(const observer of attached)observer.current=null}

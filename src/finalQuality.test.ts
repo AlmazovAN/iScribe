@@ -2,7 +2,7 @@ import {expect,it} from 'vitest';
 import {inspectFinal,sameFinalOutput,finalQualitySummary,safeExportVariant,unverifiedReadback,type FinalInput} from './finalQuality';
 const segments=[{start:0,end:3,text:'Первый, второй! '},{start:26,end:27,text:'Третий'}];
 const base:FinalInput={asrComplete:true,nextWindow:3,segments,params:{diarize:false},asrQuality:{examinedWindows:3,warningWindows:0}};
-const check=(x:FinalInput)=>inspectFinal(x,960000,3,false);
+const check=(x:FinalInput)=>inspectFinal(x,960000,3);
 it('PIPE-13 confirms complete structural output and selects plain export',()=>{
  const q=check(base);expect(q).toMatchObject({status:'verified',committedWindows:3,textSegments:2});expect(safeExportVariant(q)).toBe('plain');
 });
@@ -19,11 +19,11 @@ it('PIPE-13 retains existing timestamp tolerance and reports duplicate/order war
  const q=check({...base,segments:[{start:60,end:60.5,text:'x'},{start:1,end:2,text:'y'},{start:1,end:2,text:'y'}],asrQuality:{examinedWindows:2,warningWindows:1}});
  expect(q.status).toBe('warnings');expect(q.issues).toEqual(expect.arrayContaining(['timestamp-overrun','timestamp-order','adjacent-duplicate','asr-warnings','asr-evidence-incomplete']));
 });
-it('PIPE-13 validates legacy speaker rows and reports unknown or unavailable speakers',()=>{
+it('PIPE-13 validates legacy speaker rows and reports unknown or missing speakers',()=>{
  const x={...base,params:{diarize:true},speakerSegments:[{...segments[0],speaker:'A'},{...segments[1],speaker:'SPEAKER_UNKNOWN'}]};
  const q=check(x);expect(q).toMatchObject({speakerState:'partial',unknownSpeakerSegments:1});expect(safeExportVariant(q)).toBe('speakers');
  expect(check({...x,speakerSegments:[{...segments[0],text:'altered'}]}).status).toBe('blocked');
- expect(check({...x,speakerSegments:undefined}).speakerState).toBe('missing');expect(inspectFinal(x,960000,3,true).speakerState).toBe('unavailable');
+ expect(check({...x,speakerSegments:undefined}).speakerState).toBe('missing');
 });
 it('PIPE-13 requires exact character partition and in-source word-speaker timing',()=>{
  const x={...base,params:{diarize:true},wordSpeakerStats:{outputSegments:3},speakerSegments:[{start:.2,end:1,text:'Первый, ',speaker:'A'},{start:1.2,end:2,text:'второй! ',speaker:'B'},{...segments[1],speaker:'A'}]};

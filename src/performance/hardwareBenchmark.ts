@@ -1,7 +1,7 @@
 // Imports only explicit allowed values. Raw report objects, file names,
 // transcript data and arbitrary free text never enter the comparison export.
 export const PERFORMANCE_CASES=[
- {id:'T01',label:'Tiny · 15 мин',model:'whisper-tiny',seconds:900,tolerance:90,speakers:false},
+ {id:'T01',label:'Base · 15 мин',model:'whisper-base',seconds:900,tolerance:90,speakers:false},
  {id:'T02',label:'Small · 15 мин',model:'whisper-small',seconds:900,tolerance:90,speakers:false},
  {id:'T03',label:'Small · 30 мин',model:'whisper-small',seconds:1800,tolerance:120,speakers:false},
  {id:'T04',label:'Small · 60 мин',model:'whisper-small',seconds:3600,tolerance:300,speakers:false},

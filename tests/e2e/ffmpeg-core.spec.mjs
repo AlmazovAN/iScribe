@@ -113,3 +113,24 @@ test('DEC-FRAME bounded recovery of a damaged synthetic MP3 preserves PCM durati
  for(const line of result.probe??[])console.log('ISCRIBE_DEC_SYNTHETIC_V1 index='+line.index+' message='+line.message);
  expect(result).toMatchObject({eligible:true,samples:31104,finite:true,recovered:{details:['damaged-frame']}});
 });
+
+test('MP3 stream removes gaps and a partial tail and survives core renewal',async({page})=>{
+ await page.goto('/tests/e2e/harness.html');
+ const result=await page.evaluate(async()=>{
+  const {openFfmpegStreamedAudio}=await import('/src/ffmpegStreamedAudio.ts');
+  // MPEG-1 Layer III, 48 kHz, 320 kbps, silent frames with empty reservoirs.
+  const frame=new Uint8Array(960);
+  frame.set([255,251,228,100]);
+  const run=new Blob(Array(100).fill(frame));
+  const file=new File([run,'recorder metadata',run,frame.slice(0,200)],'synthetic.mp3');
+  const audio=await openFfmpegStreamedAudio(file);
+  try{
+   for(let i=0;i<34;i++){
+    const pcm=await audio.read({start:0,end:audio.length,first:true,last:true});
+    if(pcm.length!==76800||!pcm.every(Number.isFinite))throw Error('Incomplete PCM');
+   }
+   return [audio.repaired,audio.length];
+  }finally{audio.close()}
+ });
+ expect(result).toEqual([true,76800]);
+});

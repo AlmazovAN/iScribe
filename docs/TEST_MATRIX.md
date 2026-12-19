@@ -1,5 +1,39 @@
 # Test matrix
 
+Audio row UI tests cover estimated and final fragment percentages including trailing silence, WebGPU and WASM labels, numbering outside the queue, pause, resume, priority and removal.
+
+Live worker tests cover overlapping WASM and WebGPU windows, individual completion and cancellation, the Whisper label during recovery, and a deferred speaker reason.
+
+Decoder telemetry fixtures check CPU, GPU and empty KV tensors without reading their content. Actual WebGPU transfer and timing verification requires device diagnostics.
+
+Coverage includes a hidden-tab wall deadline despite heartbeats and a speaker pass interrupted by ASR recovery, restarted before the next ordinary WebGPU window under its existing reservation.
+
+TXT naming tests cover earliest embedded WAV metadata dates, invalid date fallback, existing date prefixes and the incomplete recording suffix.
+
+JobRow tests verify that recognition retains all four progress rows when no ASR window is in flight.
+
+## Short Whisper tail and worker recovery
+
+The seek fixture covers a zero advance with 160 ms remaining, reuse of left audio context, exclusion of previously accepted segments and padding outside the real window. The model card fixture covers cached recovery status.
+
+## Whisper seek recovery
+
+Whisper seek fixtures run the patched browser function with controlled token sequences. Coverage includes ordinary output, a zero advance after a committed prefix, repeated tiny advances, overlapping recovery slices and an unusable fallback interval.
+
+## Unified diagnostics
+
+Diagnostics tests cover multiple jobs, event order, anonymous recording links, toggle persistence, transcript progress with logging disabled, download after pause and resume without event backfill. The mobile panel has no recording selector.
+
+## Unified streaming and CPU speakers
+
+Windowed-only coverage includes the 512 MiB boundary, a short WAV through real FFmpeg with simulated model calls and MessageChannel reads, Base and Small overlap across rotation, ASR read priority, one-way legacy resume, CPU progress, queue expansion and stall recovery. Production hardware acceptance with actual WebGPU and simultaneous speaker models remains pending.
+
+## Whisper Base optimization parity
+
+Base and Small share parameterized tests for timestamp routing, the 480000-sample WebGPU boundary, WASM and opt-out behavior, and speaker overlap after validated frame recovery. Hardware check pending. Compare identical fresh Base jobs with and without #compute-trial=0&timestamp-fast=0&speaker-overlap=0. Check elapsed time, transcript, timestamps, recoveries, gpuEncoderOutputs, timestampFastCalls and singleChunkApplied.
+
+Medium / Max parity covers adaptive prefetch, recovery caps, checkpointed WebGPU restart and concurrent speaker processing with synthetic inputs. Real hardware throughput and GPU utilization remain NOT TESTED.
+
 ## RUST-CLUSTER experimental gates (2026-12-19)
 
 | Gate | Expected result | Status |
@@ -441,3 +475,20 @@ Time codes: проверяется оценка по сохранённой дл
 ## Параллельное восстановление окна Whisper
 
 Проверяются минутный предел при продолжающихся сигналах активности, параллельный запуск следующего окна, порядок сохранения и переход на WASM при недоступности WebGPU.
+
+### Raw MP3 recovery
+- scripts/rawMp3.test.mjs checks frame boundaries, embedded JSON trailers, independent restart and conservative fallback.
+- tests/e2e/ffmpeg-core.spec.mjs checks a synthetic stream with a gap and truncated frame across 34 real WASM reads.
+- Local standalone decoder check passed 160 consecutive overlapping windows with exact lengths and matching overlaps. Real Whisper inference and diarization on this recording were not tested.
+
+### Streaming speaker tests
+- scripts/speaker-stream.test.mjs checks global label continuity against full PCM with synthetic model callbacks, cache limits, and rejection of short reads.
+- JobRunner and JobRow tests cover reopening a completed stream for speakers without repeating ASR.
+- Local standalone test with real decoding and substituted segmentation and embedding runners passed through the final sample of a recording over one hour. Real model accuracy and speaker inference timing on that recording remain unverified.
+
+### Queue and model regression coverage
+- JobRunner exercises eight saved future results, cancellation and reload, alternating GPU and WASM attempts, partial export, and a stream retry reading only the gap. These tests use injected inference workers.
+- Browser acceptance checks Base selection, a separate cache namespace, job model capture and reload using synthetic weights. Cache unit tests check complete and incomplete Base profiles. Real model throughput and hardware accuracy are not inferred from these tests.
+
+### Base download verification
+A temporary standalone Chromium profile downloaded the actual multilingual Base quantized encoder and merged decoder, initialized the model, then initialized it again after offline reload. This covers the WASM profile. WebGPU weights and performance were not verified. Browser tests also cover deferred preparation during lock contention.

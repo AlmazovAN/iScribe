@@ -1,14 +1,16 @@
-import {memoryMark} from './performance/memoryProfiler';
+import {recoverAsrQueue,partialTranscript} from './asrQueue';
+import {memoryMark,setMemoryLogging} from './performance/memoryProfiler';
 import {comparisonText,type BackendComparison,type ComparedBackend} from './performance/backendComparison';
 import {mergeGpuProfile} from './performance/gpuProfile';
 import {decoderHealth,DecoderStabilityGuard} from './performance/decoderStability';
 import type {TranscriptSegment} from '@yourdevice/engine';
-import {usesStreamedAudio,validateFile} from './audio';
+import {StreamReadQueue} from './streamReadQueue';
+import {validateFile} from './audio';
 import {chooseAudioDecoder,providerForDecoder,openSelectedStream} from './audioDecoderProvider';
 import {resolveJobDecoder,canRecoverFfmpegFrame,frameRecoveryExpectedSamples,ffmpegFailureFields,type DecoderIdentity,type AudioDecoderKind} from './decoderDiagnostics';
 import type {FfmpegFrameRecovery} from './ffmpegDecoder';
 import type {StreamedAudio} from './streamedAudio';
-import {audioDuration} from './audioMetadata';
+import {audioDuration,recordingDate,validRecordingDate} from './audioMetadata';
 import {inspectDecodedPcm,AudioValidationError,type AudioInspectionReport} from './audioValidation';
 import {JobStore} from './jobStore';
 import {observePipeline} from './pipelineObservability';
@@ -16,16 +18,16 @@ import {orderQueue,validQueueOrder,nextQueueOrder,queuePriority,type QueuePriori
 import {inspectFinal,sameFinalOutput,safeExportVariant,unverifiedReadback,FinalQualityError,type FinalQualityReport} from './finalQuality';
 import {createJob,audioWindows,absoluteSegments,recoverJob,type Job,type JobParams} from './jobs';
 import {createFailureDiagnostic,consumePageExit} from './jobDiagnostics';
-import {appendTrace,pcmValidationFields,diagnosticReport,downloadDiagnosticJson,MAX_TRACE_EVENTS,traceBackend,traceErrorKind,traceHeapBytes,type StreamStage,type TraceCode,type TracePhase,type TraceEvent} from './jobTrace';
+import {appendTrace,pcmValidationFields,combinedDiagnostics,diagnosticReport,type RecordingReport,downloadDiagnosticJson,MAX_TRACE_EVENTS,traceBackend,traceErrorKind,traceHeapBytes,type StreamStage,type TraceCode,type TracePhase,type TraceEvent} from './jobTrace';
 import {checkpointProgress,checkpointLabel,currentWindowLabel,type AudioWindow,type CheckpointProgress} from './recognitionProgress';
 import {PipelineOrchestrator} from './pipelineOrchestrator';
 import {CheckpointManager,sourceFingerprint,decoderProfile,CheckpointIntegrityError,ARTIFACT_CONTRACT} from './checkpointManager';
-import {MAX_ASR_WINDOW_ATTEMPTS,shouldRetryAsrWindow,preferWasmAfterFailure,isRetryableFullDecodeError,isRetryableStreamError,advanceStreamRecovery,STREAM_SUBWINDOW_SAMPLES,DEFAULT_STREAM_ROTATE_WINDOWS} from './ml/recoveryPolicy';
+import {isRetryableAsrError,MAX_ASR_WINDOW_ATTEMPTS,shouldRetryAsrWindow,preferWasmAfterFailure,isRetryableFullDecodeError,isRetryableStreamError,advanceStreamRecovery,STREAM_SUBWINDOW_SAMPLES,DEFAULT_STREAM_ROTATE_WINDOWS} from './ml/recoveryPolicy';
 import {initialLedger,reserveOperation,finishOperation,RecoveryExhaustedError,type RecoveryOperation} from './recoveryManager';
-import {DEFAULT_ASR_IDLE_MS,DEFAULT_STREAM_OPEN_IDLE_MS,DEFAULT_STREAM_DECODE_IDLE_MS,DEFAULT_STREAM_RESAMPLE_IDLE_MS,DEFAULT_STREAM_PCM_IDLE_MS,WEBGPU_WINDOW_LIMIT_MS,StreamDecodeStalledError,WorkerDisposalError,withActivityWatchdog} from './ml/activityWatchdog';
+import {DEFAULT_ASR_IDLE_MS,DEFAULT_STREAM_OPEN_IDLE_MS,DEFAULT_STREAM_DECODE_IDLE_MS,DEFAULT_STREAM_RESAMPLE_IDLE_MS,DEFAULT_STREAM_PCM_IDLE_MS,WEBGPU_WINDOW_LIMIT_MS,WEBGPU_WINDOW_WALL_LIMIT_MS,StreamDecodeStalledError,WorkerDisposalError,withActivityWatchdog} from './ml/activityWatchdog';
 import {ModelManager,type EnginePhase,type WhisperId} from './ml/manager';
 import {alignSpeakers,alignWordSpeakers,wordSpeakerSummary,diagnoseSpeakerTurns} from './ml/speakers';
-import {downloadTranscript,formatTranscript,formatRecoveryText} from './formatTranscript';
+import {downloadTranscript,formatTranscript,formatRecoveryText,transcriptFilename} from './formatTranscript';
 import {addBenchmarkTiming,benchmarkNow,emptyBenchmark,recordWindowCommit,sampleMainThreadHeap,type JobBenchmark} from './benchmark';
 import {addPerfTiming,collectDeviceHints,emptyPerformanceProfile,observeBackend,type PerfTimingKey} from './performance/profiler';
 import {BackendPolicy,resourceFailure} from './performance/backendPolicy';
@@ -43,15 +45,19 @@ import {VAD_CONTRACT,SILERO_BLOB,validateVadReport,type VadReport} from './ml/va
 import {buildSpeechWindows,validateSpeechPlan,SEGMENTATION_CONTRACT,type SpeechWindowPlan} from './speechSegmentation';
 import {inspectRawAsr,inspectOwnedAsr,addAsrQuality,AsrQualityError} from './ml/asrQuality';
 import {ALIGNMENT_CONTRACT,ALIGNMENT_MAX_SEGMENTS,alignmentInputs,alignmentMatches,alignmentSummary,alignmentExport,validateAlignmentReport,validateAlignmentCheckpoint,type AlignmentCheckpoint,type AlignmentReport} from './ml/forcedAlignment';
-import {boundaryPauseMs,observeResourcePause,observeWindowPolicy} from './performance/resourcePolicy';
+import {executionProfile,boundaryPauseMs,observeResourcePause,observeWindowPolicy} from './performance/resourcePolicy';
 import type {PerformanceMode,ResourcePolicy} from './performance/types';
-export type SpeakerOverlapProgress={state:'running'|'ready'|'fallback';percent:number|null};
-export type RunnerSnapshot={speakerOverlap?:SpeakerOverlapProgress;jobs:Job[];busy:boolean;ready:boolean;activeId:string|null;notice:string;backend:string;enginePhase:EnginePhase;operation:string;queueCount:number;queuePaused:boolean;queuePausePending:boolean;speakerDownload:'idle'|'pending'|'loading';performanceMode:PerformanceMode;activeResourcePolicy:ResourcePolicy|null};
-type StreamSession={audio:StreamedAudio;windows:number;rotations:number;closed:boolean};
+export type SpeakerOverlapProgress={state:'running'|'ready'|'fallback';percent:number|null;reason?:string};
+export type ActiveWindows={wasm?:number;webgpu?:number};
+export type RunnerSnapshot={logging:boolean;activeWindows?:ActiveWindows;speakerOverlap?:SpeakerOverlapProgress;jobs:Job[];busy:boolean;ready:boolean;activeId:string|null;notice:string;backend:string;enginePhase:EnginePhase;operation:string;queueCount:number;queuePaused:boolean;queuePausePending:boolean;speakerDownload:'idle'|'pending'|'loading';performanceMode:PerformanceMode;activeResourcePolicy:ResourcePolicy|null};
+type StreamSession={audio:StreamedAudio;raw:StreamedAudio;reads:StreamReadQueue;windows:number;rotations:number;closed:boolean};
 type SplitPart={part:number;totalParts:number};
 type SpeechPlan={windows:AudioWindow[];initial:CheckpointProgress};
+type SpeakerAudio=Float32Array|import('./ml/speakerStream').SpeakerSource;
 type SpeakerTurns=Awaited<ReturnType<ModelManager['diarize']>>;
-type AheadAsr={segments:TranscriptSegment[];elapsedMs:number};
+class MissingAsrWindows extends Error{
+ constructor(count:number){super('Окон с пропусками: '+count+'. Текст доступен. Повторите только пропущенные окна.')}
+}
 type OverlapResult={turns:SpeakerTurns|null;elapsedMs:number;startedAt:number;endedAt:number;pass:SpeakerPassObservation|null;blocked:boolean};
 type OverlapTestOptions=Pick<OverlapAdmission,'enabled'|'availableMiB'|'deviceMemoryGiB'|'logicalProcessors'>&{createManager:()=>ModelManager};
 type JobPipeline=PipelineOrchestrator<Float32Array|StreamedAudio,SpeechPlan,SpeakerTurns>;
@@ -64,7 +70,8 @@ export class JobRunner{
  private readonly backendPolicy:BackendPolicy;
  private readonly boundaryWait:typeof waitAtBoundary;
  private store:JobStore;
- private state:RunnerSnapshot={jobs:[],busy:false,ready:false,activeId:null,notice:'',backend:'Не инициализировано',enginePhase:'idle',operation:'',queueCount:0,queuePaused:false,queuePausePending:false,speakerDownload:'idle',performanceMode:'medium',activeResourcePolicy:null};
+ private frozenLog?:Map<string,RecordingReport>;
+ private state:RunnerSnapshot={logging:true,jobs:[],busy:false,ready:false,activeId:null,notice:'',backend:'Не инициализировано',enginePhase:'idle',operation:'',queueCount:0,queuePaused:false,queuePausePending:false,speakerDownload:'idle',performanceMode:'medium',activeResourcePolicy:null};
  private listeners=new Set<()=>void>();
  private queue:string[]=[];
  private nextQueueOrder=0;
@@ -159,9 +166,16 @@ export class JobRunner{
   if((Object.keys(patch) as (keyof RunnerSnapshot)[]).every(key=>Object.is(this.state[key],patch[key])))return;
   this.state={...this.state,...patch};this.listeners.forEach(fn=>fn());
  }
+ private markWindow(backend:string,window?:number){
+  if(backend!=='webgpu'&&backend!=='wasm')return;
+  const activeWindows={...this.state.activeWindows};
+  if(window===undefined)delete activeWindows[backend];else activeWindows[backend]=window;
+  this.set({activeWindows:activeWindows.wasm||activeWindows.webgpu?activeWindows:undefined});
+ }
  private patch(id:string,patch:Partial<Job>){this.set({jobs:this.state.jobs.map(j=>j.id===id?{...j,...patch,updated:Date.now()}:j)})}
  private job(id:string){const job=this.state.jobs.find(j=>j.id===id);if(!job)throw new Error('Задание не найдено.');return job}
  private bench(id:string,update:(previous:JobBenchmark)=>JobBenchmark){
+  if(!this.state.logging)return;
   const next=sampleMainThreadHeap(update(this.job(id).benchmark??emptyBenchmark()));
   this.patch(id,{benchmark:next});
  }
@@ -204,6 +218,7 @@ export class JobRunner{
   }
  }
  private traceEvent(id:string,code:TraceCode,phase:TracePhase,fields:Omit<TraceEvent,'at'|'phase'|'code'>={}){
+  if(!this.state.logging)return;
   const job=this.job(id);
   const decoder=this.activeDecoder??job.decoderIdentity;
    const event:TraceEvent={at:Date.now(),phase,code,...(decoder?{decoderKind:decoder.kind,decoderRoute:decoder.route}:{}),...fields};
@@ -223,7 +238,9 @@ export class JobRunner{
    this.queue=ordered.map(j=>j.id);
    this.nextQueueOrder=disk.reduce((max,j)=>validQueueOrder(j.queueOrder)?Math.max(max,j.queueOrder):max,0);
    for(const job of disk)this.committedWindows.set(job.id,job.nextWindow);
-   this.set({jobs,queueCount:this.queue.length});
+   try{this.frozenLog=await this.store.pausedDiagnostics(jobs)}catch{this.set({notice:'Не удалось загрузить настройку журнала.'})}
+   setMemoryLogging(!this.frozenLog);
+   this.set({jobs,logging:!this.frozenLog,queueCount:this.queue.length});
    const control=await this.store.queueControl();
    this.queueLoaded=true;this.set({queuePaused:control.paused});
    // Store the reconstructed stop diagnostic after reload, not in an unload handler.
@@ -257,7 +274,9 @@ export class JobRunner{
   await this.init();
   for(const file of files){
    try{
-    validateFile(file);const job=createJob(file,params);await this.store.save(job,file);memoryMark('file-added',{bytes:file.size});this.committedWindows.set(job.id,0);this.set({jobs:[...this.state.jobs,job]});
+    validateFile(file);const job=createJob(file,params);
+    job.recordedDate=await recordingDate(job.name,file,job.updated);
+    await this.store.save(job,file);memoryMark('file-added',{bytes:file.size});this.committedWindows.set(job.id,0);this.set({jobs:[...this.state.jobs,job]});
     if(typeof document!=='undefined')void audioDuration(file).then(async duration=>{if(!duration||!this.state.jobs.some(j=>j.id===job.id&&j.stage==='waiting'))return;this.patch(job.id,{duration});try{await this.persist(job.id)}catch{/* Notice is set by persist. */}});
    }catch(error){this.set({notice:`${file.name}: ${message(error)}`})}
   }
@@ -268,6 +287,7 @@ export class JobRunner{
   try{
    await this.ensureQueueSaved();
    await this.store.remove(id);
+   this.frozenLog?.delete(id);
    this.committedWindows.delete(id);
    this.set({jobs:this.state.jobs.filter(j=>j.id!==id)});
   }catch(error){this.set({notice:message(error)})}
@@ -443,13 +463,14 @@ export class JobRunner{
       const finalBlocked=error instanceof FinalQualityError||readbackFailed;
       const failure=createFailureDiagnostic(job,this.cancelled?'cancelled':'execution-error',message(error),job.backend??this.state.backend,this.committedWindows.get(id)??job.nextWindow);
       this.traceEvent(id,this.cancelled?'job-cancelled':'job-error','job',{errorKind:this.cancelled?'cancelled':traceErrorKind(error),committedWindows:job.nextWindow,backend:traceBackend(job.backend??this.state.backend)});
-      this.patch(id,{stage:this.cancelled?'cancelled':job.asrComplete?'partial':'error',status:this.cancelled?'Отменено. Полученный текст сохранён.':finalBlocked?'Итоговая проверка не пройдена. Проверьте сохранённый текст.':job.asrComplete?'Текст готов. Разделение говорящих не завершено.':error instanceof RecoveryExhaustedError?'Лимит восстановления исчерпан. Сохранённый текст доступен.':'Обработка прервана. Можно продолжить.',error:this.cancelled?undefined:message(error),percent:null,failure,queueOrder:undefined});
+      const unopened=error instanceof RecoveryExhaustedError&&error.operation==='stream-open'&&!job.nextWindow;
+      this.patch(id,{stage:this.cancelled?'cancelled':job.asrComplete||error instanceof MissingAsrWindows?'partial':'error',status:this.cancelled?'Отменено. Полученный текст сохранён.':error instanceof MissingAsrWindows?'Текст сохранён с пропусками':finalBlocked?'Итоговая проверка не пройдена. Проверьте сохранённый текст.':job.asrComplete?'Текст готов. Разделение говорящих не завершено.':unopened?'Не удалось открыть аудио. Распознавание не началось.':error instanceof RecoveryExhaustedError?'Лимит восстановления исчерпан. Сохранённый текст доступен.':'Обработка прервана. Можно продолжить.',error:this.cancelled?undefined:unopened?'Обе попытки открытия исчерпаны. Добавьте запись как новое задание.':message(error),percent:null,failure,queueOrder:undefined});
       if(readbackFailed){this.finalReadbackBlocked=true;this.pauseQueue();/* Do not rewrite an unverified durable result. */}
       else try{await this.persist(id)}catch{this.pauseQueue();/* Do not dispatch another job after an uncertain terminal write. */}
-      if(!this.cancelled&&!finalBlocked&&this.job(id).asrComplete){try{this.export(id,'plain');this.set({notice:'Разделение говорящих не завершено. Автоскачивание готового текста запрошено; ручные кнопки доступны.'})}catch{/* Manual exports remain available. */}}
+      if(!this.cancelled&&!finalBlocked&&this.job(id).asrComplete){try{await this.export(id,'plain');this.set({notice:'Разделение говорящих не завершено. Автоскачивание готового текста запрошено; ручные кнопки доступны.'})}catch{/* Manual exports remain available. */}}
      }finally{
       this.suppressedProgress.delete(id);this.progressGate.reset();this.activeDecoder=undefined;
-      this.manager.resourcePolicy=null;this.queue=this.queue.filter(queuedId=>queuedId!==id);this.set({activeId:null,activeResourcePolicy:null,queueCount:this.queue.length});
+      this.manager.resourcePolicy=null;this.queue=this.queue.filter(queuedId=>queuedId!==id);this.set({activeId:null,activeWindows:undefined,activeResourcePolicy:null,queueCount:this.queue.length});
      }
     }
    });await this.lease;
@@ -505,17 +526,18 @@ export class JobRunner{
  private async readAudio(id:string,file:File){
   const signal=this.abort!.signal;
   const identity=this.activeDecoder!;
-  const provider=providerForDecoder(identity.kind);
-  if(identity.route==='windowed'){
+  if(import.meta.env.MODE!=='test'||identity.route==='windowed'){
    this.reserveAttempt(id,'stream-open');await this.persist(id);this.check();
    try{
     const audio=await this.openGuardedStream(file,signal);
+    if(audio.repaired)this.traceEvent(id,'decoder-frame-recovered','audio',{streamStage:'open',decoderActualSamples:audio.length});
     this.finishAttempt(id,'stream-open');return audio;
    }catch(error){
     this.traceEvent(id,'decoder-open-error','audio',{streamStage:'open',errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});throw error;
    }
   }
-  const decode=this.decode??provider.decode;
+  // Only deterministic test fixtures supply an in-memory decoder.
+  const decode=this.decode;if(!decode)throw new CheckpointIntegrityError();
   let retryFrameExpected:number|undefined;
   for(;;){
    const attempt=this.reserveAttempt(id,'full-decode');
@@ -590,7 +612,14 @@ export class JobRunner{
   this.patch(id,{stage:'preparing',status:'Подготовка аудио',percent:null,error:undefined,volatileSegments:undefined,finalQuality:undefined});await this.persist(id);this.check();
   const file=await this.store.audio(id);this.check();if(!file)throw new Error('Исходное аудио недоступно. Добавьте файл заново; сохранённый текст можно скачать.');
   const requested=this.requestedDecoder;
-   const identity=resolveJobDecoder(this.job(id).decoderIdentity,resumed,requested,usesStreamedAudio(file.size)?'windowed':'full');
+   const prior=this.job(id);
+   const route=import.meta.env.MODE==='test'&&this.decode&&!this.openStream?'full':'windowed';
+   let existing=prior.decoderIdentity;
+   if(existing?.route==='full'&&route==='windowed'){
+    if(prior.windowPlan||prior.alignmentCheckpoint||prior.wordSpeakerStats)throw new CheckpointIntegrityError();
+    existing={...existing,route:'windowed'};
+   }
+   const identity=resolveJobDecoder(existing,resumed,requested,route);
    this.activeDecoder=identity;
    this.patch(id,{decoderIdentity:identity});
    this.traceEvent(id,'decoder-selected','audio',{decoderKind:identity.kind,decoderRoute:identity.route});
@@ -608,11 +637,11 @@ export class JobRunner{
   });
   const audioStarted=Date.now(),decodeStarted=benchmarkNow();
   const audio=await pipeline.run('decode',async()=>{
-   if(checkpoints&&this.activeDecoder?.route==='full'){
+   if(import.meta.env.MODE==='test'&&checkpoints&&this.activeDecoder?.route==='full'){
     const cached=await checkpoints.loadPcm(this.checkpointProfile(id));
     if(cached){this.confirmReusedAttempt(id,'full-decode');this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'pcm',artifactState:'reused'});return cached}
    }
-   const decoded=await this.readAudio(id,file).finally(()=>this.perf(id,usesStreamedAudio(file.size)?'streamOpen':'fullAudioPreparation',benchmarkNow()-decodeStarted));
+   const decoded=await this.readAudio(id,file).finally(()=>this.perf(id,this.activeDecoder?.route==='windowed'?'streamOpen':'fullAudioPreparation',benchmarkNow()-decodeStarted));
    if(checkpoints&&decoded instanceof Float32Array){
     await checkpoints.savePcm(this.checkpointProfile(id),decoded);
     this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'pcm',artifactState:'saved'});
@@ -632,7 +661,22 @@ export class JobRunner{
   const job=this.job(id) as Job&{fullFrameRecoveryExpectedSamples?:number};
   return decoderProfile(this.activeDecoder!,job.fullFrameRecoveryExpectedSamples);
  }
- private newStreamSession(audio:StreamedAudio):StreamSession{return {audio,windows:0,rotations:0,closed:false}}
+ private newStreamSession(raw:StreamedAudio,reads=new StreamReadQueue()):StreamSession{
+  const audio:StreamedAudio={...raw,read:(...args)=>reads.run(()=>raw.read(...args))};
+  return {audio,raw,reads,windows:0,rotations:0,closed:false};
+ }
+ private speakerSource(session:StreamSession){
+  const length=session.audio.length;
+  return {length,read:(start:number,end:number)=>session.reads.run(async()=>{
+   this.check();if(session.closed)throw new CheckpointIntegrityError();
+   const raw=session.raw;
+   const pcm=await withActivityWatchdog(beat=>raw.read({start,end,first:start===0,last:end===length},undefined,beat,true),{
+    signal:this.abort!.signal,timeoutMs:this.streamDecodeIdleMs,pollMs:Math.min(1000,Math.max(5,this.streamDecodeIdleMs/4)),
+    onTimeout:()=>raw.close(),timeoutError:()=>new StreamDecodeStalledError('decode')
+   });
+   this.check();return pcm;
+  },true)};
+ }
  private closeStreamSession(id:string,session:StreamSession,reason:'rotation'|'recovery'|'finish'|'error'|'cancel'){
   if(session.closed)return;
   session.closed=true;
@@ -653,7 +697,7 @@ export class JobRunner{
   this.closeStreamSession(id,session,reason);
   this.check();
   const opened=await this.openGuardedStream(file,this.abort!.signal);
-  session.audio=opened;session.windows=0;session.closed=false;
+  Object.assign(session,this.newStreamSession(opened,reason==='rotation'?session.reads:new StreamReadQueue()),{rotations:session.rotations});
   this.check();
   if(opened.length!==length)throw new Error('Длительность аудио изменилась после переоткрытия. Контрольная точка сохранена.');
  }
@@ -667,7 +711,7 @@ export class JobRunner{
   this.traceEvent(id,'stream-rotation-start','audio',{...fields,decoderId:session.audio.decoderId,decoderWindows:session.windows,rotationCount:session.rotations,jsHeapBytes:traceHeapBytes()});
   await this.persist(id);this.check();
   try{
-   await this.replaceStream(id,session,file,'rotation');
+   await session.reads.run(()=>this.replaceStream(id,session,file,'rotation'));
    session.rotations++;
    this.traceEvent(id,'stream-rotation-ready','audio',{...fields,decoderId:session.audio.decoderId,decoderWindows:0,rotationCount:session.rotations,elapsedMs:benchmarkNow()-started,jsHeapBytes:traceHeapBytes()});
    await this.persist(id);this.check();
@@ -812,6 +856,7 @@ export class JobRunner{
     this.traceEvent(id,'stream-recovery-start','audio',{...fields,attempt,decoderId:session.audio.decoderId,strategy:split?'split':'whole',recoveryCount:budget.totalRecoveries,errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});
     await this.persist(id);this.check();
     try{
+     if(this.overlapManager)await this.stopSpeakerOverlap('перезапуск декодера');
      await this.replaceStream(id,session,file,'recovery');
      this.traceEvent(id,'stream-reopen-ready','audio',{...fields,attempt,decoderId:session.audio.decoderId,strategy:split?'split':'whole',recoveryCount:budget.totalRecoveries});
      await this.persist(id);this.check();
@@ -822,7 +867,7 @@ export class JobRunner{
    }
   }
  }
- private async compareBackends(id:string,audio:Float32Array,windows:AudioWindow[],params:JobParams){
+ private async compareBackends(id:string,audio:Float32Array|StreamedAudio,windows:AudioWindow[],params:JobParams){
   const comparison:BackendComparison={status:'running',samples:[],initializationMs:{}};
   const reference=new Map<number,string>();
   const save=async()=>{this.bench(id,b=>({...b,backendComparison:{...comparison,samples:[...comparison.samples],initializationMs:{...comparison.initializationMs}}}));await this.persist(id)};
@@ -840,7 +885,7 @@ export class JobRunner{
      this.check();const w=windows[i];
      this.set({operation:'Сравнение '+backend.toUpperCase()+' '+(i+1)+'/4'});
      this.patch(id,{status:'Сравнение '+backend.toUpperCase()+' '+(i+1)+'/4',backend});
-     const pcm=audio.slice(w.start,w.end),started=benchmarkNow();
+     const pcm=audio instanceof Float32Array?audio.slice(w.start,w.end):(await prepareStreamWindow(audio,w,i,this.abort!.signal,{decode:this.streamDecodeIdleMs,resample:this.streamResampleIdleMs,pcm:this.streamPcmIdleMs})).pcm,started=benchmarkNow();
      let result:TranscriptSegment[];
      try{result=await withActivityWatchdog(heartbeat=>{
       this.asrHeartbeat=heartbeat;
@@ -863,7 +908,7 @@ export class JobRunner{
   const pcmSamples=audio.length;
   await pipeline.run('pcm-gate',async()=>{
   this.check();
-   if(this.job(id).decoderIdentity?.kind==='ffmpeg'&&this.job(id).nextWindow>0&&this.job(id).duration!==undefined&&Math.round(this.job(id).duration!*16000)!==audio.length)
+   if(this.job(id).decoderIdentity?.kind==='ffmpeg'&&(this.job(id).nextWindow>0||this.job(id).asrQueue)&&this.job(id).duration!==undefined&&Math.round(this.job(id).duration!*16000)!==audio.length)
     throw new Error('Длительность PCM не совпадает с сохранённой контрольной точкой. Добавьте аудио как новое задание.');
    const priorDuration=this.job(id).duration;
   const durationDeltaSamples=typeof priorDuration==='number'&&Number.isFinite(priorDuration)&&priorDuration>0&&Number.isSafeInteger(Math.round(priorDuration*16000))?audio.length-Math.round(priorDuration*16000):undefined;
@@ -880,8 +925,8 @@ export class JobRunner{
   this.check();
   const fullPcmReadyAt=streamed?undefined:Date.now();
   if(typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('backend-compare')==='1'){
-   if(!(audio instanceof Float32Array)||this.job(id).nextWindow!==0||pinned)throw new Error('Для сравнения добавьте новую запись в режиме полного декодирования.');
-   const windows=audioWindows(audio.length);
+   if(this.job(id).nextWindow!==0||pinned)throw new Error('Для сравнения добавьте новую запись.');
+   const windows=audioWindows(audio.length,true);
    if(windows.length<4)throw new Error('Для сравнения необходимы как минимум четыре окна.');
    await this.compareBackends(id,audio,windows.slice(0,4),this.job(id).params);
    this.patch(id,{stage:'partial',status:'Сравнение WASM / WebGPU завершено. Скачайте JSON.',percent:null,queueOrder:undefined});
@@ -937,8 +982,12 @@ export class JobRunner{
   const speakerJob=this.job(id),pinnedWords=speakerJob.wordSpeakerStats!==undefined;
   if(pinnedWords&&(!wordSpeakerSummary(speakerJob.wordSpeakerStats)||!speakerJob.alignmentCheckpoint||!params.diarize||!(audio instanceof Float32Array)||!checkpoints))throw new CheckpointIntegrityError();
   const useWords=pinnedWords||Boolean(this.wordSpeakerEnabled&&speakerJob.alignmentCheckpoint?.alignedWords&&checkpoints&&audio instanceof Float32Array);
-  if(params.diarize&&audio instanceof Float32Array){
+  if(params.diarize){
    const turns=await pipeline.run('diarization',async()=>{
+    if(!(audio instanceof Float32Array)){
+     if(!session||session.closed)throw new CheckpointIntegrityError();
+     return (await this.joinSpeakerOverlap(id))??this.runDiarization(id,this.speakerSource(session));
+    }
     if(!checkpoints)return (await this.joinSpeakerOverlap(id))??this.runDiarization(id,audio);
     const inputs=[this.checkpointProfile(id),await checkpoints.pcmInput(audio),'speaker-engine-0.1.1-wasm-v1',...(params.clustering==='rust'?['rust-clustering-v1']:[]),...(this.manager.computeTrial&&!useWords?['d04-compute-fix-v2']:[])];
     // In word mode, keep the same global speaker clusters across explicit
@@ -971,7 +1020,7 @@ export class JobRunner{
     await this.runSpeakerAssignment(id,turns,pcmSamples/16000,words);
    });
   }else{
-   const reason=params.diarize?'streaming-speakers-unavailable':'speakers-disabled';
+   const reason='speakers-disabled';
    pipeline.skip({stage:'diarization',reason});
    pipeline.skip({stage:'speaker-assignment',reason});
    this.patch(id,{finalizationPending:true,status:'Текст сохранён · итоговая проверка',percent:100});
@@ -981,7 +1030,7 @@ export class JobRunner{
   await pipeline.run('finalize',async()=>{
    this.set({operation:'Итоговая проверка сохранённых результатов'});
    const expected=pinned?.windows.length??this.job(id).windowPlan?.windows.length??Math.max(1,Math.ceil((pcmSamples-480000)/400000)+1);
-   const report=inspectFinal(this.job(id),pcmSamples,expected,streamed);
+   const report=inspectFinal(this.job(id),pcmSamples,expected);
    if(report.status==='blocked'){
     this.traceEvent(id,'final-quality','job',{finalQuality:report});
     this.patch(id,{finalQuality:report,finalizationPending:undefined});throw new FinalQualityError();
@@ -1004,12 +1053,12 @@ export class JobRunner{
    }
    this.traceEvent(id,'final-quality','job',{finalQuality:report});
    this.traceEvent(id,'job-complete','job',{committedWindows:memory.nextWindow});
-   const partial=params.diarize&&!streamed&&report.speakerState!=='complete';
-   const status=partial?report.speakerState==='missing'?'Текст готов · спикеры отсутствуют':`Текст готов · без спикера: ${report.unknownSpeakerSegments} из ${report.outputSpeakerSegments}`:params.diarize?(streamed?'Текст готов · потоковый режим без спикеров':'Текст и спикеры готовы'):'Текст готов';
+   const partial=params.diarize&&report.speakerState!=='complete';
+   const status=partial?report.speakerState==='missing'?'Текст готов · спикеры отсутствуют':`Текст готов · без спикера: ${report.unknownSpeakerSegments} из ${report.outputSpeakerSegments}`:params.diarize?'Текст и спикеры готовы':'Текст готов';
    await this.commit(id,{finalQuality:report,finalizationPending:undefined,queueOrder:undefined,stage:partial?'partial':'done',status,percent:100,...(!partial?{failure:undefined}:{})});
    this.check();final=report;
   });
-  await pipeline.run('export',()=>{
+  await pipeline.run('export',async()=>{
    this.set({operation:'Формирование TXT'});
    const variant=final?safeExportVariant(final):null;
    if(!variant){
@@ -1017,7 +1066,7 @@ export class JobRunner{
     return 'manual';
    }
    // A browser download request is not proof of a saved file.
-   try{this.export(id,variant);this.set({notice:'Автоскачивание TXT запрошено. Если файл не появился, используйте кнопки справа от записи.'});return 'requested'}
+   try{await this.export(id,variant);this.set({notice:'Автоскачивание TXT запрошено. Если файл не появился, используйте кнопки справа от записи.'});return 'requested'}
    catch(error){this.set({notice:'Используйте ручное скачивание TXT. '+message(error)});return 'manual'}
   });
  }
@@ -1115,12 +1164,20 @@ export class JobRunner{
    this.patch(id,{stage:'recognizing',status:checkpointLabel(initial),percent:initial.percent,backend:this.manager.capabilities?.active??this.state.backend});
    let previousAttemptEnd:number|undefined,previousInferenceMs=0;
    let webGpuReturnTried=false;
-   let gpuAhead:Promise<AheadAsr|undefined>|undefined;
+
    const decoderGuard=new DecoderStabilityGuard();
    let overlapGuard:SpeakerOverlapGuard|undefined;
+   let speakerRestartPending=false,speakerRestartUsed=false;
+   const restartSpeakers=async(nextWindow:number,health:ReturnType<typeof decoderHealth>=null)=>{
+    if(!speakerRestartPending||nextWindow>=windows.length||this.recoveryManager||this.job(id).asrQueue||
+     this.manager.capabilities?.active!=='webgpu'||this.resources.policy().effective!=='max')return;
+    speakerRestartPending=false;speakerRestartUsed=true;
+    overlapGuard=new SpeakerOverlapGuard(health);
+    await this.startSpeakerOverlap(id,audio instanceof Float32Array?audio:this.speakerSource(session!),params,true);
+   };
    const signal=this.abort!.signal;
    const requestedPrefetch=typeof location==='undefined'?null:new URLSearchParams(location.hash.slice(1)).get('pcm-prefetch');
-   const newPipeline=()=>new AudioPipeline<PreparedStreamWindow>(signal,requestedPrefetch==='4'?4:2);
+   const newPipeline=()=>new AudioPipeline<PreparedStreamWindow>(signal,4);
    let pipeline=session?newPipeline():undefined;
    const payloadPool=new AsrPayloadPool();
    let asrWallBoundary:number|undefined;
@@ -1128,36 +1185,28 @@ export class JobRunner{
    const visibilityEvents:TraceEvent[]=[];
    let visibilityCount=0;
    const observeVisibility=()=>{
-    if(!doc||visibilityCount>=64)return;
+    if(!this.state.logging||!doc||visibilityCount>=64)return;
     visibilityCount++;
     visibilityEvents.push({at:Date.now(),code:'visibility-change',phase:'asr',visibility:doc.visibilityState});
    };
    const flushVisibility=()=>{
+    if(!this.state.logging){visibilityEvents.length=0;return}
     if(!visibilityEvents.length)return;
     const trace=[...(this.job(id).trace??[]),...visibilityEvents.splice(0)].sort((a,b)=>a.at-b.at);
     this.patch(id,{trace:trace.slice(-MAX_TRACE_EVENTS)});
    };
    observeVisibility();doc?.addEventListener('visibilitychange',observeVisibility);
-   try{for(let index=initial.completedWindows;index<windows.length;index++){
+   try{
+   const begin=this.job(id).asrQueue?await this.recoverGpuQueue(id,params,windows,audio,file,session,undefined,checkpoints):initial.completedWindows;
+   windowsLoop:for(let index=begin;index<windows.length;index++){
     this.check();const window=windows[index];
-    let ahead:AheadAsr|undefined;
-    if(gpuAhead){
-     ahead=await gpuAhead;gpuAhead=undefined;this.check();
-     if(this.manager.resourceBlocked)throw new WorkerDisposalError();
-     if(!ahead){
-      this.manager.forceSingleWasmThread=true;
-      await this.manager.recover(params.model,true);this.check();
-     }
-     const backend=ahead?'webgpu':'wasm';
-     this.set({backend});this.patch(id,{backend});
-    }
     // Apply the chosen profile only before a new, uncommitted window.
     // WASM sessions are replaced only if their thread target changes.
     const policy=this.resources.policy();this.manager.resourcePolicy=policy;
     this.set({activeResourcePolicy:policy});
     if(this.overlapRetirementFailed||this.overlapManager?.resourceBlocked)throw new WorkerDisposalError();
     if(this.overlapManager&&(policy.effective!=='max'||this.manager.capabilities?.active!=='webgpu')){
-     this.traceEvent(id,'speaker-overlap-stop','speaker',{overlapStopReason:'policy',window:index+1});await this.stopSpeakerOverlap();this.check();
+     this.traceEvent(id,'speaker-overlap-stop','speaker',{overlapStopReason:'policy',window:index+1});await this.stopSpeakerOverlap('смена режима');this.check();
     }
     this.bench(id,b=>({...b,resources:observeWindowPolicy(b.resources,policy)}));
     if(this.manager.needsWasmThreadRefresh?.()){
@@ -1174,7 +1223,7 @@ export class JobRunner{
     if(pauseMs>0){
      const pauseStarted=benchmarkNow();
      try{await this.boundaryWait(pauseMs,this.abort!.signal)}finally{
-      this.bench(id,b=>({...b,resources:observeResourcePause(b.resources!,benchmarkNow()-pauseStarted)}));
+      this.bench(id,b=>b.resources?{...b,resources:observeResourcePause(b.resources,benchmarkNow()-pauseStarted)}:b);
      }
      this.check();
     }
@@ -1248,18 +1297,16 @@ export class JobRunner{
     const rawInputs=checkpoints?[profile,window.start,window.end,await checkpoints.pcmInput(pcm),params.model,params.language,'engine-0.1.1-transformers-4.3.1-asr-v1',...(this.manager.computeTrial?['d04-compute-fix-v2']:[]),...(this.job(id).windowPlan?[SEGMENTATION_CONTRACT]:[])]:undefined;
     const raw=checkpoints&&rawInputs?await checkpoints.loadRaw('asr',rawInputs):undefined;
     this.set({operation:'Распознавание'});
-    let result:TranscriptSegment[]|undefined=raw===undefined?ahead?.segments:raw as TranscriptSegment[],successfulAttemptMs=raw===undefined?ahead?.elapsedMs??0:0;
+    let result:TranscriptSegment[]|undefined=raw as TranscriptSegment[]|undefined,successfulAttemptMs=0;
     if(raw!==undefined)this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'asr',artifactState:'reused',window:index+1});
     let reservedAttempt:number|undefined;
     let recoverWebGpu=false;
-    let wasmRetry:ModelManager|undefined;
-    if(ahead&&raw===undefined)this.traceEvent(id,'asr-lookahead-reused','asr',{window:index+1,totalWindows:windows.length,backend:'webgpu'});
     if(result===undefined)for(;;){
      this.check();
      const resumedAttempt=reservedAttempt===undefined;
      const attempt=reservedAttempt??this.reserveAttempt(id,'asr',index+1);
      reservedAttempt=undefined;
-     this.traceEvent(id,'window-attempt','asr',{window:index+1,totalWindows:windows.length,attempt,backend:wasmRetry?'wasm':traceBackend(this.manager.capabilities?.active??this.state.backend)});
+     this.traceEvent(id,'window-attempt','asr',{window:index+1,totalWindows:windows.length,attempt,backend:traceBackend(this.manager.capabilities?.active??this.state.backend)});
      // Start only read-only lookahead; it cannot commit or reserve retries.
      // Overlap preparation with the mandatory metadata transaction as well as ASR.
      let prefetchScheduledAt:number|undefined;
@@ -1296,8 +1343,8 @@ export class JobRunner{
       const leadMs=Math.max(0,benchmarkNow()-prefetchScheduledAt);
       this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...b,audioPipeline:{...prev,earlyDispatches:(prev.earlyDispatches??0)+1,preDispatchLeadMs:(prev.preDispatchLeadMs??0)+leadMs}}});
      }
-     const worker=wasmRetry??this.manager;
-     const attemptBackend=wasmRetry?'wasm':worker.capabilities?.active??this.state.backend;
+     const worker=this.manager;
+     const attemptBackend=worker.capabilities?.active??this.state.backend;
      const workerGeneration=worker.lifecycle?.generation;
      const attemptStarted=Date.now(),attemptMeasured=benchmarkNow();
      if(previousAttemptEnd!==undefined)this.perf(id,'betweenAsrAttempts',attemptMeasured-previousAttemptEnd);
@@ -1307,26 +1354,25 @@ export class JobRunner{
      try{
       try{
        result=await withActivityWatchdog(heartbeat=>{
-        if(wasmRetry)wasmRetry.onProgress=heartbeat;else this.asrHeartbeat=heartbeat;
+        this.asrHeartbeat=heartbeat;
         const copyStarted=benchmarkNow();const {payload,reused}=payloadPool.acquire(pcm);dispatched=payload;
         this.perf(id,'pcmCopy',benchmarkNow()-copyStarted);
         this.bench(id,b=>({...b,memory:observePayload(b.memory,reused,payload.byteLength)}));
         this.traceEvent(id,'window-dispatch','asr',{window:index+1,totalWindows:windows.length,attempt,workerGeneration,backend:traceBackend(attemptBackend)});
         const dispatchStarted=benchmarkNow();
         asrWallBoundary??=dispatchStarted;
+        this.markWindow(attemptBackend,index+1);
         try{return worker.transcribe(payload,false,()=>{},params.language)}finally{this.perf(id,'asrHostDispatch',benchmarkNow()-dispatchStarted)}
        },{
         timeoutMs:this.asrIdleMs,pollMs:Math.min(1000,Math.max(5,this.asrIdleMs/4)),signal:this.abort!.signal,
         foregroundLimitMs:attemptBackend==='webgpu'?WEBGPU_WINDOW_LIMIT_MS:undefined,
+        wallLimitMs:attemptBackend==='webgpu'?WEBGPU_WINDOW_WALL_LIMIT_MS:undefined,
         onTimeout:()=>worker.cancel()
        });
       }finally{
+       this.markWindow(attemptBackend);
        previousAttemptEnd=benchmarkNow();
-       if(wasmRetry){
-        wasmRetry.cancel();
-        if(wasmRetry.resourceBlocked){this.blockResources();throw new WorkerDisposalError()}
-        this.recoveryManager=null;
-       }else this.asrHeartbeat=null;
+       this.asrHeartbeat=null;
       }
       this.check();this.patch(id,{error:undefined});
       if(dispatched&&payloadPool.retain(dispatched)==='detached')this.bench(id,b=>{const memory=b.memory??emptyMemoryObservations();return {...b,memory:{...memory,detachedPayloads:memory.detachedPayloads+1}}});
@@ -1341,12 +1387,17 @@ export class JobRunner{
       // A timed-out or rejected request may still own its dispatch buffer.
       // Never retain/reuse it; the original window remains intact for retry.
       payloadPool.clear();dispatched=undefined;
+      const snapshot=worker.lastDecoderSnapshot;
+      if(snapshot)this.bench(id,b=>({...b,profiler:{...(b.profiler??emptyPerformanceProfile()),
+       gpuProfile:mergeGpuProfile(b.profiler?.gpuProfile,snapshot,index+1,attempt)}}));
       const elapsed=benchmarkNow()-attemptMeasured;
       this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',elapsed),attempts:b.attempts+1,failedAttempts:b.failedAttempts+1}));
       this.traceEvent(id,'window-error','asr',{window:index+1,totalWindows:windows.length,attempt,workerGeneration,elapsedMs:Date.now()-attemptStarted,errorKind:traceErrorKind(error),backend:traceBackend(attemptBackend)});
       this.check();
       if(this.overlapManager)this.traceEvent(id,'speaker-overlap-stop','speaker',{overlapStopReason:'asr-error',window:index+1});
-      await this.stopSpeakerOverlap();this.check();
+      const interruptedSpeakers=Boolean(this.overlapManager);
+      await this.stopSpeakerOverlap('восстановление Whisper');this.check();
+      if(interruptedSpeakers&&!speakerRestartUsed&&this.state.speakerOverlap?.state==='fallback')speakerRestartPending=true;
       this.backendPolicy.invalidate(params.model,params.language,attemptBackend);
       if(this.manager.resourceBlocked)throw new WorkerDisposalError();
       if(!shouldRetryAsrWindow(error,attempt))throw error;
@@ -1354,6 +1405,15 @@ export class JobRunner{
       const deviceLost=typeof error==='object'&&error!==null&&'code' in error&&(error.code==='gpu-device-lost'||error.code==='webgpu-device-lost');
       const resourceError=resourceFailure(error);
       if(resourceError||errorKind==='worker'||deviceLost)this.resources.restrictAfterRecovery();
+      if(attemptBackend==='webgpu'&&this.createRecoveryManager){
+       await pipeline?.dispose();pipeline=session?newPipeline():undefined;
+       this.patch(id,{error:message(error)});
+       this.set({operation:'Восстановление окна · WASM + WebGPU'});
+       index=await this.recoverGpuQueue(id,params,windows,audio,file,session,pcm,checkpoints)-1;
+       decoderGuard.resetSequence();previousAttemptEnd=undefined;asrWallBoundary=undefined;
+       await restartSpeakers(index+1);
+       continue windowsLoop;
+      }
       const next=this.reserveAttempt(id,'asr',index+1),wasmOnly=preferWasmAfterFailure(attemptBackend);
       reservedAttempt=next;
       recoverWebGpu=attemptBackend==='webgpu';
@@ -1364,29 +1424,6 @@ export class JobRunner{
       // Throw on failed reinit instead of silently continuing on an unknown
       // backend. Explicit cancellation aborts before starting another window.
       await this.persist(id);this.check();
-      const nextWindow=windows[index+1];
-      let nextPcm:Float32Array|undefined;
-      if(recoverWebGpu&&nextWindow&&this.createRecoveryManager){
-       if(audio instanceof Float32Array)nextPcm=audio.subarray(nextWindow.start,nextWindow.end);
-       else if(session&&session.windows+1<this.streamRotateWindows){
-        const prepared=await pipeline?.peekReady(index+1);
-        if(prepared?.decoderId===session.audio.decoderId)nextPcm=prepared.pcm;
-       }
-      }
-      this.check();
-      if(nextPcm&&this.createRecoveryManager){
-       if(this.manager.resourceBlocked)throw new WorkerDisposalError();
-       wasmRetry=this.createRecoveryManager();
-       this.recoveryManager=wasmRetry;
-       wasmRetry.forceSingleWasmThread=true;
-       this.manager.forceSingleWasmThread=false;
-       gpuAhead=this.runWebGpuAhead(id,params,nextPcm,index+2,windows.length,signal);
-       this.set({operation:'Восстановление окна · WASM + WebGPU'});
-       const prepared=await wasmRetry.prepare(params.model,{wasmOnly:true});this.check();
-       if(prepared.backend!=='wasm')throw new Error('Резервный WASM не инициализирован.');
-       this.bench(id,b=>({...b,workerRecoveries:b.workerRecoveries+1}));
-       continue;
-      }
       const recoveryStarted=benchmarkNow();
       const prepared=await this.manager.recover(params.model,wasmOnly).finally(()=>this.perf(id,'workerRecovery',benchmarkNow()-recoveryStarted));this.check();
       this.bench(id,b=>({...b,workerRecoveries:b.workerRecoveries+1}));
@@ -1439,7 +1476,7 @@ export class JobRunner{
     previousInferenceMs=successfulAttemptMs;
     this.traceEvent(id,'checkpoint-committed','checkpoint',{window:index+1,totalWindows:windows.length,committedWindows:index+1,elapsedMs:checkpointMs});
     this.check();
-    if(recoverWebGpu&&!gpuAhead&&!webGpuReturnTried&&index+1<windows.length){
+    if(recoverWebGpu&&!webGpuReturnTried&&index+1<windows.length){
      webGpuReturnTried=true;
      const fields={window:index+1,totalWindows:windows.length,committedWindows:index+1};
      this.set({operation:'Восстановление WebGPU'});
@@ -1469,16 +1506,16 @@ export class JobRunner{
     // Only successful, durable windows may trigger a proactive restart.
     // The last profile belongs to this completed attempt; missing data
     // breaks the consecutive-window sequence. Never replay committed audio.
-    const health=!recoverWebGpu&&policy.effective==='max'&&this.resources.selected==='max'&&this.manager.capabilities?.active==='webgpu'&&!this.manager.forceSingleWasmThread
+    const health=!recoverWebGpu&&policy.effective==='max'&&executionProfile(this.resources.selected)==='max'&&this.manager.capabilities?.active==='webgpu'&&!this.manager.forceSingleWasmThread
      ?decoderHealth(this.manager.lastGpuProfile?.sample?.engine?.decoderTrace):null;
     // Launch only after the first durable window and model initialization.
     // Use this completed window as the pre-overlap latency reference.
-    if(!recoverWebGpu&&index===0&&windows.length>1&&initial.completedWindows===0&&audio instanceof Float32Array){
+    if(!recoverWebGpu&&index===0&&windows.length>1&&initial.completedWindows===0){
      overlapGuard=new SpeakerOverlapGuard(health);
-     await this.startSpeakerOverlap(id,audio,params);
+     await this.startSpeakerOverlap(id,audio instanceof Float32Array?audio:this.speakerSource(session!),params);
     }else if(this.overlapManager&&overlapGuard?.observe(health)&&index+1<windows.length){
      this.traceEvent(id,'speaker-overlap-stop','speaker',{overlapStopReason:'decoder-slowdown',window:index+1,decoderMedianMs:health?.medianMs});
-     await this.stopSpeakerOverlap();this.check();
+     await this.stopSpeakerOverlap('замедление Whisper');this.check();
     }
     const restart=decoderGuard.observe(health,windows.length-index-1);
     if(restart&&health){
@@ -1488,7 +1525,7 @@ export class JobRunner{
      const recoveryStarted=benchmarkNow();
      try{
       if(this.overlapManager)this.traceEvent(id,'speaker-overlap-stop','speaker',{overlapStopReason:'asr-restart',window:index+1});
-      await this.stopSpeakerOverlap();this.check();
+      await this.stopSpeakerOverlap('перезапуск WebGPU');this.check();
       const prepared=await this.manager.restartSlowWebGpu(params.model);
       this.check();
       if(prepared){
@@ -1505,11 +1542,12 @@ export class JobRunner{
      previousAttemptEnd=undefined; // Restart cost is accounted separately.
      await this.persist(id);this.check();
     }
+    await restartSpeakers(index+1,restart||recoverWebGpu?null:health);
    }}finally{
     const worker=this.recoveryManager;
     this.recoveryManager=null;
     if(worker){worker.cancel();if(worker.resourceBlocked)this.blockResources()}
-    if(gpuAhead){this.manager.cancel();await gpuAhead}
+
     doc?.removeEventListener('visibilitychange',observeVisibility);
     flushVisibility();
     payloadPool.clear();await pipeline?.dispose();
@@ -1519,59 +1557,173 @@ export class JobRunner{
    if(this.overlapTask)this.overlapAsrEndAt=benchmarkNow();
    await this.commit(id,{asrComplete:true,percent:100,status:'Текст готов и сохранён'});this.check();
  }
- private async runWebGpuAhead(id:string,params:JobParams,pcm:Float32Array,window:number,totalWindows:number,signal:AbortSignal):Promise<AheadAsr|undefined>{
-  const fields={window,totalWindows,backend:'webgpu' as const};
-  let started:number|undefined;
-  try{
-   const prepared=await this.manager.recover(params.model,false,'webgpu');
-   signal.throwIfAborted();
-   if(prepared.backend!=='webgpu')throw new Error('WebGPU не восстановлен.');
-   // Keep the source PCM intact for validation and pass a dedicated buffer to the worker.
-   const payload=pcm.slice();
-   this.bench(id,b=>({...b,profiler:observeBackend(b.profiler??emptyPerformanceProfile(),'webgpu','webgpu')}));
-   const segments=await withActivityWatchdog(heartbeat=>{
-    this.asrHeartbeat=heartbeat;
-    started=benchmarkNow();
-    this.traceEvent(id,'asr-lookahead-dispatch','asr',fields);
-    return this.manager.transcribe(payload,false,()=>{},params.language);
-   },{timeoutMs:this.asrIdleMs,foregroundLimitMs:WEBGPU_WINDOW_LIMIT_MS,signal,onTimeout:()=>this.manager.cancel()});
-   signal.throwIfAborted();
-   if(inspectRawAsr(segments,pcm).invalidSegments>0)throw new AsrQualityError();
-   const elapsedMs=benchmarkNow()-started!;
-   this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',elapsedMs),attempts:b.attempts+1}));
-   return {segments,elapsedMs};
-  }catch(error){
-   if(!signal.aborted){
-    if(started!==undefined)this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',benchmarkNow()-started!),attempts:b.attempts+1,failedAttempts:b.failedAttempts+1}));
-    this.traceEvent(id,'asr-lookahead-error','asr',{...fields,errorKind:traceErrorKind(error)});
+ private async recoverGpuQueue(id:string,params:JobParams,windows:AudioWindow[],audio:Float32Array|StreamedAudio,file:File,session?:StreamSession,firstPcm?:Float32Array,checkpoints?:CheckpointManager){
+  const first=this.job(id).nextWindow,signal=this.abort!.signal;
+  let gpuReady=false;
+  const createWasm=this.createRecoveryManager??(()=>new ModelManager());
+  const totalWindows=windows.length;
+  const ensureGpu=async()=>{
+   if(!gpuReady){
+    this.manager.forceSingleWasmThread=false;
+    const started=benchmarkNow();
+    const prepared=await this.manager.recover(params.model,false,'webgpu');
+    this.check();
+    this.traceEvent(id,'model-ready','model',{backend:traceBackend(prepared.backend),elapsedMs:benchmarkNow()-started,
+     modelCacheBefore:prepared.cachedBefore,modelCacheAfter:prepared.cached,modelHttpRequests:prepared.httpRequests});
+    if(prepared.backend!=='webgpu')throw new Error('WebGPU не восстановлен.');
+    gpuReady=true;
    }
-  }finally{this.asrHeartbeat=null}
+  };
+  const cursor=await recoverAsrQueue({
+   windows,first,prior:this.job(id).asrQueue,check:()=>this.check(),
+   canAhead:async i=>{
+    try{await ensureGpu();return true}
+    catch(error){
+     this.check();if(this.manager.resourceBlocked)throw new WorkerDisposalError();
+     this.traceEvent(id,'asr-lookahead-error','asr',{window:i+1,totalWindows,backend:'webgpu',errorKind:traceErrorKind(error)});
+     return false;
+    }
+   },
+   read:async i=>{
+    if(i===first&&firstPcm)return firstPcm;
+    const w=windows[i];
+    if(audio instanceof Float32Array)return audio.subarray(w.start,w.end);
+    if(!session)throw new CheckpointIntegrityError();
+    if(session.windows>=this.streamRotateWindows)await this.replaceStream(id,session,file,'rotation');
+    const {pcm}=await this.readCheckedStreamWindow(id,session.audio,w,i,totalWindows);
+    session.windows++;
+    return pcm;
+   },
+   save:async asrQueue=>{
+    const ready=Object.values(asrQueue).filter(r=>r.result).length;
+    const count=this.job(id).nextWindow+ready;
+    this.patch(id,{asrQueue,status:'Сохранено окон '+count+' из '+totalWindows,percent:100*count/totalWindows});
+    await this.persist(id);
+   },
+   publish:async(i,result,remaining)=>{
+    const job=this.job(id),w=windows[i];
+    const quality=inspectOwnedAsr(result.quality,result.segments,job.segments,w.end-w.start);
+    const segments=[...job.segments,...result.segments];
+    const ledger=job.recoveryLedger,record=ledger?.operations.asr;
+    const recoveryLedger=ledger&&record?.unit===i+1&&!record.done?finishOperation(ledger,'asr',i+1):ledger;
+    const after=checkpointProgress(windows,i+1);
+    const started=benchmarkNow();
+    await this.commit(id,{asrQueue:Object.keys(remaining).length?remaining:undefined,
+     nextWindow:i+1,segments,recoveryLedger,error:undefined,percent:after.percent,status:checkpointLabel(after),
+     asrQuality:addAsrQuality(job.asrQuality,quality)},segments);
+    const ms=benchmarkNow()-started;
+    this.bench(id,b=>recordWindowCommit(b,i+1,result.elapsedMs,ms,(w.end-(i?windows[i-1].end:0))/16000));
+    if(i!==first)this.traceEvent(id,'asr-lookahead-reused','asr',{window:i+1,totalWindows});
+    this.traceEvent(id,'checkpoint-committed','checkpoint',{window:i+1,totalWindows,committedWindows:i+1,elapsedMs:ms});
+    if(session&&checkpoints&&i===first)try{await checkpoints.discardWindow(this.checkpointProfile(id),w.start,w.end)}catch{this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'window-pcm',artifactState:'cleanup-failed',window:i+1})}
+    this.check();
+   },
+   infer:async(i,pcm,attempt,ahead)=>{
+    const wasm=attempt%2===0,backend=wasm?'wasm':'webgpu';
+    const fields={window:i+1,totalWindows,attempt,backend} as const;
+    const worker=wasm?createWasm():this.manager;
+    if(wasm)this.recoveryManager=worker;
+    let started:number|undefined;
+    try{
+     if(attempt>1)this.traceEvent(id,'window-retry','asr',fields);
+     this.traceEvent(id,'window-attempt','asr',fields);
+     this.set({operation:(ahead?'Опережающее распознавание':'Распознавание')+' · окно '+(i+1)+'/'+totalWindows+' · '+backend+' · '+attempt+'/4'});
+     if(wasm){
+      worker.forceSingleWasmThread=true;
+      const modelStarted=benchmarkNow();
+      const prepared=await worker.prepare(params.model,{wasmOnly:true,recovery:true});
+      this.check();
+      this.traceEvent(id,'model-ready','model',{window:i+1,backend:traceBackend(prepared.backend),elapsedMs:benchmarkNow()-modelStarted,
+       modelCacheBefore:prepared.cachedBefore,modelCacheAfter:prepared.cached,modelHttpRequests:prepared.httpRequests});
+      if(prepared.backend!=='wasm')throw new Error('Резервный WASM не инициализирован.');
+      this.bench(id,b=>({...b,workerRecoveries:b.workerRecoveries+1}));
+     }else await ensureGpu();
+     this.check();
+     this.traceEvent(id,ahead?'asr-lookahead-dispatch':'window-dispatch','asr',fields);
+     this.bench(id,b=>({...b,profiler:observeBackend(b.profiler??emptyPerformanceProfile(),backend,backend)}));
+     started=benchmarkNow();
+     const segments=await withActivityWatchdog(heartbeat=>{
+      this.markWindow(backend,i+1);
+      if(wasm)worker.onProgress=heartbeat;else this.asrHeartbeat=heartbeat;
+      return worker.transcribe(pcm.slice(),false,()=>{},params.language);
+     },{signal,timeoutMs:this.asrIdleMs,pollMs:Math.min(1000,Math.max(5,this.asrIdleMs/4)),foregroundLimitMs:wasm?undefined:WEBGPU_WINDOW_LIMIT_MS,wallLimitMs:wasm?undefined:WEBGPU_WINDOW_WALL_LIMIT_MS,onTimeout:()=>worker.cancel()});
+     this.check();
+     const elapsedMs=benchmarkNow()-started;
+     const profile=worker.lastGpuProfile;
+     if(profile)this.bench(id,b=>({...b,profiler:{...(b.profiler??emptyPerformanceProfile()),
+      gpuProfile:mergeGpuProfile(b.profiler?.gpuProfile,profile.sample,i+1)}}));
+     this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',elapsedMs),attempts:b.attempts+1}));
+     this.traceEvent(id,'window-result','asr',{...fields,elapsedMs,segmentCount:segments.length});
+     return {segments,elapsedMs};
+    }catch(error){
+     this.check();
+     if(!wasm){
+      gpuReady=false;
+      const snapshot=started===undefined?null:worker.lastDecoderSnapshot;
+      if(snapshot)this.bench(id,b=>({...b,profiler:{...(b.profiler??emptyPerformanceProfile()),
+       gpuProfile:mergeGpuProfile(b.profiler?.gpuProfile,snapshot,i+1,attempt)}}));
+     }
+     if(worker.resourceBlocked)throw new WorkerDisposalError();
+     this.traceEvent(id,ahead?'asr-lookahead-error':'window-error','asr',{...fields,errorKind:traceErrorKind(error)});
+     if(started!==undefined)this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',benchmarkNow()-started!),attempts:b.attempts+1,failedAttempts:b.failedAttempts+1}));
+     if(!isRetryableAsrError(error)&&!(!wasm&&started===undefined&&error instanceof Error&&/WebGPU (не восстановлен|unavailable)/i.test(error.message)))throw error;
+    }finally{
+     this.markWindow(backend);
+     if(wasm){
+      worker.cancel();this.recoveryManager=null;
+      if(worker.resourceBlocked){this.blockResources();throw new WorkerDisposalError()}
+     }else this.asrHeartbeat=null;
+    }
+   }
+  });
+  const pending=this.job(id).asrQueue;
+  if(pending)throw new MissingAsrWindows(Object.values(pending).filter(r=>r.gap).length);
+  if(cursor<totalWindows&&!gpuReady){
+   try{await ensureGpu()}
+   catch{
+    this.check();if(this.manager.resourceBlocked)throw new WorkerDisposalError();
+    await this.manager.recover(params.model,true);
+   }
+  }
+  const backend=gpuReady?'webgpu':'wasm';
+  this.set({backend,operation:'Распознавание'});this.patch(id,{backend});
+  return cursor;
  }
  // Auxiliary manager owns its own worker, progress callbacks and generation.
  // It never writes JobStore or modifies the ASR manager. Only the main
  // runner consumes its result after the ASR checkpoint barrier.
- private async startSpeakerOverlap(id:string,audio:Float32Array,params:JobParams){
+ private async startSpeakerOverlap(id:string,audio:SpeakerAudio,params:JobParams,restarting=false){
   const request=this.overlapOptions??this.overlapRequest;
   const job=this.job(id),hints=collectDeviceHints();
-  const jobBlock=overlapJobBlock({...job,params},this.alignmentEnabled,this.wordSpeakerEnabled,audio.length);
+  const streaming=!(audio instanceof Float32Array);
+  const pcmBytes=streaming?Math.min(audio.length,30*16000)*4:audio.byteLength;
+  const jobBlock=restarting?null:overlapJobBlock({...job,params},this.alignmentEnabled,this.wordSpeakerEnabled,audio.length,streaming&&job.nextWindow===1);
   const decision=overlapAdmission({...request,deviceMemoryGiB:this.overlapOptions?this.overlapOptions.deviceMemoryGiB:hints.deviceMemoryGiB,
    logicalProcessors:this.overlapOptions?this.overlapOptions.logicalProcessors:hints.logicalProcessors,
    eligible:jobBlock===null,
-   maxMode:this.resources.policy().effective==='max',webgpu:this.manager.capabilities?.active==='webgpu',pcmBytes:audio.byteLength});
+   maxMode:this.resources.policy().effective==='max',webgpu:this.manager.capabilities?.active==='webgpu',pcmBytes});
   const fields={overlapHeadroomMiB:typeof request.availableMiB==='number'&&Number.isFinite(request.availableMiB)&&request.availableMiB>=0&&request.availableMiB<=1048576?request.availableMiB:undefined,overlapHeadroomKnown:request.availableMiB!==null,overlapJobBlock:jobBlock??undefined,overlapRecoveryCount:job.recoveryLedger?.totalRecoveries??0};
-  if(decision!=='admitted'){if(params.diarize)this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:decision});return}
+  const defer=(reason:Exclude<typeof decision,'admitted'>)=>{
+   if(!params.diarize)return;
+   const explanations={disabled:'отключён параллельный режим','ineligible-job':'ограничение задания',mode:'режим экономии',backend:'Whisper работает на CPU','device-hints':'ограничения устройства',headroom:'мало памяти','pcm-limit':'размер аудиобуфера',cache:'модели не в кэше'};
+   this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:reason});
+   this.set({speakerOverlap:{state:'fallback',percent:null,reason:explanations[reason]}});
+  };
+  if(decision!=='admitted')return defer(decision);
   const auxiliary=this.overlapOptions?.createManager()??new ModelManager();
   let cached=false;
   try{const c=await auxiliary.speakersCached();cached=c.segmentation&&c.embedding}catch{/* Missing/unreadable cache: normal sequential path. */}
   this.check();
-  if(!cached){this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:'cache'});return}
-  if(this.resources.policy().effective!=='max'){this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:'mode'});return}
+  if(!cached)return defer('cache');
+  if(this.resources.policy().effective!=='max')return defer('mode');
   this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:'admitted'});
-  this.reserveAttempt(id,'diarization');await this.persist(id);this.check();
-  // ASR must retain its original PCM. Copy exactly once, bounded by admission.
-  // The auxiliary manager then transfers that copy, not the ASR buffer.
+  // A deliberately preempted pass still owns its reservation. An actual
+  // inference failure can use the remaining sequential retry.
+  if(!restarting)this.reserveAttempt(id,'diarization');
+  await this.persist(id);this.check();
+  // The auxiliary WASM worker requests bounded blocks from the shared decoder.
   auxiliary.forceSingleWasmThread=true;
-  auxiliary.speakerComputeTrial=this.manager.computeTrial===true;
+  auxiliary.speakerComputeTrial=!streaming&&this.manager.computeTrial===true;
   this.overlapManager=auxiliary;
   this.set({speakerOverlap:{state:'running',percent:null}});
   auxiliary.onProgress=(status,percent)=>{
@@ -1584,10 +1736,10 @@ export class JobRunner{
   const started=benchmarkNow();this.overlapAsrEndAt=null;
   this.traceEvent(id,'speaker-overlap-start','speaker',{pcmSamples:audio.length});
   this.traceEvent(id,'speaker-start','speaker');
-  memoryMark('speaker-overlap-start',{pcmBytes:audio.byteLength});
+  memoryMark('speaker-overlap-start',{pcmBytes});
   this.overlapTask=(async():Promise<OverlapResult>=>{
    let turns:SpeakerTurns|null=null;
-   try{turns=await auxiliary.diarize(audio.slice(),params.clustering)}
+   try{turns=await auxiliary.diarize(streaming?audio:audio.slice(),params.clustering)}
    catch{/* Bounded sequential fallback after ASR; no background writes/retry. */}
    finally{if(auxiliary.resourceBlocked)this.overlapRetirementFailed=true;if(this.overlapManager===auxiliary)this.overlapManager=null}
    memoryMark(turns===null?'speaker-overlap-failed':'speaker-overlap-finished');
@@ -1596,15 +1748,16 @@ export class JobRunner{
    return {turns,elapsedMs:endedAt-started,startedAt:started,endedAt,pass:auxiliary.lastSpeakerPass,blocked:auxiliary.resourceBlocked};
   })();
  }
- private async stopSpeakerOverlap(){
+ private async stopSpeakerOverlap(reason?:string){
   const auxiliary=this.overlapManager;
   if(auxiliary){auxiliary.cancel();await this.overlapTask;if(auxiliary.resourceBlocked)this.overlapRetirementFailed=true}
+  if(reason&&auxiliary&&this.state.speakerOverlap?.state==='fallback')this.set({speakerOverlap:{state:'fallback',percent:null,reason}});
   if(this.overlapRetirementFailed)throw new WorkerDisposalError();
  }
  private async joinSpeakerOverlap(id:string):Promise<SpeakerTurns|null>{
   const task=this.overlapTask;if(!task)return null;
   this.set({operation:'Завершение разделения говорящих'});
-  this.patch(id,{stage:'speakers',status:'Текст сохранён · ожидание Speakers',percent:null});
+  this.patch(id,{stage:'speakers',status:'Завершается разделение говорящих. Текст уже доступен.',percent:null});
   // No ASR inference remains. Free GPU memory before waiting for Speakers.
   this.releaseIdleModel(id);if(this.lifecycleBlocked)throw new WorkerDisposalError();
   const result=await task;this.overlapTask=null;this.check();
@@ -1620,7 +1773,7 @@ export class JobRunner{
   this.traceEvent(id,'speaker-result','speaker',{elapsedMs:result.elapsedMs,segmentCount:result.turns.length});
   return result.turns;
  }
- private async runDiarization(id:string,audio:Float32Array):Promise<SpeakerTurns>{
+ private async runDiarization(id:string,audio:SpeakerAudio):Promise<SpeakerTurns>{
   for(;;){
    const attempt=this.reserveAttempt(id,'diarization');await this.persist(id);this.check();
    try{const turns=await this.runDiarizationAttempt(id,audio);this.finishAttempt(id,'diarization');return turns}
@@ -1628,7 +1781,7 @@ export class JobRunner{
     if(audio.length===0||!shouldRetryAsrWindow(error,attempt))throw error;this.resources.restrictAfterRecovery();this.manager.forceSingleWasmThread=true;}
   }
  }
- private async runDiarizationAttempt(id:string,audio:Float32Array):Promise<SpeakerTurns>{
+ private async runDiarizationAttempt(id:string,audio:SpeakerAudio):Promise<SpeakerTurns>{
    this.set({operation:'Разделение говорящих'});
    this.traceEvent(id,'speaker-start','speaker');
    this.patch(id,{stage:'speakers',status:'Разделение говорящих. Текст уже доступен.',percent:null});await this.persist(id);this.check();
@@ -1670,10 +1823,31 @@ export class JobRunner{
  async prepare(model:WhisperId,wasmOnly=false){
   if(this.state.busy)return;
   if(this.lifecycleBlocked){this.blockResources();return}
-  this.idleModelLease.cancel();this.set({busy:true,operation:'Подготовка модели'});this.cancelled=false;
+  this.idleModelLease.cancel();this.set({busy:true,operation:'Подготовка модели',notice:''});this.cancelled=false;
+  const controller=new AbortController();this.abort=controller;
   this.resources.beginRun();this.manager.forceSingleWasmThread=false;this.manager.resourcePolicy=this.resources.policy();
-  try{await this.exclusive(async()=>{const prepared=await this.manager.prepare(model,{wasmOnly});this.set({backend:prepared.backend})})}catch(error){this.set({notice:message(error)})}
-  finally{this.manager.resourcePolicy=null;this.set({busy:false,operation:''});if(this.lifecycleBlocked)this.blockResources();else{this.scheduleIdleRelease();this.continuePending()}}
+  const prepare=async()=>{
+   this.check();
+   this.set({operation:'Подготовка модели'});
+   const prepared=await this.manager.prepare(model,{wasmOnly});
+   this.check();this.set({backend:prepared.backend});
+  };
+  try{
+   // Manual downloads may wait for a running transcription in another tab.
+   // Job processing itself still requires an immediate, exclusive lease.
+   if(typeof navigator!=='undefined'&&navigator.locks){
+    this.manager.onWhisperProgress?.(model,{phase:'waiting'});
+    await navigator.locks.request('iscribe-processing-v1',{signal:controller.signal},prepare);
+   }else await prepare();
+  }catch(error){
+   if(this.cancelled)this.manager.onWhisperProgress?.(model,{phase:'cancelled'});
+   else{
+    const detail=message(error);
+    this.manager.onWhisperProgress?.(model,{phase:'error',message:detail});
+    this.set({notice:detail});
+   }
+  }
+  finally{this.abort=null;this.manager.resourcePolicy=null;this.set({busy:false,operation:''});if(this.lifecycleBlocked)this.blockResources();else{this.scheduleIdleRelease();this.continuePending()}}
  }
  async preloadSpeakers(){
   if(this.lifecycleBlocked){this.blockResources();return}
@@ -1694,9 +1868,34 @@ export class JobRunner{
   }catch(error){if(error instanceof WorkerDisposalError||this.manager.resourceBlocked)this.blockResources();else if(!this.cancelled)this.set({notice:message(error)})}
   finally{this.manager.resourcePolicy=null;this.set({speakerDownload:'idle',operation:''})}
  }
- exportDiagnostics(id:string){
-  const job=this.job(id);
-  this.diagnosticDownload(diagnosticReport(job),'iscribe_diagnostics_'+job.id.slice(0,8)+'.json');
+ hasDiagnostics(){
+  return this.frozenLog?this.frozenLog.size>0:this.state.jobs.some(job=>job.trace?.length||job.benchmark?.runs);
+ }
+ private reports(){
+  if(this.frozenLog)return this.frozenLog;
+  const reports=new Map<string,RecordingReport>();
+  for(const job of this.state.jobs)if(job.trace?.length||job.benchmark?.runs){
+   reports.set(job.id,diagnosticReport(job,reports.size===0));
+  }
+  return reports;
+ }
+ async setLogging(enabled:boolean){
+  if(!this.state.ready||enabled===this.state.logging)return;
+  this.frozenLog=enabled?undefined:this.reports();
+  setMemoryLogging(enabled);
+  this.set({logging:enabled});
+  try{await this.store.saveLogging(this.state.jobs.map(j=>j.id),this.frozenLog)}
+  catch{this.set({notice:'Настройка журнала применена только в этой вкладке. Скачайте JSON до перезагрузки.'})}
+ }
+ exportDiagnostics(){
+  const reports=this.reports();
+  const ordered=[...reports].sort((a,b)=>(a[1].events[0]?.at??Infinity)-(b[1].events[0]?.at??Infinity));
+  const recording=ordered.findIndex(([id])=>id===this.state.activeId)+1;
+  const window=this.state.activeWindows?.webgpu;
+  const sample=this.manager.lastDecoderSnapshot;
+  const live=this.state.logging&&recording&&window&&sample?{recording,window,sample}:undefined;
+  const report=combinedDiagnostics(ordered.map(([,report])=>report),live);
+  this.diagnosticDownload(report,'iscribe_diagnostics_'+report.generatedAt.replace(/\D/g,'')+'.json');
  }
  // Explicit private export, separate from anonymized diagnostic JSON.
  async exportAlignment(id:string){
@@ -1711,17 +1910,18 @@ export class JobRunner{
   try{link.href=url;link.download='iscribe_word_alignment.json';document.body.appendChild(link);link.click()}
   finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
  }
- export(id:string,variant:'plain'|'time'|'speakers'){
+ async export(id:string,variant:'plain'|'time'|'speakers'){
   const job=this.job(id);
   if(variant!=='plain'&&job.finalQuality?.issues.includes('invalid-asr-rows'))throw new Error('Временные метки не прошли итоговую проверку. Скачайте обычный TXT.');
   if(variant==='speakers'&&(!job.speakerSegments||job.finalQuality?.issues.some(x=>x==='speaker-text-mismatch'||x==='invalid-speaker-rows')))throw new Error('Проверенный результат со спикерами отсутствует. Скачайте обычный TXT.');
-  const segments:TranscriptSegment[]=variant==='speakers'?job.speakerSegments!:(job.volatileSegments??job.segments);
+  const segments:TranscriptSegment[]=variant==='speakers'?job.speakerSegments!:(job.volatileSegments??(job.asrQueue?partialTranscript(job):job.segments));
   const rescue=variant==='plain'&&job.finalQuality?.status==='blocked'&&job.finalQuality.issues.includes('invalid-asr-rows');
   const text=rescue?formatRecoveryText(segments):formatTranscript(segments,{timestamps:variant!=='plain',diarize:variant==='speakers'});
   if(!text.trim())throw new Error('Текст для скачивания отсутствует.');
-  const suffix=variant==='plain'?'text':variant==='time'?'time':'time_speakers';
   const partial=!job.asrComplete||job.finalQuality?.status==='blocked'||(variant==='speakers'&&job.stage!=='done');
-  this.download(text,job.name.replace(/\.[^.]+$/,'')+'_'+suffix+(partial?'_partial':'')+'.txt');
+  const date=job.recordedDate&&validRecordingDate(job.recordedDate)?job.recordedDate:
+   await recordingDate(job.name,await this.store.audio(id).catch(()=>undefined),job.updated);
+  this.download(text,transcriptFilename(job.name,date,partial));
  }
 }
 function message(error:unknown){return error instanceof Error?error.message:String(error)}

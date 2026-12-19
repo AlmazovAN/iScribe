@@ -1,10 +1,11 @@
 import {memoryEnabled,memoryMark,memoryWorkerCreated,memoryWorkerMessage} from '../performance/memoryProfiler';
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
 import {timestampFastRequested} from '../performance/engineTuning';
-import {computeTrialEnabled,readSpeakerCompute} from '../performance/computePolicy';
+import {computeTrialEnabled,readSpeakerCompute,supportsWhisperOptimizations} from '../performance/computePolicy';
 import {readRenderMode} from '../performance/renderIsolation';
 import {EngineClient,type CapabilityReport,type TranscriptSegment,type SpeakerTurn,type BackendId} from '@yourdevice/engine';
 import EngineWorker from './worker?worker';
+import {MAX_SPEAKER_SAMPLES,serveSpeakerSource,type SpeakerSource} from './speakerStream';
 import {postSpeakerAudio} from './workerTransfer';
 import {clusteringBackend,readClusteringObservation,type ClusteringBackend} from './clusteringBackend';
 import {speakerStage,SpeakerPassMeter,type SpeakerPassObservation} from '../performance/speakerPerformance';
@@ -35,9 +36,11 @@ function createEngineWorker(retirement:WorkerRetirement):Worker{
  }catch(error){retirement.terminate(worker);throw error}
 }
 
-export type WhisperId='whisper-tiny'|'whisper-small'|'whisper-large-v3';
-export const repos:Record<WhisperId,string>={'whisper-tiny':'onnx-community/whisper-tiny','whisper-small':'onnx-community/whisper-small','whisper-large-v3':'onnx-community/whisper-large-v3-ONNX'};
-export type WhisperDownloadProgress={phase:'loading'|'initializing'|'checking'|'ready'|'error'|'cancelled';loadedBytes?:number;totalBytes?:number;httpRequests?:number;cachedBefore?:boolean;cachedAfter?:boolean;message?:string};
+// Tiny remains addressable only for existing jobs.
+export type WhisperId='whisper-tiny'|'whisper-base'|'whisper-small'|'whisper-large-v3';
+export const repos:Record<WhisperId,string>={'whisper-base':'onnx-community/whisper-base','whisper-tiny':'onnx-community/whisper-tiny','whisper-small':'onnx-community/whisper-small','whisper-large-v3':'onnx-community/whisper-large-v3-ONNX'};
+export type WhisperDownloadProgress={phase:'waiting'|'loading'|'initializing'|'checking'|'ready'|'error'|'cancelled';loadedBytes?:number;totalBytes?:number;httpRequests?:number;recovery?:boolean;cachedBefore?:boolean;cachedAfter?:boolean;message?:string};
+type PreparedModel<Backend extends string=string>={cached:boolean;backend:Backend;httpRequests?:number;cachedBefore?:boolean};
 export type EnginePhase='idle'|'initializing'|'ready'|'transcribing'|'recovering'|'preloading-speakers'|'diarizing'|'cancelled'|'error';
 export type EngineLifecycle={phase:EnginePhase;model:WhisperId|null;backend:BackendId|null;generation:number};
 export const DEFAULT_MODEL_INIT_IDLE_MS=15*60*1000;
@@ -70,6 +73,8 @@ export class ModelManager{
  private readonly encoderCapture=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-capture')==='1';
  lastGpuProfile:{sample:GpuKernelSample|null}|null=null;
  private gpuProfileId=0;
+ private activeProfileId:number|null=null;
+ lastDecoderSnapshot:GpuKernelSample|null=null;
  private gpuProfilePending:{id:number;finish:(sample:GpuKernelSample|null)=>void}|null=null;
  private readGpuProfile(id:number):Promise<GpuKernelSample|null>{
   const worker=this.asrWorker;
@@ -121,10 +126,10 @@ export class ModelManager{
  onWhisperProgress:(id:WhisperId,progress:WhisperDownloadProgress)=>void=()=>{};
  onProgress:(text:string,percent:number|null)=>void=()=>{};
  async cached(id:WhisperId){return checkWhisperCache(repos[id])}
- async prepare(id:WhisperId,options:{wasmOnly?:boolean;backend?:BackendId}={}):Promise<{cached:boolean,backend:string}>{
+ async prepare(id:WhisperId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean}={}):Promise<PreparedModel>{
   const before=this.generation;
   const canRetry=()=>this.generation===before+1&&this.gpuOptionApplied&&!this.computeDisabled&&!this.resourceBlocked&&!this.busy;
-  let prepared:{cached:boolean,backend:string};
+  let prepared:PreparedModel;
   try{prepared=await this.prepareOnce(id,options)}
   catch(error){
    if(!canRetry()||this.lifecycle.phase!=='error')throw error;
@@ -142,7 +147,7 @@ export class ModelManager{
   }
   return prepared;
  }
- private async prepareOnce(id:WhisperId,options:{wasmOnly?:boolean;backend?:BackendId}={}):Promise<{cached:boolean,backend:string}>{
+ private async prepareOnce(id:WhisperId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean}={}):Promise<PreparedModel>{
   this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
   const required=options.wasmOnly?'wasm':options.backend;
@@ -168,7 +173,7 @@ export class ModelManager{
   let initHeartbeat:(()=>void)|null=null,expired=false;
   const progress=(phase:WhisperDownloadProgress['phase'],message?:string,cachedAfter?:boolean)=>{
    if(generation!==this.generation)return;
-   this.onWhisperProgress(id,{phase,cachedBefore,httpRequests:requests,
+   this.onWhisperProgress(id,{phase,cachedBefore,httpRequests:requests,recovery:options.recovery,
     loadedBytes:loadedBytes||undefined,totalBytes:totalBytes||undefined,message,cachedAfter});
   };
   try{
@@ -182,6 +187,10 @@ export class ModelManager{
      const d=event.data;
      if(generation!==this.generation||expired||!d||typeof d!=='object'||!('type' in d))return;
      if(d.type==='iscribe:encoder-option-applied'){this.gpuOptionApplied=true;return}
+     if(d.type==='iscribe:gpu-profile-progress'){
+      if('id' in d&&d.id===this.activeProfileId&&'sample' in d)this.lastDecoderSnapshot=readGpuKernelSample(d.sample);
+      return;
+     }
      if(d.type==='iscribe:gpu-profile-result'){
       const pending=this.gpuProfilePending;
       if(pending&&'id' in d&&d.id===pending.id)pending.finish(readGpuKernelSample('sample' in d?d.sample:null));
@@ -200,7 +209,7 @@ export class ModelManager{
     });
     // Worker FIFO: configuration precedes EngineClient.init. Optional call
     // also tolerates deterministic Worker test doubles without postMessage.
-    const trialGpu=this.computeTrial&&id==='whisper-small'&&!this.encoderCapture&&required!=='wasm'&&(required==='webgpu'||typeof navigator!=='undefined'&&'gpu' in navigator);
+    const trialGpu=this.computeTrial&&supportsWhisperOptimizations(id)&&!this.encoderCapture&&required!=='wasm'&&(required==='webgpu'||typeof navigator!=='undefined'&&'gpu' in navigator);
     if(!this.computeDisabled&&!this.forceSingleWasmThread&&(this.encoderGpuOutput||this.encoderCapture||trialGpu))try{worker.postMessage?.({type:'iscribe:encoder-experiment',gpuOutput:this.encoderGpuOutput||trialGpu})}catch{/* Optional experiment; never combine both modes. */}
     if(this.gpuProfilingEnabled)try{worker.postMessage?.({type:'iscribe:gpu-profile-enable'})}catch{/* Optional telemetry. */}
     if(this.resourcePolicy?.effective==='max')try{worker.postMessage?.({type:'iscribe:gpu-power-preference',preference:'high-performance'})}catch{/* Optional adapter hint. */}
@@ -234,7 +243,7 @@ export class ModelManager{
    memoryMark('model-download-progress-final',{loadedBytes,totalBytes});
    progress('ready',undefined,cached);
    this.phase('ready',id,report.active);
-   return {cached,backend:report.active};
+   return {cached,backend:report.active,httpRequests:requests,cachedBefore};
   }catch(error){
    progress('error',error instanceof Error?error.message:String(error));
    if(generation===this.generation){
@@ -257,7 +266,7 @@ export class ModelManager{
   if(prepared.backend!=='webgpu')throw new Error('WebGPU не восстановлен.');
   return {...prepared,backend:'webgpu'};
  }
- async recover(id:WhisperId,wasmOnly:boolean,backendPreference?:'webgpu'):Promise<{cached:boolean,backend:BackendId}>{
+ async recover(id:WhisperId,wasmOnly:boolean,backendPreference?:'webgpu'):Promise<PreparedModel<BackendId>>{
   this.retirement.assertUsable();
   // A failed inference worker must be discarded; ONNX session and pending
   // requests in that worker are not safe to reuse on the next attempt.
@@ -265,7 +274,7 @@ export class ModelManager{
   this.phase('recovering',id,null);
   this.computeDisabled=true;
   this.disposeAsr();
-  const prepared=await this.prepare(id,{wasmOnly,backend:backendPreference});
+  const prepared=await this.prepare(id,{wasmOnly,backend:backendPreference,recovery:true});
   const backend=prepared.backend;
   if(backend!=='webnn'&&backend!=='webgpu'&&backend!=='wasm')throw new Error('Неизвестный backend после восстановления.');
   return {...prepared,backend};
@@ -328,8 +337,11 @@ export class ModelManager{
   this.busy=true;const generation=this.generation;
   this.phase('transcribing');
   this.lastGpuProfile=null;
+  this.lastDecoderSnapshot=null;
   const fastTimestamp=timestampFastRequested(typeof location==='undefined'?'':location.hash,this.active,this.capabilities?.active??null,this.resourcePolicy?.effective,this.forceSingleWasmThread);
-  const profileId=this.resourcePolicy?.effective==='max'||fastTimestamp||this.gpuProfilingEnabled||this.encoderGpuOutput||this.encoderCapture||memoryEnabled()?++this.gpuProfileId:null;
+  const detailedProfile=this.resourcePolicy?.effective==='max'||fastTimestamp||this.gpuProfilingEnabled||this.encoderGpuOutput||this.encoderCapture||memoryEnabled();
+  const profileId=detailedProfile||this.capabilities?.active==='webgpu'||this.capabilities?.active==='wasm'?++this.gpuProfileId:null;
+  this.activeProfileId=profileId;
   const doc=typeof document==='undefined'?null:document;
   const visibility=()=>doc?.visibilityState??'unavailable';
   const visibilityStart=visibility(),visibilityChanges:{atMs:number;state:string}[]=[];
@@ -338,7 +350,7 @@ export class ModelManager{
   const renderStart=readRenderMode(doc);
   if(profileId!==null)doc?.addEventListener('visibilitychange',onVisibility);
   try{
-   if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,fastTimestamp,singleChunk:this.computeTrial&&!this.forceSingleWasmThread&&this.active==='whisper-small'&&this.capabilities?.active==='webgpu'&&this.resourcePolicy?.effective==='max'})}catch{/* Optional telemetry. */}
+   if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,seekOnly:!detailedProfile,fastTimestamp,singleChunk:this.computeTrial&&!this.forceSingleWasmThread&&supportsWhisperOptimizations(this.active)&&this.capabilities?.active==='webgpu'&&this.resourcePolicy?.effective==='max'})}catch{/* Optional telemetry. */}
    this.onProgress(language==='ru'?'Распознавание русской речи…':'Распознавание английской речи…',null);
    const result=await this.client.transcribe(audio,{language,task:'transcribe',diarize},{onDiarizationProgress:(processed,total)=>{if(generation===this.generation)this.onProgress(`Разделение говорящих (WASM): ${processed} / ${total}`,total?processed/total*100:null)},onPartial:(segments,processed,total)=>{if(generation!==this.generation)return;onPartial(segments);this.onProgress(`Распознано ${processed.toFixed(0)} / ${total.toFixed(0)} с`,total?processed/total*100:null)}});
    if(generation!==this.generation)throw new Error('Операция отменена.');
@@ -355,7 +367,7 @@ export class ModelManager{
    if(profileId!==null&&generation===this.generation)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-end',id:profileId})}catch{/* Worker retirement also stops instrumentation. */}
    if(generation===this.generation)this.phase('error');throw error
   }
-  finally{if(profileId!==null)doc?.removeEventListener('visibilitychange',onVisibility);if(generation===this.generation)this.busy=false}
+  finally{if(this.activeProfileId===profileId)this.activeProfileId=null;if(profileId!==null)doc?.removeEventListener('visibilitychange',onVisibility);if(generation===this.generation)this.busy=false}
  }
  // Experimental full-PCM pass. Reuse the auxiliary Worker ownership and
  // cancellation path; never overlap VAD with an initialized Whisper session.
@@ -469,11 +481,12 @@ export class ModelManager{
    }
   }
  }
- async diarize(audio:Float32Array,clustering:ClusteringBackend='js'):Promise<SpeakerTurn[]>{
+ async diarize(audio:Float32Array|SpeakerSource,clustering:ClusteringBackend='js'):Promise<SpeakerTurn[]>{
   this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
   this.lastSpeakerPass=null;
-  if(!Number.isSafeInteger(audio.length)||audio.length<1||audio.length>3600*16000)throw new Error('Некорректный размер PCM для диаризации.');
+  if(!Number.isSafeInteger(audio.length)||audio.length<1||audio.length>(audio instanceof Float32Array?3600*16000:MAX_SPEAKER_SAMPLES))throw new Error('Длительность превышает лимит разделения говорящих. Текст сохранён.');
+  let closeStream:(()=>void)|undefined;
   this.disposeAsr();
   const trial=this.speakerComputeTrial&&this.forceSingleWasmThread;
   const requested=trial?resolveWasmThreads(2,localWasmThreadEnvironment(import.meta.env.MODE==='standalone')):this.targetWasmThreads,meter=new SpeakerPassMeter(requested,audio.length,performance.now());
@@ -495,6 +508,7 @@ export class ModelManager{
      }
      if(!('requestId' in d)||d.requestId!==requestId)return;
      if(d.type==='iscribe:clustering-result'&&'clustering' in d){const observation=readClusteringObservation(d.clustering);if(observation&&observation.requested===clusteringBackend(clustering))meter.observation.clustering=observation;return}
+     if(d.type==='iscribe:speaker-stage-times'){meter.recordStages(d);return}
      if(d.type==='iscribe:speaker-compute-result'&&'compute' in d){const compute=readSpeakerCompute(d.compute);if(compute)meter.observation.compute=compute;return}
      if(d.type==='iscribe:speaker-progress'&&'status' in d&&typeof d.status==='string'){
       heartbeat();meter.progress(d.status,performance.now());
@@ -511,6 +525,13 @@ export class ModelManager{
      }
     });
     worker!.postMessage({type:'iscribe:wasm-threads',requested});
+    if(!(audio instanceof Float32Array)){
+     // The engine requests one slice at a time. Batch runners require synchronous PCM.
+     const channel=new MessageChannel();
+     closeStream=serveSpeakerSource(channel.port1,audio,reject);
+     worker!.postMessage({type:'iscribe:speakers',requestId,clustering,length:audio.length,port:channel.port2},[channel.port2]);
+     return;
+    }
     if(trial)worker!.postMessage({type:'iscribe:speaker-compute'});
     memoryMark('speaker-input',{pcmBytes:audio.byteLength});
    meter.observation.transfer=postSpeakerAudio(worker!,{type:'iscribe:speakers',requestId,audio,...(clusteringBackend(clustering)==='rust'?{clustering:'rust' as const}:{})});
@@ -519,7 +540,7 @@ export class ModelManager{
    meter.finish(true,performance.now());this.phase('idle',null,null);
    return turns;
   }catch(error){meter.finish(false,performance.now());if(generation===this.generation)this.phase('error',null,null);throw error}
-  finally{stopped=true;try{this.retirement.terminate(worker)}finally{if(this.speakerWorker===worker){this.speakerWorker=null;this.rejectPreload=null}if(generation===this.generation){this.busy=false;if(this.resourceBlocked)this.phase('error',null,null)}}}
+  finally{stopped=true;closeStream?.();try{this.retirement.terminate(worker)}finally{if(this.speakerWorker===worker){this.speakerWorker=null;this.rejectPreload=null}if(generation===this.generation){this.busy=false;if(this.resourceBlocked)this.phase('error',null,null)}}}
  }
  cancel(){
   if(this.preparingId)this.onWhisperProgress(this.preparingId,{phase:'cancelled'});this.preparingId=null;++this.generation;

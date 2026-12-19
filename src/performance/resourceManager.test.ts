@@ -16,9 +16,9 @@ it('persists valid modes and tolerates blocked storage',()=>{
 });
 it('computes conservative targets, not applied threads or buffers',()=>{
  const eco=resolveResourcePolicy('eco',device),medium=resolveResourcePolicy('medium',device),max=resolveResourcePolicy('max',device);
- expect([eco.targetWasmThreads,medium.targetWasmThreads,max.targetWasmThreads]).toEqual([1,4,7]);
+ expect([eco.targetWasmThreads,medium.targetWasmThreads,max.targetWasmThreads]).toEqual([1,7,7]);
  expect([eco.targetPrefetchWindows,medium.targetPrefetchWindows,max.targetPrefetchWindows]).toEqual([0,1,1]);
- expect([eco,medium,max].map(p=>boundaryPauseMs(p,2000))).toEqual([300,60,0]);
+ expect([eco,medium,max].map(p=>boundaryPauseMs(p,2000))).toEqual([300,0,0]);
  expect(resolveResourcePolicy('max',{...device,configuredWasmThreads:1,deviceMemoryGiB:null})).toMatchObject({targetWasmThreads:1,targetPrefetchWindows:0});
  expect(resolveResourcePolicy('max',{...device,deviceMemoryGiB:16}).targetPrefetchWindows).toBe(2);
  expect(boundaryPauseMs(eco,1e9)).toBe(1000);
@@ -47,7 +47,7 @@ it('boundary delay is interruptible without waiting for the timer',async()=>{
 });
 
 it('adapts only the prefetch depth and respects recovery and explicit profiles',()=>{
- const a=new ResourceManager(null,{...device,deviceMemoryGiB:16});
+ const a=new ResourceManager(null,{...device,deviceMemoryGiB:16,webGpuApi:false});
  a.select('max');const initial=a.policy();expect(initial.targetPrefetchWindows).toBe(2);
  for(let i=0;i<3;i++)a.observePrefetch(true,0);
  const trial=a.policy();
@@ -58,25 +58,36 @@ it('adapts only the prefetch depth and respects recovery and explicit profiles',
  a.select('max');expect(a.policy().effective).toBe('medium');
 });
 
-it('maximum trials a second PCM slot after sustained waits and locks after continued misses',()=>{
- const a=new ResourceManager(null,device);a.select('max');
- expect(a.policy().targetPrefetchWindows).toBe(1);
+it.each(['medium','max'] as const)('%s trials four PCM slots and locks after continued misses',mode=>{
+ const a=new ResourceManager(null,device);a.select(mode);
+ expect(a.policy().targetPrefetchWindows).toBe(2);
  for(let i=0;i<3;i++)a.observePrefetch(false,120);
- expect(a.policy()).toMatchObject({targetPrefetchWindows:2,maxPrefetchTrial:'expanded',reasons:expect.arrayContaining(['prefetch-max-trial'])});
+ expect(a.policy()).toMatchObject({targetPrefetchWindows:4,maxPrefetchTrial:'expanded',reasons:expect.arrayContaining(['prefetch-max-trial'])});
  for(let i=0;i<3;i++)a.observePrefetch(false,120);
- expect(a.policy()).toMatchObject({targetPrefetchWindows:1,maxPrefetchTrial:'locked-one'});
+ expect(a.policy()).toMatchObject({targetPrefetchWindows:2,maxPrefetchTrial:'locked-two'});
  for(let i=0;i<6;i++)a.observePrefetch(false,120);
- expect(a.policy().targetPrefetchWindows).toBe(1);
+ expect(a.policy().targetPrefetchWindows).toBe(2);
 });
 it('does not expand lower profiles or unknown memory and recovery caps expansion',()=>{
  for(const hints of [device,{...device,deviceMemoryGiB:null},{...device,deviceMemoryGiB:4}]){
-  const a=new ResourceManager(null,hints);a.select('medium');
+  const a=new ResourceManager(null,hints);a.select('eco');
   for(let i=0;i<4;i++)a.observePrefetch(false,200);
   expect(a.policy().targetPrefetchWindows).toBeLessThanOrEqual(1);
   a.select('max');
   for(let i=0;i<3;i++)a.observePrefetch(false,200);
-  expect(a.policy().targetPrefetchWindows).toBe(hints.deviceMemoryGiB===8?2:0);
+  expect(a.policy().targetPrefetchWindows).toBe(hints.deviceMemoryGiB===8?4:0);
   a.restrictAfterRecovery();
   expect(a.policy().targetPrefetchWindows).toBeLessThanOrEqual(1);
+ }
+});
+it('runs the default selection like maximum through both recovery steps',()=>{
+ const medium=new ResourceManager(null,device),max=new ResourceManager(null,device);
+ max.select('max');
+ for(const effective of ['max','medium','eco']){
+  expect(medium.selected).toBe('medium');
+  expect(medium.policy()).toEqual({...max.policy(),requested:'medium'});
+  expect(medium.policy().effective).toBe(effective);
+  expect(medium.policy().reasons.includes('recovery-cap')).toBe(effective!=='max');
+  medium.restrictAfterRecovery();max.restrictAfterRecovery();
  }
 });

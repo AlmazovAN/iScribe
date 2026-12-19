@@ -8,8 +8,8 @@ import {pipelineObservationReport} from './pipelineObservability';
 import {useMemo} from 'react';
 import {readClusteringObservation} from './ml/clusteringBackend';
 
-export function DiagnosticsPanel({job,jobs,onSelect,onLog,onAlignment}:{
- job:Job|undefined;jobs:Job[];onSelect:(id:string)=>void;onLog:(id:string)=>void;onAlignment?:(id:string)=>void;
+export function DiagnosticsPanel({job,logging,ready,canDownload,onToggle,onLog,onAlignment}:{
+ job:Job|undefined;logging:boolean;ready:boolean;canDownload:boolean;onToggle:(enabled:boolean)=>void;onLog:()=>void;onAlignment?:(id:string)=>void;
 }){
  const observations=useMemo(()=>pipelineObservationReport(job?.pipelineObservations),[job?.pipelineObservations]);
  const clustering=readClusteringObservation(job?.benchmark?.speakerPerformance?.lastPass?.clustering);
@@ -18,10 +18,12 @@ export function DiagnosticsPanel({job,jobs,onSelect,onLog,onAlignment}:{
  const quality=qualitySummary(job?.asrQuality),wordSpeakers=wordSpeakerSummary(job?.wordSpeakerStats),final=finalQualitySummary(job?.finalQuality);
  return <section className="panel diagnostics-panel" aria-label="Диагностика">
   <h2>Диагностика</h2>
-  <select aria-label="Запись для диагностики" value={job?.id??''} disabled={!jobs.length} onChange={e=>onSelect(e.target.value)}>
-   {!jobs.length&&<option value="">Нет записей</option>}
-   {jobs.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
-  </select>
+  <label className="diagnostics-toggle" title={logging?"Приостановить логирование":"Включить логирование"}>
+   <input type="checkbox" role="switch" aria-label="Логирование" checked={logging} disabled={!ready} onChange={event=>onToggle(event.currentTarget.checked)}/>
+   <span aria-hidden="true"/>
+  </label>
+  {!logging&&<span role="status" className="diagnostics-paused">Логирование выключено</span>}
+  {logging&&<>
   <span className="diagnostics-window" aria-live="polite">Номер окна: {current??'—'} из {total??'—'}</span>
   {quality&&<span className="diagnostics-window" title={'Повторы: '+quality.repeatWindows+'; текст при почти нулевом сигнале: '+quality.silentTextWindows+'; таймкоды: '+quality.timestampWindows}>Контроль ASR: {quality.warningWindows} из {quality.examinedWindows} окон с предупреждениями</span>}
   {job&&validateAlignmentCheckpoint(job.alignmentCheckpoint)&&<><span className="diagnostics-window">Alignment: {job.alignmentCheckpoint.alignedSegments} из {job.alignmentCheckpoint.segmentCount} сегментов</span>{onAlignment&&<button type="button" title="Локальный файл содержит текст записи" onClick={()=>onAlignment(job.id)}>JSON слов</button>}</>}
@@ -39,6 +41,7 @@ export function DiagnosticsPanel({job,jobs,onSelect,onLog,onAlignment}:{
    {observations.lastStageFailure&&<span className="diagnostics-window">Последний отказ этапа: {observations.lastStageFailure.stage} · {observations.lastStageFailure.kind}</span>}
    <span className="diagnostics-window">JS heap: {job?.benchmark?.mainThreadHeapPeakBytes!==undefined?(job.benchmark.mainThreadHeapPeakBytes/1048576).toFixed(1)+' МБ (выборочный максимум)':'нет измерения'} · CPU/GPU загрузка и VRAM: недоступно</span>
   </details>}
-  <button type="button" disabled={!job} onClick={()=>{if(job)onLog(job.id)}}>Логирование JSON</button>
+  </>}
+  <button type="button" className="diagnostics-download" disabled={!canDownload} onClick={onLog}>Скачать JSON</button>
  </section>;
 }

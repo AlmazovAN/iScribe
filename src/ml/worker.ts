@@ -1,15 +1,16 @@
 import {MemoryWindow,heapBytes,type MemoryFields} from '../performance/memoryProfiler';
 import {emptyGpuKernelSample,observeGpuKernel,type GpuKernelSample} from '../performance/gpuProfile';
-import {compressedWasmFetch,validatedModelFetch,observedWhisperHttpFetch,offlineModelFetch} from './runtimeFetch';
+import {retryBaseFetch,compressedWasmFetch,validatedModelFetch,observedWhisperHttpFetch,offlineModelFetch} from './runtimeFetch';
 import {env,WhisperForConditionalGeneration,WhisperTimeStampLogitsProcessor} from '@huggingface/transformers';
 import {emptyEngineMetrics,installWhisperTuning} from '../performance/engineTuning';
-import {newDecoderTrace} from '../performance/decoderTrace';
+import {newDecoderTrace,type WhisperSeekPass} from '../performance/decoderTrace';
 import type {SpeakerComputeObservation} from '../performance/computePolicy';
 import {attachEmbeddingBatch,newSpeakerBatchStats,releaseSpeakerTensors} from '../performance/speakerBatch';
 import {SileroPass} from './sileroVad';
 import {Wav2VecAlignment} from './wav2vecAlignment';
 import {ALIGNMENT_MAX_SAMPLES} from './forcedAlignment';
 import {clampWasmRequest,localWasmThreadEnvironment,resolveWasmThreads} from '../performance/wasmThreads';
+import {MAX_SPEAKER_SAMPLES,speakerReader} from './speakerStream';
 import {preloadDiarizationModels,runSpeakerPass} from '@yourdevice/engine/worker';
 import {clusteringBackend,measuredClustering} from './clusteringBackend';
 import wasmUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm?url';
@@ -17,7 +18,7 @@ import mjsUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-thread
 // Runtime files are served with the app, not fetched from an unpinned CDN.
 env.allowLocalModels=false;
 env.fetch=validatedModelFetch(offlineModelFetch(env.fetch));
-env.fetch=observedWhisperHttpFetch(env.fetch,repo=>postMessage({type:'iscribe:model-http-request',repo}));
+env.fetch=retryBaseFetch(observedWhisperHttpFetch(env.fetch,repo=>postMessage({type:'iscribe:model-http-request',repo})));
 env.useWasmCache=import.meta.env.MODE!=='standalone';
 if(import.meta.env.PROD&&import.meta.env.MODE!=='standalone')env.fetch=compressedWasmFetch(env.fetch,new URL(wasmUrl,import.meta.url).href);
 env.experimental_useCrossOriginStorage=false;
@@ -34,6 +35,28 @@ function memorySample(event:string,fields:MemoryFields={}){
 }
 let gpuProfiling=false;
 let gpuSample:{id:number;value:GpuKernelSample}|null=null;
+let lastDecoderSnapshot=-Infinity;
+let seekOnly=false;
+function publishDecoderSnapshot(periodic=false,force=false){
+ if(!gpuSample)return;
+ const trace=gpuSample.value.engine?.decoderTrace;
+ if(!trace)return;
+ const calls=trace.calls.length;
+ const now=performance.now();
+ if(!force&&(periodic||calls>1)&&now-lastDecoderSnapshot<2000)return;
+ trace.sampleOffsetMs=Math.max(0,now-trace.startedMs);
+ lastDecoderSnapshot=now;
+ postMessage({type:'iscribe:gpu-profile-progress',id:gpuSample.id,sample:gpuSample.value});
+}
+const seekHooks=globalThis as typeof globalThis&{__iscribeObserveWhisperSeek?:(...pass:WhisperSeekPass)=>void};
+seekHooks.__iscribeObserveWhisperSeek=(...pass)=>{
+ const trace=gpuSample?.value.engine?.decoderTrace;
+ if(!trace)return;
+ const passes=trace.seekPasses??=[];
+ if(passes.length===128){passes.shift();trace.seekPassesDropped=(trace.seekPassesDropped??0)+1}
+ passes.push(pass);
+ if(pass[3]==='invalid-recovery')publishDecoderSnapshot(false,true);
+};
 let fastTimestamp=false;
 computeFlags.__iscribeObserveAsrOptions=applied=>{
  const m=gpuSample?.value.engine;if(m&&applied)m.singleChunkApplied=(m.singleChunkApplied??0)+1;
@@ -52,7 +75,7 @@ function stopLagTimer(){if(lagTimer!==undefined){clearInterval(lagTimer);lagTime
 let tuningInstalled=false;
 function ensureTuning(){
  if(tuningInstalled)return;
- try{installWhisperTuning(WhisperTimeStampLogitsProcessor,WhisperForConditionalGeneration,()=>gpuSample?.value.engine??null,()=>fastTimestamp,()=>((globalThis as typeof globalThis&{__iscribeEncoderGpuOutput?:boolean}).__iscribeEncoderGpuOutput===true),result=>memoryWindow?.observe(result),tensor=>memoryWindow?.observeEncoder(tensor));tuningInstalled=true}catch{/* Keep the original inference route if unsupported. */}
+ try{installWhisperTuning(WhisperTimeStampLogitsProcessor,WhisperForConditionalGeneration,()=>seekOnly?null:gpuSample?.value.engine??null,()=>fastTimestamp,()=>((globalThis as typeof globalThis&{__iscribeEncoderGpuOutput?:boolean}).__iscribeEncoderGpuOutput===true),result=>memoryWindow?.observe(result),tensor=>memoryWindow?.observeEncoder(tensor),publishDecoderSnapshot);tuningInstalled=true}catch{/* Keep the original inference route if unsupported. */}
 }
 function enableGpuProfiling(){
  if(gpuProfiling)return;
@@ -123,22 +146,26 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
    return;
   }
   if(data.type==='iscribe:gpu-profile-begin'&&'id' in data&&typeof data.id==='number'){
-   ensureTuning();fastTimestamp='fastTimestamp' in data&&data.fastTimestamp===true;
+   seekOnly='seekOnly' in data&&data.seekOnly===true;
+   if(!seekOnly)ensureTuning();
+   fastTimestamp='fastTimestamp' in data&&data.fastTimestamp===true;
    computeFlags.__iscribeSingleChunk='singleChunk' in data&&data.singleChunk===true;
    stopLagTimer();
    memoryWindow=memoryEnabled&&tuningInstalled?new MemoryWindow():null;
+   lastDecoderSnapshot=-Infinity;
    const trace=newDecoderTrace();
-   gpuSample={id:data.id,value:{...emptyGpuKernelSample(),...(tuningInstalled?{engine:{...emptyEngineMetrics(),decoderTrace:trace,singleChunkRequested:computeFlags.__iscribeSingleChunk?1:0,singleChunkApplied:0,asrPipelineCalls:0,generateCalls:0,encoderGpuRequested:encoderGpuRequested?1:0,encoderGpuOptionApplied:encoderOptionApplied?1:0}}:{})}};
-   if(tuningInstalled){
+   gpuSample={id:data.id,value:{...emptyGpuKernelSample(),...((tuningInstalled||seekOnly)?{engine:{...emptyEngineMetrics(),decoderTrace:trace,singleChunkRequested:computeFlags.__iscribeSingleChunk?1:0,singleChunkApplied:0,asrPipelineCalls:0,generateCalls:0,encoderGpuRequested:encoderGpuRequested?1:0,encoderGpuOptionApplied:encoderOptionApplied?1:0}}:{})}};
+   if(tuningInstalled||seekOnly){
+    publishDecoderSnapshot();
     let last=performance.now();
-    lagTimer=setInterval(()=>{const now=performance.now();const lag=Math.max(0,now-last-250);last=now;trace.workerLagSamples++;trace.workerLagMaxMs=Math.max(trace.workerLagMaxMs??0,lag)},250);
+    lagTimer=setInterval(()=>{const now=performance.now();const lag=Math.max(0,now-last-250);last=now;trace.workerLagSamples++;trace.workerLagMaxMs=Math.max(trace.workerLagMaxMs??0,lag);publishDecoderSnapshot(true)},250);
    }
    return;
   }
   if(data.type==='iscribe:gpu-profile-end'&&'id' in data&&typeof data.id==='number'){
    const sample=gpuSample?.id===data.id?gpuSample.value:null;
    if(memoryEnabled&&gpuSample?.id===data.id)memorySample('decoder-window',memoryWindow?.report()??{calls:0,gpuTensorBytes:null,cpuTensorBytes:null});
-   memoryWindow=null;stopLagTimer();gpuSample=null;fastTimestamp=false;computeFlags.__iscribeSingleChunk=false;
+   memoryWindow=null;stopLagTimer();gpuSample=null;seekOnly=false;fastTimestamp=false;computeFlags.__iscribeSingleChunk=false;
    postMessage({type:'iscribe:gpu-profile-result',id:data.id,sample});return;
   }
  }
@@ -161,12 +188,31 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
  const requestId=data.requestId;
  if(preloading){postMessage({type:'iscribe:preload-error',requestId,message:'Предварительная загрузка уже выполняется.'});return}
  preloading=true;
- if(data.type==='iscribe:speakers'){
-  clusteringFlags.__iscribeClusterEmbeddings=measuredClustering(clusteringBackend('clustering' in data?data.clustering:undefined),clustering=>postMessage({type:'iscribe:clustering-result',requestId,clustering}));
+ const port='port' in data&&data.port instanceof MessagePort?data.port:null;
+ const source=port&&'length' in data&&typeof data.length==='number'&&Number.isSafeInteger(data.length)&&data.length>0&&data.length<=MAX_SPEAKER_SAMPLES
+  ?speakerReader(port,data.length)
+  :'audio' in data&&data.audio instanceof Float32Array&&data.audio.length>0&&data.audio.length<=3600*16000?data.audio:null;
+ // The pinned diarize.js patch awaits both subarray calls. Its upstream
+ // declaration still only describes the synchronous Float32Array input.
+ const stages:Partial<Record<'speech'|'embeddings'|'clustering'|'assembly',number>>={};
+ let actualClustering:'rust-wasm'|'javascript'|'not-run'='not-run';
+ const hooks=globalThis as typeof globalThis&{
+  __iscribeSpeakerStage?:(stage:keyof typeof stages)=>void;
+ };
+ const requestedClustering=clusteringBackend('clustering' in data?data.clustering:undefined);
+ async function diarizeWithClustering(audio:Float32Array){
+  hooks.__iscribeSpeakerStage=stage=>{stages[stage]=performance.now()};
+  clusteringFlags.__iscribeClusterEmbeddings=measuredClustering(requestedClustering,observation=>{
+   actualClustering=observation.actual==='rust'?'rust-wasm':'javascript';
+   postMessage({type:'iscribe:clustering-result',requestId,clustering:observation});
+  });
+  return runSpeakerPass(audio,(status,percent)=>postMessage({type:'iscribe:speaker-progress',requestId,status,percent}));
  }
  const task=data.type==='iscribe:speakers'
-  ? ('audio' in data&&data.audio instanceof Float32Array&&data.audio.length>0&&data.audio.length<=3600*16000
-     ? runSpeakerPass(data.audio,(status,percent)=>postMessage({type:'iscribe:speaker-progress',requestId,status,percent})).then(turns=>{
+  ? (source
+     ? diarizeWithClustering(source as Float32Array).then(turns=>{
+      const elapsed=(start:keyof typeof stages,end:keyof typeof stages)=>stages[start]===undefined||stages[end]===undefined?null:stages[end]-stages[start];
+      postMessage({type:'iscribe:speaker-stage-times',requestId,clusteringBackend:actualClustering,speechMs:elapsed('speech','embeddings'),embeddingsMs:elapsed('embeddings','clustering'),clusteringMs:elapsed('clustering','assembly')});
       const s=speakerBatchStats;
       if(s)memorySample('speaker-batch',{batchAttempts:s.attempts,batchAccepted:s.accepted,batchFallbacks:s.fallbacks,batchCalibrations:s.calibrations,batchSingleCalls:s.singleCalls,batchMs:Math.round(s.batchMs),batchSingleMs:Math.round(s.singleMs)});
       postMessage({type:'iscribe:speaker-compute-result',requestId,compute:speakerComputeResult()});
@@ -186,7 +232,7 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
    if(data.type==='iscribe:speakers')postMessage({type:'iscribe:speaker-compute-result',requestId,compute:speakerComputeResult()});
    postMessage({type:'iscribe:preload-error',requestId,message:error instanceof Error?error.message:String(error)});
   })
-  .finally(()=>{preloading=false;speakerBatchStats=null;speakerBatchAttached=false;delete computeFlags.__iscribeAttachEmbeddingBatch;delete clusteringFlags.__iscribeClusterEmbeddings});
+  .finally(()=>{delete hooks.__iscribeSpeakerStage;delete clusteringFlags.__iscribeClusterEmbeddings;port?.close();preloading=false;speakerBatchStats=null;speakerBatchAttached=false;delete computeFlags.__iscribeAttachEmbeddingBatch});
 });
 
 // The VAD host uses a dedicated instance of this existing bundled Worker.

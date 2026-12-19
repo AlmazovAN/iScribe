@@ -1,3 +1,6 @@
+export function supportsWhisperOptimizations(model:string|null):boolean{
+ return model==='whisper-small'||model==='whisper-base';
+}
 // Max mode enables bounded trials; explicit opt-out preserves the legacy path.
 export function computeTrialEnabled(hash:string,mode:string|undefined,disabled=false):boolean{
  return !disabled&&mode==='max'&&new URLSearchParams(hash.replace(/^#/,'')).get('compute-trial')!=='0';

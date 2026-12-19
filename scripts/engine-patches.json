@@ -78,8 +78,16 @@
   {
     "file": "dist/diarize.js",
     "sha256": "26ccaf745ae8249abc875bfa1ebeb757e40910215fcb3bda59d66aea72354e56",
-    "patchedSha256": "97f8469edbb5949f0a86d6402bf40f96ee0adbdfdce9d42ef1410e4a3b6e4e09",
+    "patchedSha256": "db5b13d45f5c9c66ab19582aef37c17c70d91aa012cc882c3943e51216c21ce2",
     "changes": [
+      {
+        "find": "const windowAudio = audio.subarray(start, end);",
+        "replace": "const windowAudio = await audio.subarray(start, end);"
+      },
+      {
+        "find": "embeddings.push(await runEmbedding(audio.subarray(win.startSample, win.endSample)));",
+        "replace": "embeddings.push(await runEmbedding(await audio.subarray(win.startSample, win.endSample)));"
+      },
       {
         "find": "export function clusterEmbeddings(embeddings, threshold, maxSamples) {",
         "replace": "export function clusterEmbeddings(embeddings, threshold, maxSamples) {\n    const hook = globalThis.__iscribeClusterEmbeddings;\n    return typeof hook === 'function'\n        ? hook(clusterEmbeddingsJS, embeddings, threshold, maxSamples)\n        : clusterEmbeddingsJS(embeddings, threshold, maxSamples);\n}\nfunction clusterEmbeddingsJS(embeddings, threshold, maxSamples) {"

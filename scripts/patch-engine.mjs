@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
 import process from 'node:process';
+import {patchInstalledWhisper} from './whisper-seek-patch.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 export function patchedContent(source,spec){
  const checksum=hash(source);
@@ -23,4 +24,7 @@ export function patchInstalledEngine(root=process.cwd()){
  const changes=specs.map(spec=>({path:resolve(packageRoot,spec.file),text:patchedContent(readFileSync(resolve(packageRoot,spec.file),'utf8'),spec)}));
  for(const change of changes)writeFileSync(change.path,change.text);
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))patchInstalledEngine();
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ patchInstalledEngine();
+ patchInstalledWhisper(process.cwd());
+}

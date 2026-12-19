@@ -127,3 +127,17 @@ it('PIPE-05 rejects unconfirmed disposal instead of allowing an automatic retry'
  const assertion=expect(result).rejects.toMatchObject({code:'worker-disposal-failed',name:'WorkerDisposalError'});
  await vi.advanceTimersByTimeAsync(35);await assertion;expect(close).toHaveBeenCalledOnce();
 });
+
+it('enforces a wall deadline in a hidden tab despite decoder heartbeats',async()=>{
+ vi.useFakeTimers();
+ let beat=()=>{};
+ const stop=vi.fn();
+ const visibility={visibilityState:'hidden',addEventListener:vi.fn(),removeEventListener:vi.fn()} as const;
+ const result=withActivityWatchdog<void>(heartbeat=>{beat=heartbeat;return new Promise(()=>{})},{
+  timeoutMs:500,foregroundLimitMs:60,wallLimitMs:70,pollMs:5,visibility,onTimeout:stop
+ });
+ const rejected=expect(result).rejects.toBeInstanceOf(WorkerStalledError);
+ await vi.advanceTimersByTimeAsync(65);beat();expect(stop).not.toHaveBeenCalled();
+ await vi.advanceTimersByTimeAsync(5);await rejected;
+ expect(stop).toHaveBeenCalledOnce();
+});

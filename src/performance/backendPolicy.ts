@@ -43,7 +43,7 @@ export class BackendPolicy{
    const raw=JSON.parse(storage?.getItem(KEY)??'null') as {build?:unknown;choices?:Record<string,unknown>}|null;
    if(raw?.build!==build||!raw.choices)return;
    for(const [key,value] of Object.entries(raw.choices)){
-    if(!/^(whisper-tiny|whisper-small|whisper-large-v3):(ru|en):[1-8]$/.test(key)||!value||typeof value!=='object')continue;
+    if(!/^(whisper-tiny|whisper-base|whisper-small|whisper-large-v3):(ru|en):[1-8]$/.test(key)||!value||typeof value!=='object')continue;
     const c=value as SavedChoice;
     if(isBackend(c.backend)&&Number.isFinite(c.at)&&c.at<=this.now()&&this.now()-c.at<=MAX_AGE_MS)this.choices[key]={backend:c.backend,at:c.at};
    }

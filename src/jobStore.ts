@@ -1,3 +1,5 @@
+import type {RecordingReport} from './jobTrace';
+import {assertQueueForward} from './asrQueue';
 import type {TranscriptSegment} from '@yourdevice/engine';
 import {recoverJob,type Job} from './jobs';
 import {sameDecoder} from './decoderDiagnostics';
@@ -115,6 +117,7 @@ export class JobStore{
    current.onsuccess=()=>{
     try{
      const old=current.result as StoredJob|undefined;
+     assertQueueForward(old,job);
      assertRecoveryForward(old?.recoveryLedger,job.recoveryLedger);
      assertSpeechPlanForward(old,job);
      assertQualityForward(old,job);
@@ -126,7 +129,11 @@ export class JobStore{
       throw new Error('Отказ от записи: сохранённый текст или контрольная точка не могут уменьшиться.');
      // Stale metadata from a second tab must never reset a durable retry
      // reservation, even if its ASR checkpoint is still identical.
-     if(old?.decoderIdentity&&(!job.decoderIdentity||!sameDecoder(old.decoderIdentity,job.decoderIdentity)))
+     // Permit only a one-way transition with the same decoder and revision.
+     const migrate=old?.decoderIdentity?.route==='full'&&job.decoderIdentity?.route==='windowed'&&
+      !old.windowPlan&&!old.alignmentCheckpoint&&!old.wordSpeakerStats&&
+      sameDecoder({...old.decoderIdentity,route:'windowed'},job.decoderIdentity);
+     if(old?.decoderIdentity&&!migrate&&(!job.decoderIdentity||!sameDecoder(old.decoderIdentity,job.decoderIdentity)))
       throw new Error('Декодер задания изменился. Обновите страницу.');
      if(old?.sourceFingerprint&&(old.sourceFingerprint!==job.sourceFingerprint||old.artifactContract!==job.artifactContract))
       throw new Error('Идентификатор исходного аудио изменился. Добавьте запись как новое задание.');
@@ -136,7 +143,7 @@ export class JobStore{
       throw new Error('Режим восстановления аудиокадров изменился. Обновите страницу.');
      if(job.fullFrameRecoveryExpectedSamples!==undefined&&
         (!Number.isSafeInteger(job.fullFrameRecoveryExpectedSamples)||job.fullFrameRecoveryExpectedSamples<=0||job.fullFrameRecoveryExpectedSamples>57600000||
-         job.decoderIdentity?.kind!=='ffmpeg'||job.decoderIdentity.route!=='full'||job.fullDecodeRecoveries!==1||
+         job.decoderIdentity?.kind!=='ffmpeg'||(job.decoderIdentity.route!=='full'&&old?.fullFrameRecoveryExpectedSamples===undefined)||job.fullDecodeRecoveries!==1||
          (old?.fullFrameRecoveryExpectedSamples===undefined&&((old?.nextWindow??0)>0||old?.asrComplete))))
       throw new Error('Некорректный режим восстановления аудиокадров.');
      const previous=old?.streamRecovery,next=job.streamRecovery;
@@ -171,6 +178,32 @@ export class JobStore{
    tx.oncomplete=()=>resolve();
    tx.onerror=()=>reject(integrityError??tx.error);
    tx.onabort=()=>reject(integrityError??tx.error??new Error('Сохранение отменено.'));
+  });
+ }
+ // A paused export is stored separately so progress can continue to change.
+ // Job-scoped snapshots follow the same deletion rules as other artifacts.
+ async pausedDiagnostics(jobs:Job[]){
+  const key='diagnostic-pause-v1';
+  if(await this.getArtifact('@iscribe-log',key)!==true)return undefined;
+  const reports=new Map<string,RecordingReport>();
+  await Promise.all(jobs.map(async job=>{
+   const saved=await this.getArtifact(job.id,key) as RecordingReport|undefined;
+   if(saved?.schema==='iscribe.diagnostics.v1'&&Array.isArray(saved.events))reports.set(job.id,saved);
+  }));
+  return reports;
+ }
+ async saveLogging(ids:string[],paused?:Map<string,RecordingReport>){
+  const db=await this.open(),key='diagnostic-pause-v1';
+  return new Promise<void>((resolve,reject)=>{
+   const tx=db.transaction(ARTIFACTS,'readwrite'),store=tx.objectStore(ARTIFACTS);
+   tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error??new Error('Ошибка сохранения журнала.'));
+   try{
+    store.put({id:'@iscribe-log',key,value:!!paused});
+    for(const id of ids){
+     const value=paused?.get(id);
+     if(value)store.put({id,key,value});else store.delete([id,key]);
+    }
+   }catch(error){tx.abort();reject(error)}
   });
  }
  async queueControl():Promise<QueueControl>{

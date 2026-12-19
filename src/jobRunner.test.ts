@@ -6,7 +6,7 @@ import {JobRunner} from './jobRunner';
 import {JobStore} from './jobStore';
 import {observePipeline,pipelineObservationReport} from './pipelineObservability';
 import {createJob} from './jobs';
-import type {diagnosticReport} from './jobTrace';
+import type {combinedDiagnostics} from './jobTrace';
 import type {ModelManager} from './ml/manager';
 import type {StreamedAudio,openStreamedAudio} from './streamedAudio';
 import {ResourceManager} from './performance/resourceManager';
@@ -16,14 +16,14 @@ import {initialLedger,reserveOperation} from './recoveryManager';
 beforeEach(()=>{globalThis.indexedDB=new IDBFactory()});
 function setup(){
  const fake={active:null as string|null,onProgress:(status:string,percent:number|null)=>{void status;void percent},recover:vi.fn(async(id:string,wasmOnly:boolean)=>{fake.active=id;return {cached:true,backend:wasmOnly?'wasm':'webgpu'}}),prepare:vi.fn(async(id:string)=>{fake.active=id;return {cached:true,backend:'wasm'}}),transcribe:vi.fn(async()=>[{start:3,end:4,text:'текст'}]),diarize:vi.fn(async()=>[{start:0,end:60,speaker:'A'}]),cancel:vi.fn(()=>{})};
- const store=new JobStore(),download=vi.fn(),diagnosticDownload=vi.fn((_report:ReturnType<typeof diagnosticReport>,_filename:string)=>{void _report;void _filename}),decode=vi.fn(async()=>new Float32Array(60*16000));
+ const store=new JobStore(),download=vi.fn(),diagnosticDownload=vi.fn((_report:ReturnType<typeof combinedDiagnostics>,_filename:string)=>{void _report;void _filename}),decode=vi.fn(async()=>new Float32Array(60*16000));
  return {fake,store,download,diagnosticDownload,decode,runner:new JobRunner({store,manager:fake as unknown as ModelManager,decode,download,downloadDiagnostic:diagnosticDownload})};
 }
 async function finished(runner:JobRunner){await vi.waitFor(()=>expect(runner.snapshot().busy).toBe(false))}
 it('persists full ASR before speakers and keeps TXT available when speakers fail',async()=>{
  const {runner,fake,store,download}=setup();await runner.init();await runner.add([new File(['source'],'failure.wav')],{model:'whisper-small',language:'ru',diarize:true});
  const id=runner.snapshot().jobs.at(-1)!.id;
- fake.diarize.mockImplementation(async()=>{const j=(await store.list()).find(j=>j.id===id)!;expect(j.asrComplete).toBe(true);expect(j.segments).toHaveLength(3);runner.export(id,'plain');throw new Error('speaker failed')});
+ fake.diarize.mockImplementation(async()=>{const j=(await store.list()).find(j=>j.id===id)!;expect(j.asrComplete).toBe(true);expect(j.segments).toHaveLength(3);await runner.export(id,'plain');throw new Error('speaker failed')});
  runner.enqueue(id);await finished(runner);
  const j=runner.snapshot().jobs.find(j=>j.id===id)!;expect(j.stage).toBe('partial');expect(j.asrComplete).toBe(true);expect(download).toHaveBeenCalled();
  expect((await new JobStore().list()).find(j=>j.id===id)!.segments).toHaveLength(3);
@@ -242,10 +242,11 @@ it('commits trace of each ASR window and exposes a redacted downloadable diagnos
  ]);
  expect(persisted.trace?.findIndex(e=>e.code==='job-complete')).toBeLessThan(persisted.trace!.findIndex(e=>e.pipelineStage==='export'));
  expect(persisted.trace?.at(-1)).toMatchObject({code:'pipeline-stage',pipelineStage:'export',pipelineState:'requested'});
- runner.exportDiagnostics(id);
+ runner.exportDiagnostics();
  expect(diagnosticDownload).toHaveBeenCalledOnce();
- const [report,filename]=diagnosticDownload.mock.calls[0];
- expect(filename).toMatch(/^iscribe_diagnostics_[0-9a-f]{8}\.json$/);
+ const [combined,filename]=diagnosticDownload.mock.calls[0];
+ const report=combined.recordings[0];
+ expect(filename).toMatch(/^iscribe_diagnostics_[0-9]{17}\.json$/);
  expect(report.job).toMatchObject({asrComplete:true,committedWindows:3});
  expect(report.benchmark).toMatchObject({schema:'iscribe.benchmark.v1',committedCheckpointWindows:3});
  expect(report.activeAsrAttempt).toBeNull();
@@ -310,10 +311,10 @@ it.each([true,false])('commits recovery and lookahead in order (GPU available: %
  const {fake,store}=setup(),wasm=setup().fake;
  const runner=new JobRunner({store,manager:fake as unknown as ModelManager,
   createRecoveryManager:()=>wasm as unknown as ModelManager,
-  decode:async()=>new Float32Array(60*16000),download:()=>{},asrIdleMs:75});
+  decode:async()=>new Float32Array(60*16000),download:()=>{},asrIdleMs:1500});
  fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
  if(!gpuAvailable)fake.recover.mockRejectedValueOnce(new Error('WebGPU unavailable'));
- fake.transcribe.mockImplementationOnce(()=>new Promise(()=>{}))
+ fake.transcribe.mockRejectedValueOnce(Object.assign(new Error('Worker crashed'),{code:'worker-failed'}))
   .mockResolvedValueOnce([{start:3,end:4,text:'следующее'}])
   .mockResolvedValueOnce([{start:3,end:4,text:'последнее'}]);
  let release:(value:{start:number;end:number;text:string}[])=>void=()=>{};
@@ -321,7 +322,7 @@ it.each([true,false])('commits recovery and lookahead in order (GPU available: %
  await runner.init();await runner.add([new File(['a'],'parallel-recovery.wav')],{model:'whisper-small',language:'ru',diarize:false});
  const id=runner.snapshot().jobs.at(-1)!.id;
  runner.enqueue(id);
- await vi.waitFor(()=>{expect(fake.transcribe).toHaveBeenCalledTimes(gpuAvailable?2:1);expect(wasm.transcribe).toHaveBeenCalledOnce()});
+ await vi.waitFor(()=>{expect(fake.transcribe).toHaveBeenCalledTimes(gpuAvailable?3:1);expect(wasm.transcribe).toHaveBeenCalledOnce()});
  expect((await store.get(id,false))?.nextWindow).toBe(0);
  release([{start:3,end:4,text:'восстановлено'}]);
  await finished(runner);
@@ -364,10 +365,10 @@ it('keeps complete TXT when speaker timeline has gaps; exports numeric reasons a
  }});
  expect(partial.speakerSegments?.map(x=>x.speaker)).toEqual(['A','B',undefined]);
  expect(partial.segments).toHaveLength(3);
- runner.export(id,'plain');
+ await runner.export(id,'plain');
  expect(download).toHaveBeenCalled();
- runner.exportDiagnostics(id);
- const report=diagnosticDownload.mock.calls.at(-1)?.[0];
+ runner.exportDiagnostics();
+ const report=diagnosticDownload.mock.calls.at(-1)?.[0].recordings[0];
  expect(report?.speakerAlignment).toMatchObject({invalidTurns:1,uncovered:1,unlabeled:1});
  expect(JSON.stringify(report)).not.toContain('SECRET-SPEAKER');
  expect(JSON.stringify(report)).not.toContain('PRIVATE WORDS');
@@ -1200,7 +1201,7 @@ it('PIPE-13 confirms saved output before download; a failed download permits man
  expect(saved.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'pipeline-stage',pipelineStage:'export',pipelineState:'manual'})]));
  expect(fake.transcribe).toHaveBeenCalledTimes(3);expect(download).toHaveBeenCalledOnce();
  const manual=vi.fn(),resumed=new JobRunner({store:new JobStore(db),manager:fake as unknown as ModelManager,decode,download:manual});
- await resumed.init();resumed.export(id,'plain');expect(manual).toHaveBeenCalledOnce();expect(fake.transcribe).toHaveBeenCalledTimes(3);expect(decode).toHaveBeenCalledOnce();
+ await resumed.init();await resumed.export(id,'plain');expect(manual).toHaveBeenCalledOnce();expect(fake.transcribe).toHaveBeenCalledTimes(3);expect(decode).toHaveBeenCalledOnce();
  expect(resumed.snapshot().jobs[0].stage).toBe('done');
 });
 it('PIPE-13 retains pending output after unconfirmed readback, blocks subsequent dispatch, and reuses committed speaker rows on reload',async()=>{
@@ -1232,7 +1233,7 @@ it('PIPE-13 completes silent audio with an empty-text warning and no empty autom
  await runner.init();await runner.add([new File(['a'],'silence.wav')],{model:'whisper-small',language:'ru',diarize:false});
  const id=runner.snapshot().jobs[0].id;runner.enqueue(id);await finished(runner);
  const saved=(await store.get(id,false))!;expect(saved.stage).toBe('done');expect(saved.finalQuality).toMatchObject({status:'warnings',textSegments:0,issues:expect.arrayContaining(['empty-text'])});
- expect(download).not.toHaveBeenCalled();expect(()=>runner.export(id,'plain')).toThrow('Текст для скачивания отсутствует');
+ expect(download).not.toHaveBeenCalled();await expect(runner.export(id,'plain')).rejects.toThrow('Текст для скачивания отсутствует');
 });
 
 it('PIPE-14 restores cumulative observations from a committed checkpoint without replaying historical events',async()=>{
@@ -1297,7 +1298,7 @@ it('compares identical four PCM windows on both backends without committing text
 });
 
 // Synthetic timings only; this checks transaction order, not hardware speed.
-it('restarts a persistently slow WebGPU session only after saving its checkpoint',async()=>{
+it.each(['medium','max'] as const)('%s restarts a persistently slow WebGPU session only after saving its checkpoint',async mode=>{
  const {runner,fake,store,decode}=setup();
  const {newDecoderTrace,recordDecoderCall}=await import('./performance/decoderTrace');
  const {emptyGpuKernelSample}=await import('./performance/gpuProfile');
@@ -1314,7 +1315,7 @@ it('restarts a persistently slow WebGPU session only after saving its checkpoint
   manager.lastGpuProfile={sample:{...emptyGpuKernelSample(),engine:{encoderCalls:1,encoderMs:100,gpuEncoderOutputs:0,timestampFastCalls:0,decoderCalls:30,decoderMs:30*ms,decoderTrace:trace}}};
   return [{start:3,end:4,text:'window '+window}];
  });
- await runner.init();runner.setPerformanceMode('max');
+ await runner.init();runner.setPerformanceMode(mode);
  await runner.add([new File(['a'],'slow-gpu.wav')],{model:'whisper-small',language:'ru',diarize:false});
  const id=runner.snapshot().jobs.at(-1)!.id;
  manager.restartSlowWebGpu.mockImplementation(async()=>{
@@ -1368,7 +1369,7 @@ it('D-02 never dispatches detached PCM after failed Speakers transfer; explicit 
  runner.enqueue(id);await finished(runner);
  expect(diarize).toHaveBeenCalledOnce();
  expect((await store.get(id,false))!).toMatchObject({stage:'partial',asrComplete:true,nextWindow:3});
- runner.export(id,'plain');expect(download).toHaveBeenCalled();
+ await runner.export(id,'plain');expect(download).toHaveBeenCalled();
  fake.transcribe.mockClear();runner.enqueue(id);await finished(runner);
  expect(fake.transcribe).not.toHaveBeenCalled();
  expect(diarize).toHaveBeenCalledTimes(2);
@@ -1385,8 +1386,8 @@ function overlapFixture(availableMiB:number|null=4096,decodeOverride?:typeof imp
  runner.setPerformanceMode('max');
  return {runner,store,fake,primary,auxiliary,decode,download};
 }
-it('D-03 AUTO overlaps Speakers without manual RAM input after the first durable ASR window and transfers only a bounded copy',async()=>{
- const {runner,store,fake,primary,auxiliary}=overlapFixture(null);
+it.each(['medium','max'] as const)('%s D-03 AUTO overlaps Speakers after the first durable ASR window and transfers only a bounded copy',async mode=>{
+ const {runner,store,fake,primary,auxiliary}=overlapFixture(null);runner.setPerformanceMode(mode);
  await runner.init();await runner.add([new File(['fixture'],'overlap.wav')],{model:'whisper-small',language:'ru',diarize:true});
  const id=runner.snapshot().jobs.at(-1)!.id;
  let finishSpeaker!:()=>void;
@@ -1427,7 +1428,7 @@ it('D-03 falls back once after auxiliary failure without replaying ASR or detach
  // without adding a new manager or replaying committed windows.
  fake.diarize.mockImplementation(async()=>[{start:0,end:60,speaker:'A'}]);
  const original=runner.manager.diarize;
- runner.manager.diarize=async pcm=>{await sequential(pcm);return original.call(runner.manager,pcm)};
+ runner.manager.diarize=async pcm=>{if(!(pcm instanceof Float32Array))throw Error();await sequential(pcm);return original.call(runner.manager,pcm)};
  runner.enqueue(id);await finished(runner);
  const saved=(await store.get(id,false))!;
  expect(fake.transcribe).toHaveBeenCalledTimes(3);expect(auxiliary.diarize).toHaveBeenCalledOnce();expect(sequential).toHaveBeenCalledOnce();
@@ -1478,4 +1479,217 @@ it('D-03 FIX admits Speakers after the actual FFmpeg frame retry and validated P
  expect(saved).toMatchObject({stage:'done',nextWindow:3,fullDecodeRecoveries:1,audioCheck:{status:'passed'},recoveryLedger:{totalRecoveries:1,operations:{'full-decode':{attempts:2,done:true},diarization:{attempts:1,done:true}}}});
  expect(saved.trace).toEqual(expect.arrayContaining([expect.objectContaining({code:'speaker-overlap-decision',overlapReason:'admitted',overlapRecoveryCount:1}),expect.objectContaining({code:'speaker-overlap-join'})]));
  await store.remove(job.id);
+});
+
+it('streams speaker audio after durable ASR and can retry a legacy completed stream without rerunning Whisper',async()=>{
+ const {fake,store,download}=setup();
+ const file=new File(['audio'],'long.mp3');
+ Object.defineProperty(file,'size',{value:150000000});
+ const job=createJob(file,{model:'whisper-small',language:'ru',diarize:true});
+ const length=3997*16000;
+ await store.save({...job,stage:'done',duration:3997,asrComplete:true,nextWindow:160,segments:[{start:3,end:4,text:'saved'}]},file);
+ vi.spyOn(store,'audio').mockResolvedValue(file);
+ const read=vi.fn<StreamedAudio['read']>(async w=>new Float32Array(w.end-w.start));
+ const close=vi.fn();
+ const manager=fake as unknown as ModelManager;
+ const speaker=vi.fn<ModelManager['diarize']>(async audio=>{
+  if(audio instanceof Float32Array)throw Error('unexpected full PCM');
+  expect(audio.length).toBe(length);
+  await audio.read(length-32000,length);
+  return [{start:0,end:10,speaker:'A'}];
+ });
+ manager.diarize=speaker;
+ const runner=new JobRunner({store,manager,download,openStream:async()=>({length,decoderId:1,read,close})});
+ await runner.init();runner.enqueue(job.id);await finished(runner);
+ const saved=await store.get(job.id,false);
+ expect(saved).toMatchObject({stage:'done',nextWindow:160,finalQuality:{speakerState:'complete'},speakerSegments:[{speaker:'A',text:'saved'}]});
+ expect(fake.transcribe).not.toHaveBeenCalled();expect(speaker).toHaveBeenCalledOnce();
+ expect(read).toHaveBeenCalledOnce();expect(close).toHaveBeenCalledOnce();
+});
+
+it('keeps eight out-of-order results across cancellation and retries the failed WASM window on GPU after reload',async()=>{
+ const {fake,store}=setup(),wasm=setup().fake;
+ const fault=Object.assign(new Error('Worker crashed'),{code:'worker-failed'});
+ const options={store,manager:fake as unknown as ModelManager,createRecoveryManager:()=>wasm as unknown as ModelManager,
+  decode:async()=>new Float32Array(255*16000),download:()=>{}};
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
+ fake.transcribe.mockRejectedValueOnce(fault);
+ let index=1;
+ fake.transcribe.mockImplementation(async()=>[{start:3,end:4,text:String(++index)}]);
+ wasm.transcribe.mockImplementationOnce(()=>new Promise(()=>{}));
+ const runner=new JobRunner(options);
+ await runner.init();await runner.add([new File(['a'],'resume.wav')],{model:'whisper-small',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ const live:unknown[]=[];
+ const unsubscribe=runner.subscribe(()=>live.push(runner.snapshot().activeWindows));
+ runner.enqueue(id);
+ await vi.waitFor(async()=>expect((await store.get(id,false))?.asrQueue?.[8]?.result).toBeDefined(),{timeout:4000});
+ expect(fake.transcribe).toHaveBeenCalledTimes(9);
+ expect(live).toContainEqual({wasm:1,webgpu:6});
+ expect(runner.snapshot().activeWindows).toEqual({wasm:1});
+ runner.cancel();await finished(runner);unsubscribe();
+ expect(runner.snapshot().activeWindows).toBeUndefined();
+ expect((await store.get(id,false))?.nextWindow).toBe(0);
+ fake.transcribe.mockResolvedValueOnce([{start:3,end:4,text:'1'}]);
+ const resumed=new JobRunner(options);await resumed.init();resumed.enqueue(id);await finished(resumed);
+ const saved=(await store.get(id,false))!;
+ expect(saved.segments.map(x=>x.text)).toEqual(Array.from({length:10},(_,i)=>String(i+1)));
+ expect(saved.nextWindow).toBe(10);expect(saved.asrQueue).toBeUndefined();
+ expect(fake.transcribe).toHaveBeenCalledTimes(11);
+ expect(wasm.transcribe).toHaveBeenCalledOnce();
+});
+
+it('marks a four-attempt gap in stream exports and fills just that window on explicit retry',async()=>{
+ const {fake,store,download}=setup(),wasm=setup().fake;
+ const file=new File(['a'],'long.mp3');
+ Object.defineProperty(file,'size',{value:150000000});
+ vi.spyOn(store,'audio').mockResolvedValue(file);
+ const read=vi.fn<StreamedAudio['read']>(async w=>new Float32Array(w.end-w.start).fill(w.start/400000));
+ const options={store,manager:fake as unknown as ModelManager,createRecoveryManager:()=>wasm as unknown as ModelManager,download,
+  openStream:async()=>({length:110*16000,decoderId:1,read,close:()=>{}})};
+ const attempts:string[]=[];
+ let broken=true;
+ function recognize(backend:string){
+  return async(pcm:Float32Array)=>{
+   const n=pcm[0]+1;
+   if(n===2){
+    attempts.push(backend);
+    if(broken)throw Object.assign(new Error('Worker crashed'),{code:'worker-failed'});
+   }
+   return [{start:3,end:4,text:'part'+n}];
+  };
+ }
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
+ (fake as unknown as ModelManager).transcribe=recognize('gpu');
+ (wasm as unknown as ModelManager).transcribe=recognize('wasm');
+ const runner=new JobRunner(options);
+ await runner.init();await runner.add([file],{model:'whisper-small',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs.at(-1)!.id;runner.enqueue(id);await finished(runner);
+ expect(attempts).toEqual(['gpu','wasm','gpu','wasm']);
+ expect((await store.get(id,false))?.stage).toBe('partial');
+ await runner.export(id,'plain');expect(download.mock.calls.at(-1)?.[0]).toMatch(/part1[\s\S]*Пропуск[\s\S]*part3[\s\S]*part4[\s\S]*part5/);
+ broken=false;read.mockClear();
+ const resumed=new JobRunner(options);await resumed.init();resumed.enqueue(id);await finished(resumed);
+ expect(read.mock.calls.map(c=>c[0].start)).toEqual([400000]);
+ const saved=(await store.get(id,false))!;
+ expect(saved.segments.map(x=>x.text)).toEqual(['part1','part2','part3','part4','part5']);
+ expect(saved.stage).toBe('done');expect(saved.asrQueue).toBeUndefined();
+});
+
+it.each(['whisper-base','whisper-small'] as const)('streams %s to a CPU speaker worker alongside WebGPU with one shared decoder',async model=>{
+ const {store,fake,primary,download}=overlapFixture();
+ let readers=0,peak=0,opens=0;
+ const read=vi.fn<StreamedAudio['read']>(async w=>{
+  readers++;peak=Math.max(peak,readers);
+  await new Promise(resolve=>setTimeout(resolve,2));readers--;
+  return new Float32Array(w.end-w.start);
+ });
+ let resume!:()=>void;
+ const second=new Promise<void>(resolve=>{resume=resolve});
+ const auxiliary={speakersCached:async()=>({segmentation:true,embedding:true}),cancel:vi.fn(),
+  diarize:vi.fn<ModelManager['diarize']>(async source=>{
+   if(source instanceof Float32Array)throw Error('full PCM');
+   await source.read(0,480000);
+   await second;
+   await source.read(480000,960000);
+   return [{start:0,end:60,speaker:'A'}];
+  })};
+ fake.transcribe.mockImplementation(async()=>{
+  if(fake.transcribe.mock.calls.length===2){expect(auxiliary.diarize).toHaveBeenCalledOnce();resume()}
+  return [{start:3,end:4,text:'текст'}];
+ });
+ const runner=new JobRunner({store,manager:primary as unknown as ModelManager,download,decoderPreference:'ffmpeg',
+  openStream:async()=>({length:960000,decoderId:++opens,read,close:()=>{}}),streamRotateWindows:2,
+  speakerOverlap:{enabled:true,availableMiB:null,deviceMemoryGiB:8,logicalProcessors:8,createManager:()=>auxiliary as unknown as ModelManager}});
+ await runner.init();await runner.add([new File(['fixture'],'short.mp3')],{model,language:'ru',diarize:true,clustering:'rust'});
+ const id=runner.snapshot().jobs.at(-1)!.id;
+ runner.enqueue(id);await finished(runner);
+ const job=await store.get(id,false);
+ expect(job).toMatchObject({stage:'done',decoderIdentity:{route:'windowed'},nextWindow:3,finalQuality:{speakerState:'complete'}});
+ expect(job?.trace).toContainEqual(expect.objectContaining({code:'speaker-overlap-join'}));
+ expect(auxiliary.diarize).toHaveBeenCalledWith(expect.objectContaining({length:960000,read:expect.any(Function)}),'rust');
+ expect(primary.diarize).not.toHaveBeenCalled();expect(auxiliary).toMatchObject({forceSingleWasmThread:true});
+ expect(peak).toBe(1);expect(opens).toBe(2);expect(read).toHaveBeenCalledTimes(5);
+});
+
+it('resumes an old full decoder job through streaming without replacing committed text',async()=>{
+ const {store,fake,download}=setup();
+ const file=new File(['fixture'],'old.wav');
+ const job=createJob(file,{model:'whisper-base',language:'ru',diarize:false});
+ await store.save({...job,decoderIdentity:decoderIdentity('ffmpeg','full'),nextWindow:1,duration:60,stage:'interrupted',segments:[{start:1,end:3,text:'saved'}]},file);
+ const read=vi.fn<StreamedAudio['read']>(async w=>new Float32Array(w.end-w.start));
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,download,openStream:async()=>({length:960000,decoderId:1,read,close:()=>{}})});
+ await runner.init();runner.enqueue(job.id);await finished(runner);
+ const saved=await store.get(job.id,false);
+ expect(saved).toMatchObject({stage:'done',nextWindow:3,decoderIdentity:decoderIdentity('ffmpeg','windowed')});
+ expect(saved?.segments[0].text).toBe('saved');
+ expect(read.mock.calls[0][0].start).toBe(25*16000);
+});
+
+it('freezes the unified log across a reload while transcription continues, then resumes without backfill',async()=>{
+ const {runner,store,diagnosticDownload,fake,decode,download}=setup();
+ await runner.init();
+ const params={model:'whisper-base' as const,language:'ru' as const,diarize:false};
+ await runner.add(['first','second','third','fourth'].map(name=>new File(['fixture'],name+'.wav')),params);
+ const [first,second,third,fourth]=runner.snapshot().jobs;
+ expect(runner.snapshot().logging).toBe(true);
+ runner.enqueue(first.id);await finished(runner);
+ runner.enqueue(second.id);await finished(runner);
+ await runner.setLogging(false);
+ runner.exportDiagnostics();
+ const before=diagnosticDownload.mock.calls.at(-1)![0];
+ expect(before.recordings).toHaveLength(2);
+ expect(before.events.filter(e=>e.code==='job-start').map(e=>e.recording)).toEqual([1,2]);
+ expect(before.events.every((e,i)=>!i||before.events[i-1].at<=e.at)).toBe(true);
+ expect(JSON.stringify(before)).not.toContain('first.wav');
+ const restored=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download,downloadDiagnostic:diagnosticDownload});
+ await restored.init();
+ expect(restored.snapshot().logging).toBe(false);
+ restored.enqueue(third.id);await finished(restored);
+ const skipped=await store.get(third.id,false);
+ expect(skipped?.asrComplete).toBe(true);expect(skipped?.trace).toBeUndefined();expect(skipped?.benchmark).toBeUndefined();
+ restored.exportDiagnostics();
+ expect(diagnosticDownload.mock.calls.at(-1)![0].events).toEqual(before.events);
+ await restored.setLogging(true);
+ restored.enqueue(fourth.id);await finished(restored);
+ restored.exportDiagnostics();
+ const after=diagnosticDownload.mock.calls.at(-1)![0];
+ expect(after.recordings).toHaveLength(3);
+ expect(after.events.filter(e=>e.code==='job-start').map(e=>e.recording)).toEqual([1,2,3]);
+});
+
+it('restarts preempted streaming Speakers before the next regular WebGPU window',async()=>{
+ const {store,fake,primary,download}=overlapFixture();
+ const wasm=setup().fake;
+ let rejectSpeakers!: (error:Error)=>void;
+ let wasmRunning=false;
+ const auxiliary={speakersCached:async()=>({segmentation:true,embedding:true}),cancel:vi.fn(()=>rejectSpeakers(new Error('preempted'))),
+  diarize:vi.fn<ModelManager['diarize']>()};
+ auxiliary.diarize.mockImplementationOnce(()=>new Promise((_,reject)=>{rejectSpeakers=reject}));
+ let resumedAt=0;
+ auxiliary.diarize.mockImplementationOnce(async source=>{
+  expect(wasmRunning).toBe(false);
+  resumedAt=runner.snapshot().jobs[0].nextWindow;
+  expect(source instanceof Float32Array).toBe(false);
+  return [{start:0,end:230,speaker:'A'}];
+ });
+ const {WorkerStalledError}=await import('./ml/activityWatchdog');
+ fake.transcribe.mockResolvedValueOnce([{start:3,end:4,text:'текст'}]).mockRejectedValueOnce(new WorkerStalledError());
+ fake.recover.mockImplementation(async(id,wasmOnly)=>{fake.active=id;return {cached:true,backend:wasmOnly?'wasm':'webgpu'}});
+ wasm.prepare.mockImplementation(async id=>{wasm.active=id;return {cached:true,backend:'wasm'}});
+ wasm.transcribe.mockImplementation(async()=>{wasmRunning=true;try{return [{start:3,end:4,text:'текст'}]}finally{wasmRunning=false}});
+ const runner=new JobRunner({store,manager:primary as unknown as ModelManager,download,createRecoveryManager:()=>wasm as unknown as ModelManager,
+  openStream:async()=>({length:230*16000,decoderId:1,read:async w=>new Float32Array(w.end-w.start),close:()=>{}}),
+  speakerOverlap:{enabled:true,availableMiB:null,deviceMemoryGiB:8,logicalProcessors:8,createManager:()=>auxiliary as unknown as ModelManager}});
+ await runner.init();await runner.add([new File(['fixture'],'meeting.mp3')],{model:'whisper-small',language:'ru',diarize:true});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);await finished(runner);
+ const saved=await store.get(id,false);
+ expect(resumedAt).toBeLessThan(5);
+ const speakerStarts=saved?.trace?.filter(event=>event.code==='speaker-overlap-start')??[];
+ const nextDispatch=saved?.trace?.findIndex(event=>event.code==='window-dispatch'&&event.window===resumedAt+1)??-1;
+ expect(nextDispatch).toBeGreaterThan(saved?.trace?.indexOf(speakerStarts[1])??-1);
+ expect(auxiliary.diarize).toHaveBeenCalledTimes(2);
+ expect(primary.diarize).not.toHaveBeenCalled();
+ expect(saved).toMatchObject({stage:'done',asrComplete:true,recoveryLedger:{operations:{diarization:{attempts:1,done:true}}}});
 });

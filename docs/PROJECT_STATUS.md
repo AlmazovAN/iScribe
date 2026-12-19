@@ -1,5 +1,39 @@
 # iScribe — project status (2026-11-25)
 
+Every audio row now displays its current list number, language, model and known backend. Queue controls are in the audio heading. The Whisper and Time codes rows both report percentages.
+
+The Whisper counter always tracks the contiguous saved prefix. The window row shows each active ASR backend and its one-based window number only while inference is in progress. Deferred speaker work includes a reason when admission is denied or processing stops.
+
+Decoder traces include time to the first ONNX decoder call, its elapsed time, and input/output KV tensor placement grouped by self- and cross-attention. Failed attempts can retain the latest worker snapshot.
+
+WebGPU attempts now have a 70-second elapsed deadline in addition to the 60-second foreground budget. When an ASR failure interrupts background speakers, they can restart once when the recovery queue clears, WebGPU is ready, and resource policy permits it.
+
+TXT export uses the earliest valid date from the filename, media tags or File.lastModified. The export name starts with an ISO date and a recording title.
+
+The active Whisper window row keeps its place between inference calls and displays a dash during handoff.
+
+## Short Whisper tail and worker recovery
+
+When seek recovery starts less than two seconds from the end of a window, it includes two seconds of left audio context. The accepted timestamp remains the boundary for new output. Model preparation during worker recovery shows a reinitialization status and logs verified cache state and HTTP request count.
+
+## Whisper seek recovery
+
+The browser build patches the pinned Transformers.js Whisper seek loop. A zero, out-of-range or repeated tiny advance switches the uncommitted suffix to overlapping 12-second feature slices. Numeric seek positions are included in decoder diagnostics.
+
+## Unified diagnostics
+
+The diagnostics switch defaults to on. One iscribe.diagnostics.v2 download contains chronological events linked to recording summaries by export-local numbers. Paused downloads use an IndexedDB snapshot. Operational transcript checkpoints remain independent.
+
+## Unified streaming and CPU speakers
+
+The application uses windowed audio for every input up to 512 MiB. Full PCM decoders are excluded from application routing and retained for test fixtures. Base and Small on WebGPU can start CPU diarization after the first durable window. ASR reads and planned rotations have priority over new speaker reads on one shared decoder. Speaker processing holds one 30-second source block and performs global clustering. Prefetch starts at two windows on WebGPU-capable devices reporting at least 8 GiB and can expand to four after sustained waits. The Google Drive / Colab demo and assets were removed.
+
+## Whisper Base optimization parity
+
+Base now shares Small’s WebGPU optimizations in Medium and Max. The worker requests GPU-resident encoder output, uses the fast timestamp processor and skips inner chunking for windows up to 30 seconds. Both models qualify for guarded speaker overlap on full PCM. Streaming speakers still run after ASR. Model files, precision, recovery and checkpoint formats are unchanged.
+
+Medium remains the default and now shares the existing Max WebGPU pipeline, including timestamp acceleration, prefetch and speaker overlap eligibility. Saved selections and both recovery steps are preserved.
+
 ## Experimental Rust/WASM speaker clustering (2026-12-19)
 
 - Model panel: **Кластеризация: JS / RUST**, default JS for new sessions and old jobs. The chosen backend is captured at enqueue, including the independent overlap worker. An explicit retry may change only clustering until final output or immutable word assignments are committed.
@@ -324,3 +358,17 @@ Time codes показывает сохранённые фрагменты и о�
 ## Параллельное восстановление окна Whisper
 
 WebGPU имеет минутный предел активной вкладки на окно. При переходе окна на WASM отдельный Worker восстанавливает его, пока WebGPU обрабатывает одно следующее окно. Готовый результат применяется только после сохранения предыдущего окна.
+
+### Local MP3 recovery
+Both FFmpeg workers can index untagged MPEG-1 Layer III streams, join independently decodable runs and omit an incomplete trailing frame without modifying the source. The streaming worker reads bounded slices with preroll and renews its WASM instance after 32 reads. A WASM trap allows one fresh-instance retry. Strict decoding and exact window length checks remain enabled.
+
+### Streaming speaker assignment
+When requested, streaming jobs now run one global Pyannote and WeSpeaker pass after the ASR checkpoint. The speaker worker requests at most 30 seconds per message via a dedicated MessageChannel. The pinned engine patch awaits segmentation and embedding slices, keeping the full recording out of the PCM buffer. Existing completed streams with speakers requested and no speaker rows can run only the speaker pass. The WebGPU timeout message now distinguishes the 60-second foreground budget from idle detection.
+
+### Local ASR recovery queue and Whisper Base
+The normal WebGPU path now hands transient failures to a bounded recovery queue. One WASM worker handles the current window while the main worker can process eight future windows. Each completed window is saved independently. The append-only transcript advances in order. The new optional job field requires no IndexedDB version change. Legacy jobs retain the original decoder, model and committed prefix.
+
+The new-job picker and cache probes use multilingual Whisper Base in place of Tiny. Small remains the default. The engine already defines Base, so its backend and dtype configuration is unchanged. Existing Tiny jobs can still address their original repository.
+
+### Whisper Base download
+Selecting uncached Base in an idle tab starts preparation immediately. Manual preparation waits for the processing lock and can be cancelled. Transient GET failures for Base on Hugging Face allow one additional request. The existing profile checks still determine cache readiness.

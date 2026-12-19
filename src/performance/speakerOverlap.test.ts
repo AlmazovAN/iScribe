@@ -34,9 +34,9 @@ it('D-03 AUTO stops after two comparable slower windows, not after a single spik
  expect(new SpeakerOverlapGuard(null).observe(slow)).toBe(false);
 });
 
-it('D-03 FIX distinguishes validated frame recovery from inference recovery or unverified PCM',()=>{
+it.each(['whisper-small','whisper-base'] as const)('%s D-03 FIX distinguishes validated frame recovery from inference recovery or unverified PCM',model=>{
  const job:Parameters<typeof overlapJobBlock>[0]={
-  params:{model:'whisper-small',language:'ru',diarize:true},
+  params:{model,language:'ru',diarize:true},
   decoderIdentity:decoderIdentity('ffmpeg','full'),
   fullDecodeRecoveries:1,fullFrameRecoveryExpectedSamples:960000,
   audioCheck:{status:'passed',checkedAt:1,report:{pcmSamples:960000,durationSeconds:60,windowCount:3,quietWindows:0,nearClippedWindows:0,peakAbsolute:0}},

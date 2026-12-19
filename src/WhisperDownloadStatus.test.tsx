@@ -17,3 +17,9 @@ it('distinguishes running model from verified disk cache',()=>{
  const html=renderToStaticMarkup(<WhisperDownloadStatus name="Whisper Small" cached={false} active download={{phase:'ready',cachedAfter:false}}/>);
  expect(html).toContain('Готова к работе · кэш не подтверждён');
 });
+
+it('labels worker recovery from cached files as ONNX reinitialization',()=>{
+ const html=renderToStaticMarkup(<WhisperDownloadStatus name="Whisper Small" cached active={false} download={{phase:'initializing',cachedBefore:true,httpRequests:0,recovery:true}}/>);
+ expect(html).toContain('Восстановление воркера · переинициализация');
+ expect(html).toContain('Создаём новую ONNX-сессию');
+});

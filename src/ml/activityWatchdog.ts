@@ -3,6 +3,7 @@
 // that a worker is stuck. Heartbeats must represent actual model progress.
 export const DEFAULT_ASR_IDLE_MS=5*60*1000;
 export const WEBGPU_WINDOW_LIMIT_MS=60*1000;
+export const WEBGPU_WINDOW_WALL_LIMIT_MS=70*1000;
 export const DEFAULT_STREAM_DECODE_IDLE_MS=2*60*1000;
 export const DEFAULT_STREAM_RESAMPLE_IDLE_MS=2*60*1000;
 export const DEFAULT_STREAM_PCM_IDLE_MS=30*1000;
@@ -11,7 +12,7 @@ export type StreamWatchdogStage='open'|'decode'|'resample'|'pcm-check';
 export const MAX_ASR_WINDOW_SAMPLES=30*16000;
 export class WorkerStalledError extends Error{
  readonly code='worker-failed';
- constructor(){super('ASR Worker не отвечает слишком долго при активной вкладке. Попытка восстановить текущее окно.');this.name='WorkerStalledError'}
+ constructor(limitMs?:number){super(limitMs===WEBGPU_WINDOW_WALL_LIMIT_MS?'WebGPU не завершил окно за 70 секунд. Повторяем это окно.':limitMs===WEBGPU_WINDOW_LIMIT_MS?'WebGPU не завершил окно за 60 секунд активного времени. Повторяем это окно.':'ASR Worker не отвечает слишком долго при активной вкладке. Попытка восстановить текущее окно.');this.name='WorkerStalledError'}
 }
 export class WorkerDisposalError extends Error{
  readonly code='worker-disposal-failed';
@@ -28,6 +29,7 @@ type Visibility=Pick<Document,'visibilityState'|'addEventListener'|'removeEventL
 export interface WatchdogOptions{
  timeoutMs?:number;
  foregroundLimitMs?:number;
+ wallLimitMs?:number;
  pollMs?:number;
  signal?:AbortSignal;
  visibility?:Visibility|null;
@@ -37,12 +39,14 @@ export interface WatchdogOptions{
 export function withActivityWatchdog<T>(work:(heartbeat:()=>void,beginStage:(timeoutMs:number)=>void)=>Promise<T>,options:WatchdogOptions):Promise<T>{
  let timeoutMs=options.timeoutMs??DEFAULT_ASR_IDLE_MS;
  const foregroundLimitMs=options.foregroundLimitMs??Infinity;
+ const wallLimitMs=options.wallLimitMs??Infinity;
  const pollMs=options.pollMs??1000;
- if(!Number.isFinite(timeoutMs)||timeoutMs<=0||!(foregroundLimitMs>0)||!Number.isFinite(pollMs)||pollMs<=0)
+ if(!Number.isFinite(timeoutMs)||timeoutMs<=0||!(foregroundLimitMs>0)||!(wallLimitMs>0)||!Number.isFinite(pollMs)||pollMs<=0)
   return Promise.reject(new Error('Некорректные настройки watchdog.'));
  const visible=options.visibility===undefined?(typeof document==='undefined'?null:document):options.visibility;
  return new Promise<T>((resolve,reject)=>{
-  let finished=false,active=visible?.visibilityState!=='hidden',last=Date.now(),idleMs=0,foregroundMs=0;
+  const started=Date.now();
+  let finished=false,active=visible?.visibilityState!=='hidden',last=started,idleMs=0,foregroundMs=0;
   const timer:{id?:ReturnType<typeof setInterval>}={};
   const cleanup=()=>{
    if(timer.id!==undefined)clearInterval(timer.id);
@@ -58,11 +62,12 @@ export function withActivityWatchdog<T>(work:(heartbeat:()=>void,beginStage:(tim
    const now=Date.now();
    if(active){const elapsed=Math.max(0,now-last);idleMs+=elapsed;foregroundMs+=elapsed}
    last=now;
-   if(active&&(idleMs>=timeoutMs||foregroundMs>=foregroundLimitMs)){
+   const wallExpired=now-started>=wallLimitMs;
+   if(wallExpired||active&&(idleMs>=timeoutMs||foregroundMs>=foregroundLimitMs)){
     // Terminate the old worker BEFORE the caller retries. Any late result
     // from the disposed EngineClient cannot be treated as a checkpoint.
     try{options.onTimeout()}catch{settle(new WorkerDisposalError());return}
-    settle(options.timeoutError?.()??new WorkerStalledError());
+    settle(options.timeoutError?.()??new WorkerStalledError(foregroundMs>=foregroundLimitMs?foregroundLimitMs:wallExpired?wallLimitMs:undefined));
    }
   };
   const onVisibility=()=>{

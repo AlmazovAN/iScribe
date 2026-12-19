@@ -34,6 +34,7 @@ self.onmessage=async({data:{file,coreURL,wasmURL,wasmBlob,maxSamples,frameRecove
   core.setLogger(errors.observe);
   const fs=core.FS,workerfs=fs.filesystems?.WORKERFS;
   if(!workerfs){self.postMessage({kind:'error',code:'workerfs'});return;}
+  file=globalThis.indexRawMp3(file)?.clean??file;
   fs.mkdir('/source');fs.mount(workerfs,{blobs:[{name:'input',data:file}]},'/source');
   // One extra second allows the caller to distinguish too-long audio
   // from a valid one-hour recording. Never silently truncate.

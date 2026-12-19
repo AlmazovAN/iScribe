@@ -88,3 +88,56 @@ test('DEC-04 FFmpeg seeks directly to window 41 and reads recovery subwindows',a
  expect(report.first).toBeCloseTo(485/32768,6);expect(report.last).toBeCloseTo(514/32768,6);
  expect(report.maxDifference).toBeLessThan(0.00001);
 });
+
+test('short WAV uses real windowed FFmpeg shared by simulated ASR and streaming speaker requests',async({page})=>{
+ await page.goto('/tests/e2e/harness.html');
+ const report=await page.evaluate(async()=>{
+  const {JobRunner}=await import('/src/jobRunner.ts');
+  const {FixtureManager}=await import('/tests/e2e/mockRuntime.ts');
+  const {serveSpeakerSource,speakerReader}=await import('/src/ml/speakerStream.ts');
+  const rate=16000,frames=66*rate,bytes=frames*2;
+  const wav=new ArrayBuffer(44+bytes),v=new DataView(wav);
+  const tag=(at,value)=>{for(let i=0;i<value.length;i++)v.setUint8(at+i,value.charCodeAt(i))};
+  tag(0,'RIFF');v.setUint32(4,36+bytes,true);tag(8,'WAVE');tag(12,'fmt ');
+  v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);
+  v.setUint16(32,2,true);v.setUint16(34,16,true);tag(36,'data');v.setUint32(40,bytes,true);
+  for(let i=0;i<frames;i++)v.setInt16(44+i*2,((i*97)%20011)-10000,true);
+  const manager=new FixtureManager(),aux=new FixtureManager();
+  manager.capabilities={active:'webgpu'};
+  let concurrent=false,reads=0,active=false,calls=0,signalSecond,signalRead;
+  const second=new Promise(resolve=>{signalSecond=resolve});
+  const firstRead=new Promise(resolve=>{signalRead=resolve});
+  const original=manager.transcribe.bind(manager);
+  manager.transcribe=async(...args)=>{
+   active=true;
+   try{
+    if(++calls===2){signalSecond();await Promise.race([firstRead,new Promise(resolve=>setTimeout(resolve,5000))])}
+    return await original(...args);
+   }finally{active=false}
+  };
+  aux.diarize=async source=>{
+   await second;
+   const channel=new MessageChannel();
+   const close=serveSpeakerSource(channel.port1,source,()=>channel.port2.close());
+   try{
+    const audio=speakerReader(channel.port2,source.length);
+    for(let i=0;i<2;i++)for(let start=0;start<frames;start+=rate*30){
+     const pcm=await audio.subarray(start,Math.min(frames,start+rate*30));
+     if(pcm[0]!==v.getInt16(44+start*2,true)/32768)throw Error('wrong PCM');
+     reads++;concurrent||=active;signalRead();
+    }
+    return [{start:0,end:66,speaker:'A'}];
+   }finally{close();channel.port2.close()}
+  };
+  const runner=new JobRunner({manager,decoderPreference:'ffmpeg',checkpointArtifacts:true,download:()=>{},
+   speakerOverlap:{enabled:true,availableMiB:null,deviceMemoryGiB:8,logicalProcessors:8,createManager:()=>aux}});
+  await runner.init();await runner.add([new File([wav],'small.wav')],{model:'whisper-base',language:'ru',diarize:true});
+  const id=runner.snapshot().jobs[0].id;
+  runner.enqueue(id);
+  await new Promise(resolve=>{const off=runner.subscribe(()=>{if(!runner.snapshot().busy){off();resolve()}})});
+  const job=runner.snapshot().jobs[0];
+  return {stage:job.stage,error:job.error,route:job.decoderIdentity?.route,windows:job.nextWindow,reads,concurrent,joined:job.trace.some(e=>e.code==='speaker-overlap-join')};
+ });
+ expect(report).toMatchObject({stage:'done',route:'windowed',windows:3,reads:6,concurrent:true,joined:true});
+});

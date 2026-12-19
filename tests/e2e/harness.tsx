@@ -1,3 +1,4 @@
+import {openStreamedAudio} from '../../src/streamedAudio';
 import {createRoot} from 'react-dom/client';
 import {App} from '../../src/App';
 import {JobRunner} from '../../src/jobRunner';
@@ -7,5 +8,9 @@ import type {ModelManager} from '../../src/ml/manager';
 // Playwright runs the real React UI, IndexedDB, Cache API and TXT downloads;
 // only Whisper/diarization and expensive audio decoding are deterministic fakes.
 createRoot(document.getElementById('root')!).render(
- <App createRunner={()=>new JobRunner({manager:new FixtureManager() as unknown as ModelManager,decode:fixtureDecode})}/>
+ <App createRunner={()=>new JobRunner({manager:new FixtureManager() as unknown as ModelManager,openStream:async(file,signal)=>{
+  if(file.name==='streamed-silence.wav')return openStreamedAudio(file,signal);
+  const pcm=await fixtureDecode(file,signal);
+  return {length:pcm.length,decoderId:1,read:async w=>pcm.slice(w.start,w.end),close:()=>{}};
+ }})}/>
 );

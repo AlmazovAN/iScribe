@@ -1,7 +1,7 @@
 import {collectDeviceHints,type DeviceHints} from './profiler';
 import {AdaptivePrefetch} from './adaptivePrefetch';
 import {DEFAULT_PERFORMANCE_MODE} from './profiles';
-import {resolveResourcePolicy} from './resourcePolicy';
+import {executionProfile,resolveResourcePolicy} from './resourcePolicy';
 import {isPerformanceMode,type PerformanceMode,type ResourcePolicy} from './types';
 export const RESOURCE_MODE_KEY='iscribe:performance-mode:v1';
 type ModeStorage=Pick<Storage,'getItem'|'setItem'>;
@@ -13,10 +13,10 @@ export class ResourceManager{
  private cap:PerformanceMode='max';
  private hints:DeviceHints;
  private readonly adaptive=new AdaptivePrefetch();
- private maxTrial:'observe'|'expanded'|'locked-one'='observe';
+ private maxTrial:'observe'|'expanded'|'locked-one'|'locked-two'='observe';
  private misses=0;
  private resetTrial(){this.maxTrial='observe';this.misses=0}
- private canTrial(){const m=this.hints.deviceMemoryGiB;return this.mode==='max'&&this.cap==='max'&&m!==null&&Number.isFinite(m)&&m>=8&&m<16&&this.hints.webGpuApi===true}
+ private canTrial(){const m=this.hints.deviceMemoryGiB;return executionProfile(this.mode)==='max'&&this.cap==='max'&&m!==null&&Number.isFinite(m)&&m>=8&&this.hints.webGpuApi===true}
  constructor(private readonly storage:ModeStorage|null=browserStorage(),hints:DeviceHints=collectDeviceHints()){
   this.hints=hints;
   try{const saved=storage?.getItem(RESOURCE_MODE_KEY);if(isPerformanceMode(saved))this.mode=saved}catch{/* Storage optional. */}
@@ -38,14 +38,14 @@ export class ResourceManager{
    if(this.misses>=3){this.maxTrial='expanded';this.misses=0}
   }else if(this.canTrial()&&this.maxTrial==='expanded'){
    this.misses=!ready&&Number.isFinite(waitMs)&&waitMs>=100?this.misses+1:0;
-   if(this.misses>=3){this.maxTrial='locked-one';this.misses=0}
+   if(this.misses>=3){this.maxTrial='locked-two';this.misses=0}
   }
-  this.adaptive.observe(resolveResourcePolicy(this.mode,this.hints,this.cap).targetPrefetchWindows,ready,waitMs);
+  if(!this.canTrial())this.adaptive.observe(resolveResourcePolicy(this.mode,this.hints,this.cap).targetPrefetchWindows,ready,waitMs);
  }
  policy():ResourcePolicy{
   const base=resolveResourcePolicy(this.mode,this.hints,this.cap);
-  const expanded=this.canTrial()&&this.maxTrial==='expanded'&&base.targetPrefetchWindows===1;
-  const target=expanded?2:this.adaptive.target(base.targetPrefetchWindows);
+  const expanded=this.canTrial()&&this.maxTrial==='expanded';
+  const target=expanded?4:this.canTrial()?2:this.adaptive.target(base.targetPrefetchWindows);
   return {...base,targetPrefetchWindows:target,maxPrefetchTrial:this.maxTrial,prefetchAdaptation:this.adaptive.snapshot(),
    reasons:expanded?[...base.reasons,'prefetch-max-trial']:target!==base.targetPrefetchWindows?[...base.reasons,'prefetch-adaptive']:base.reasons};
  }

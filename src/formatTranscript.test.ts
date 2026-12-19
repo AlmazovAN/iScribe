@@ -14,11 +14,16 @@ it('does not invent speaker IDs and respects both switches',()=>{
 });
 it('rejects invalid timestamps and bounds',()=>{expect(()=>formatTime(-1)).toThrow();expect(()=>formatTime(Infinity)).toThrow();expect(()=>formatTranscript([{start:2,end:1,text:'x'}],{timestamps:true,diarize:true})).toThrow()});
 it('exports UTF-8 BOM and Cyrillic without loss and a Windows-safe filename',async()=>{
- const blob=transcriptBlob('Привет\r\n');const bytes=new Uint8Array(await blob.arrayBuffer());expect([...bytes.slice(0,3)]).toEqual([239,187,191]);expect(new TextDecoder().decode(bytes)).toBe('Привет\r\n');expect(transcriptFilename('Запись: встречи.mp3')).toBe('Запись_ встречи_iscribe.txt');
+ const blob=transcriptBlob('Привет\r\n');const bytes=new Uint8Array(await blob.arrayBuffer());expect([...bytes.slice(0,3)]).toEqual([239,187,191]);expect(new TextDecoder().decode(bytes)).toBe('Привет\r\n');expect(transcriptFilename('Запись совещания 85 Дым КорниКолос ДКН стат.mp3','2026-12-18')).toBe('2026-12-18 Запись 85 Дым КорниКолос ДКН стат.txt');
 });
 
 it('PIPE-13 provides plain recovery text in source order without invalid timestamps',()=>{
  const rows=[{start:NaN,end:1,text:'Первый'},{start:0,end:-1,text:'Второй'}];
  expect(formatRecoveryText(rows)).toBe('Первый\r\nВторой\r\n');
  expect(()=>formatTranscript(rows,{timestamps:true,diarize:false})).toThrow();
+});
+
+it('avoids duplicating a date prefix and flags incomplete exports',()=>{
+ expect(transcriptFilename('2026-11-09 Запись 2 Мень Гор регул АКБ Рад.m4a','2026-11-09')).toBe('2026-11-09 Запись 2 Мень Гор регул АКБ Рад.txt');
+ expect(transcriptFilename('Запись 2.wav','2026-11-09',true)).toBe('2026-11-09 Запись 2_partial.txt');
 });

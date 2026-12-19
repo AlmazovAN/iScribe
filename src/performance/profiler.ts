@@ -1,6 +1,6 @@
 import type {GpuProfileSummary} from './gpuProfile';
 import {computeMetricKeys} from './computePolicy';
-import {summarizeDecoderTrace} from './decoderTrace';
+import {summarizeDecoderTrace,DECODER_WINDOW_LIMIT} from './decoderTrace';
 // Privacy-safe observations only. Never probe models, allocate GPU devices,
  // or change execution policy from the profiler.
 export const perfTimingKeys=['streamOpen','fullAudioPreparation','streamDecode','streamResample','metadataPersistence','pcmCopy','betweenAsrAttempts','workerRecovery','speakerPass','prefetchWait','asrHostDispatch'] as const;
@@ -74,7 +74,7 @@ export function performanceReport(profile:PerformanceProfile|undefined){
    gpuKernelEvents:profile.gpuProfile&&profile.gpuProfile.events>0?profile.gpuProfile.events:null,
    gpuKernelProfile:profile.gpuProfile?{requestedWindows:numeric(profile.gpuProfile.requestedWindows),reportedWindows:numeric(profile.gpuProfile.reportedWindows),events:numeric(profile.gpuProfile.events),timedEvents:numeric(profile.gpuProfile.timedEvents),rawDurationSum:numeric(profile.gpuProfile.rawDurationSum),rawDurationMax:numeric(profile.gpuProfile.rawDurationMax),timestampUnit:'unverified',scope:'successful ASR windows; callback delivery may be delayed or incomplete'}:null,
    engineMetrics:profile.gpuProfile?.engine?{encoderCalls:numeric(profile.gpuProfile.engine.encoderCalls),encoderMs:numeric(profile.gpuProfile.engine.encoderMs),gpuEncoderOutputs:numeric(profile.gpuProfile.engine.gpuEncoderOutputs),timestampFastCalls:numeric(profile.gpuProfile.engine.timestampFastCalls),decoderCalls:numeric(profile.gpuProfile.engine.decoderCalls),decoderMs:numeric(profile.gpuProfile.engine.decoderMs),cacheGpuTensors:numeric(profile.gpuProfile.engine.cacheGpuTensors),cacheCpuTensors:numeric(profile.gpuProfile.engine.cacheCpuTensors),...Object.fromEntries(computeMetricKeys.map(k=>[k,numeric(profile.gpuProfile?.engine?.[k])]))}:null,
-   engineWindows:profile.gpuProfile?.engineWindows?.slice(0,150).map(w=>({window:numeric(w.window),encoderCalls:numeric(w.encoderCalls),encoderMs:numeric(w.encoderMs),gpuEncoderOutputs:numeric(w.gpuEncoderOutputs),timestampFastCalls:numeric(w.timestampFastCalls),decoderCalls:numeric(w.decoderCalls),decoderMs:numeric(w.decoderMs),cacheGpuTensors:numeric(w.cacheGpuTensors),cacheCpuTensors:numeric(w.cacheCpuTensors),...Object.fromEntries(computeMetricKeys.map(k=>[k,numeric(w[k])])),decoderTrace:w.decoderTrace?summarizeDecoderTrace(w.decoderTrace):null}))??null,
+   engineWindows:profile.gpuProfile?.engineWindows?.slice(0,DECODER_WINDOW_LIMIT).map(w=>({window:numeric(w.window),...(w.outcome?{outcome:w.outcome,attempt:w.attempt}:{}),encoderCalls:numeric(w.encoderCalls),encoderMs:numeric(w.encoderMs),gpuEncoderOutputs:numeric(w.gpuEncoderOutputs),timestampFastCalls:numeric(w.timestampFastCalls),decoderCalls:numeric(w.decoderCalls),decoderMs:numeric(w.decoderMs),cacheGpuTensors:numeric(w.cacheGpuTensors),cacheCpuTensors:numeric(w.cacheCpuTensors),...Object.fromEntries(computeMetricKeys.map(k=>[k,numeric(w[k])])),decoderTrace:w.decoderTrace?summarizeDecoderTrace(w.decoderTrace):null}))??null,
    cpuFallbackOperators:null,
    actualAdapter:null,
    status:profile.gpuProfile&&profile.gpuProfile.events>0?'kernel-events-observed' as const:'unverified' as const,

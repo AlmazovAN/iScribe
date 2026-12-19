@@ -5,7 +5,7 @@ import {JobRunner} from './jobRunner';
 import {JobStore} from './jobStore';
 import {createJob} from './jobs';
 import type {ModelManager} from './ml/manager';
-import type {diagnosticReport} from './jobTrace';
+import type {combinedDiagnostics} from './jobTrace';
 import {ResourceManager} from './performance/resourceManager';
 
 function setup(){
@@ -19,7 +19,7 @@ function setup(){
   diarize:vi.fn(async()=>[{start:0,end:60,speaker:'A'}]),
   cancel:vi.fn(()=>{})
  };
- const downloadDiagnostic=vi.fn((_report:ReturnType<typeof diagnosticReport>,_name:string)=>{
+ const downloadDiagnostic=vi.fn((_report:ReturnType<typeof combinedDiagnostics>,_name:string)=>{
   void _report;void _name;
  });
  const resources=new ResourceManager(null);
@@ -51,9 +51,9 @@ it('persists observed run, 3 checkpoint timings, inferred RTF and redacted JSON 
  expect(saved.benchmark?.profiler?.timings.betweenAsrAttempts?.count).toBe(2);
  expect(saved.benchmark?.profiler?.timings.fullAudioPreparation?.count).toBe(1);
  expect(saved.benchmark?.profiler?.backendAttempts.wasm).toBe(3);
- runner.exportDiagnostics(id);
+ runner.exportDiagnostics();
  const combined=downloadDiagnostic.mock.calls[0][0];
- const report=combined.benchmark!;
+ const report=combined.recordings[0].benchmark!;
  expect(report).toMatchObject({schema:'iscribe.benchmark.v1',measuredCommittedWindows:3,measuredUniqueAudioSeconds:60,asrWindowMs:{count:3}});
  expect(report.performanceProfiler?.device.cpuUtilizationPercent).toBeNull();
  expect(report.performanceProfiler?.workerTransferMs).toBeNull();
@@ -79,8 +79,8 @@ it('after refresh measures only newly committed 30 seconds and preserves prior c
  });
  expect(fake.transcribe).toHaveBeenCalledTimes(2);
  expect(saved.segments[0].text).toBe('already committed');
- runner.exportDiagnostics(original.id);
- expect(downloadDiagnostic.mock.calls.at(-1)?.[0].benchmark?.measuredUniqueAudioSeconds).toBe(30);
+ runner.exportDiagnostics();
+ expect(downloadDiagnostic.mock.calls.at(-1)?.[0].recordings[0].benchmark?.measuredUniqueAudioSeconds).toBe(30);
 });
 
 it('speaker-only retry increases run counter but does not add ASR timings or processed audio',async()=>{

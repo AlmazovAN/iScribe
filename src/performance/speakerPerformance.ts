@@ -2,6 +2,7 @@ import {readClusteringObservation,type ClusteringObservation} from '../ml/cluste
 import type {WasmThreadConfiguration} from './wasmThreads';
 import {readSpeakerCompute,type SpeakerComputeObservation} from './computePolicy';
 export type SpeakerStage='preparation'|'speech-search'|'speaker-search';
+type SpeakerStageTimes={clusteringBackend:'rust-wasm'|'javascript'|'not-run';speechMs:number|null;embeddingsMs:number|null;clusteringMs:number|null};
 export type SpeakerPassObservation={
  version:1;requestedBackend:'wasm';dtype:'q8';threads:WasmThreadConfiguration;
  audioSeconds:number;status:'running'|'passed'|'failed';
@@ -10,6 +11,7 @@ export type SpeakerPassObservation={
  firstSpeechToFirstSpeakerMs:number|null;firstSpeakerToEndMs:number|null;totalMs:number|null;
  compute?:SpeakerComputeObservation;
  clustering?:ClusteringObservation;
+ stages?:SpeakerStageTimes;
 };
 export function createSpeakerObservation(requested:number,audioSamples:number):SpeakerPassObservation{
  return {version:1,requestedBackend:'wasm',dtype:'q8',threads:{requested,configured:null},audioSeconds:audioSamples/16000,
@@ -39,6 +41,13 @@ export class SpeakerPassMeter{
    if(this.firstSpeech!==null)this.observation.firstSpeechToFirstSpeakerMs=Math.max(0,elapsed-this.firstSpeech);
   }
  }
+ recordStages(value:unknown){
+  if(!value||typeof value!=='object'||!('clusteringBackend' in value))return;
+  const {clusteringBackend}=value;
+  if(clusteringBackend!=='rust-wasm'&&clusteringBackend!=='javascript'&&clusteringBackend!=='not-run')return;
+  const time=(n:unknown)=>typeof n==='number'&&Number.isFinite(n)&&n>=0?Math.round(n*100)/100:null;
+  this.observation.stages={clusteringBackend,speechMs:time('speechMs' in value?value.speechMs:null),embeddingsMs:time('embeddingsMs' in value?value.embeddingsMs:null),clusteringMs:time('clusteringMs' in value?value.clusteringMs:null)};
+ }
  finish(passed:boolean,now:number){
   const elapsed=Math.max(0,now-this.started);
   this.observation.status=passed?'passed':'failed';this.observation.totalMs=elapsed;
@@ -52,6 +61,6 @@ export function speakerPerformanceReport(value:SpeakerPerformance|undefined){
  const p=value.lastPass;
  return {version:1,passes:value.passes,failedPasses:value.failedPasses,alignmentMs:Math.round(value.alignmentMs*100)/100,alignmentQueries:value.alignmentQueries,alignmentCandidates:value.alignmentCandidates,
   lastPass:p?{requestedBackend:p.requestedBackend,dtype:p.dtype,threads:{requested:p.threads.requested,configured:p.threads.configured},audioSeconds:p.audioSeconds,status:p.status,transfer:p.transfer,progressEvents:p.progressEvents,
-   preparationToFirstSpeechMs:p.preparationToFirstSpeechMs,firstSpeechToFirstSpeakerMs:p.firstSpeechToFirstSpeakerMs,firstSpeakerToEndMs:p.firstSpeakerToEndMs,totalMs:p.totalMs,...(p.compute?{compute:readSpeakerCompute(p.compute)}:{}),...(p.clustering?{clustering:readClusteringObservation(p.clustering)}:{})}:null,
+   preparationToFirstSpeechMs:p.preparationToFirstSpeechMs,firstSpeechToFirstSpeakerMs:p.firstSpeechToFirstSpeakerMs,firstSpeakerToEndMs:p.firstSpeakerToEndMs,totalMs:p.totalMs,...(p.stages?{stages:p.stages}:{}),...(p.compute?{compute:readSpeakerCompute(p.compute)}:{}),...(p.clustering?{clustering:readClusteringObservation(p.clustering)}:{})}:null,
   limitation:'Intervals are host-observed progress milestones, not exact individual model inference times. WASM/q8 is the pinned engine policy, not provider telemetry. Batch counters are worker-reported logical calls, not kernel timings; active thread count, RAM and GPU use are not measured.'};
 }

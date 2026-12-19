@@ -1,3 +1,4 @@
+import {supportsWhisperOptimizations} from './computePolicy';
 import type {Job} from '../jobs';
 import type {DecoderHealth} from './decoderStability';
 // D-03 AUTO: max mode authorizes a bounded trial, not a claim that free RAM
@@ -41,9 +42,9 @@ export class SpeakerOverlapGuard{
 // narrowly proven exception; unknown or compute-related recovery stays denied.
 export type OverlapJobBlock='speakers-disabled'|'model'|'alignment'|'word-speakers'|'window-plan'|'prior-diarization'|'resumed'|'asr-recovery'|'other-recovery'|'pcm-unverified';
 type OverlapJob=Pick<Job,'params'|'alignmentCheckpoint'|'wordSpeakerStats'|'windowPlan'|'recoveryLedger'|'benchmark'|'decoderIdentity'|'fullDecodeRecoveries'|'fullFrameRecoveryExpectedSamples'|'audioCheck'>;
-export function overlapJobBlock(job:OverlapJob,alignmentEnabled:boolean,wordSpeakerEnabled:boolean,pcmSamples:number):OverlapJobBlock|null{
+export function overlapJobBlock(job:OverlapJob,alignmentEnabled:boolean,wordSpeakerEnabled:boolean,pcmSamples:number,validatedStream=false):OverlapJobBlock|null{
  if(!job.params.diarize)return 'speakers-disabled';
- if(job.params.model!=='whisper-small')return 'model';
+ if(!supportsWhisperOptimizations(job.params.model))return 'model';
  if(alignmentEnabled||job.alignmentCheckpoint)return 'alignment';
  if(wordSpeakerEnabled||job.wordSpeakerStats)return 'word-speakers';
  if(job.windowPlan)return 'window-plan';
@@ -51,6 +52,8 @@ export function overlapJobBlock(job:OverlapJob,alignmentEnabled:boolean,wordSpea
  if(ledger?.operations.diarization)return 'prior-diarization';
  if((job.benchmark?.resumedRuns??0)>0)return 'resumed';
  if((job.benchmark?.failedAttempts??0)>0||(job.benchmark?.workerRecoveries??0)>0||(ledger?.operations.asr?.attempts??0)>1)return 'asr-recovery';
+ // Streaming admission follows the first validated, committed window.
+ if(validatedStream)return (ledger?.totalRecoveries??0)===0?null:'other-recovery';
  if(job.audioCheck?.status!=='passed'||job.audioCheck.report?.pcmSamples!==pcmSamples)return 'pcm-unverified';
  if((ledger?.totalRecoveries??0)===0)return null;
  const full=ledger?.operations['full-decode'];

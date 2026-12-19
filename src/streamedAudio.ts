@@ -122,7 +122,7 @@ export async function openStreamedAudio(file:File,signal?:AbortSignal){
  }catch(error){close();throw error}
 }
 
-export type StreamedAudio=Awaited<ReturnType<typeof openStreamedAudio>>;
+export type StreamedAudio=Awaited<ReturnType<typeof openStreamedAudio>>&{repaired?:boolean};
 
 export async function inspectStreamedAudio(audio:StreamedAudio,signal?:AbortSignal,onProgress?:(done:number,total:number)=>void,readChecked?:(window:AudioWindow,index:number,total:number)=>Promise<AudioInspectionReport>):Promise<AudioInspectionReport>{
  const windows=audioWindows(audio.length,true);

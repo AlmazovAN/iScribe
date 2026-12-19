@@ -14,7 +14,7 @@ export function useModels(manager:ModelManager,busy:boolean,speakerDownload:'idl
  },[manager]);
  useEffect(()=>{
   if(busy)return;let alive=true;
-  void Promise.all((['whisper-tiny','whisper-small','whisper-large-v3'] as const).map(async id=>[id,await manager.cached(id)] as const)).then(entries=>{if(alive)setCached(Object.fromEntries(entries))});
+  void Promise.all((['whisper-base','whisper-small','whisper-large-v3'] as const).map(async id=>[id,await manager.cached(id)] as const)).then(entries=>{if(alive)setCached(Object.fromEntries(entries))});
   return()=>{alive=false};
  },[manager,busy]);
  useEffect(()=>{

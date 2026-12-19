@@ -3,7 +3,7 @@
 // Never copy the complete source into MEMFS, never upload media or logs.
 const RATE=16000, MAX_WINDOW=30*RATE, TAIL_BEFORE=15*RATE, TAIL_LIMIT=45*RATE;
 const INPUT='/source/input',OUTPUT='/window.pcm';
-let core,length=0,sourceRate=0,busy=false;
+let inputs,reads=0,indexed,core,length=0,sourceRate=0,busy=false;
 function execute(fn){
  core.reset();
  try{return fn()}finally{core.reset()}
@@ -11,8 +11,16 @@ function execute(fn){
 function removeOutput(){
  if(core.FS.analyzePath(OUTPUT).exists)core.FS.unlink(OUTPUT);
 }
-function decode(start,count,id,allowShort=false){
- const warm=Math.max(0,start-RATE),skip=start-warm;
+async function decode(start,count,id,allowShort=false){
+ const warm=indexed?0:Math.max(0,start-RATE);
+ let skip=start-warm;
+ if(indexed){
+  const part=indexed.window(start,count);
+  skip=part.skip;
+  // Read only the bounded compressed window. Avoid repeated synchronous
+  // WORKERFS reads across concatenated Blob segments.
+  core.FS.writeFile(INPUT,new Uint8Array(await part.blob.arrayBuffer()));
+ }
  let lastProgress=0;
  const errors=globalThis.createFfmpegErrorCollector();
  core.setLogger(errors.observe);
@@ -38,7 +46,7 @@ function decode(start,count,id,allowShort=false){
    throw new Error('coverage');
   // readFile returns independent bytes; keep ownership explicit.
   return Uint8Array.from(bytes).buffer;
- }finally{core.setProgress(()=>{});removeOutput()}
+ }finally{core.setProgress(()=>{});removeOutput();if(indexed)core.FS.unlink(INPUT)}
 }
 // core 0.12.10 has a known ffprobe success-status bug (#817).
 // Only accept -1 when a fresh, complete, validated report exists and no
@@ -89,12 +97,30 @@ async function initializeCore({coreURL,wasmURL,wasmBlob}){
   });
  }catch{throw new Error('initialize')}
 }
-async function open({file,coreURL,wasmURL,wasmBlob},id){
+async function initializeStream({coreURL,wasmURL,wasmBlob}){
+ core=undefined;
  core=await initializeCore({coreURL,wasmURL,wasmBlob});
  const fs=core.FS,workerfs=fs.filesystems?.WORKERFS;
  if(!workerfs)throw new Error('workerfs');
  fs.mkdir('/source');
- fs.mount(workerfs,{blobs:[{name:'input',data:file}]},'/source');
+}
+function mountSource(file){
+ const fs=core.FS;
+ fs.mount(fs.filesystems.WORKERFS,{blobs:[{name:'input',data:file}]},'/source');
+}
+async function open(request,id){
+
+ inputs=request;
+ const {file}=request;
+ await initializeStream(request);
+ indexed=globalThis.indexRawMp3(file);
+ if(indexed){
+  length=indexed.length;sourceRate=indexed.rate;
+  const start=Math.max(0,length-TAIL_BEFORE);
+  await decode(start,length-start,id);
+  return {length,sourceRate,repaired:true};
+ }
+ mountSource(file);
  const metadata=probeMetadata();
  const stream=metadata.streams?.[0],format=metadata.format;
  sourceRate=Number(stream?.sample_rate);
@@ -114,13 +140,31 @@ async function open({file,coreURL,wasmURL,wasmBlob},id){
  // Decode a bounded tail to find EOF on the selected audio track. Never
  // pad a short window or treat a fully filled tail budget as proven EOF.
  const tailStart=Math.max(0,estimatedSamples-TAIL_BEFORE);
- const tail=decode(tailStart,TAIL_LIMIT,id,true);
+ const tail=await decode(tailStart,TAIL_LIMIT,id,true);
  const tailSamples=tail.byteLength/4;
  if(tailSamples>=TAIL_LIMIT)throw new Error('duration');
  length=tailStart+tailSamples;
  if(!Number.isSafeInteger(length)||length<=0||Math.ceil(length/(25*RATE))>file.size)
   throw new Error('duration');
  return {length,sourceRate};
+}
+async function renewCore(){
+ await initializeStream(inputs);
+ if(!indexed)mountSource(inputs.file);
+ reads=0;
+}
+async function readWindow(start,count,id){
+ // reset() clears CLI status but repeated calls can trap inside WASM.
+ // Bound the lifetime of the heap without resetting the audio timeline.
+ if(reads>=32)await renewCore();
+ reads++;
+ try{return await decode(start,count,id)}
+ catch(error){
+  if(!(error instanceof WebAssembly.RuntimeError))throw error;
+  await renewCore();
+  reads++;
+  return decode(start,count,id);
+ }
 }
 const knownErrors=new Set(['runtime','asset','initialize','workerfs','decode','coverage','probe','probe-exit','probe-json','probe-metadata','timeline','duration','window','protocol']);
 self.onmessage=async({data:request})=>{
@@ -135,7 +179,7 @@ self.onmessage=async({data:request})=>{
    const {start,end}=request;
    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end>length||end<=start||end-start>MAX_WINDOW)
     throw new Error('window');
-   const buffer=decode(start,end-start,id);
+   const buffer=await readWindow(start,end-start,id);
    self.postMessage({id,kind:'pcm',buffer},[buffer]);
   }else throw new Error('protocol');
  }catch(error){

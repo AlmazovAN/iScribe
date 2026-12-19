@@ -30,7 +30,7 @@ function preservesText(source:readonly FinalRow[],rows:readonly FinalRow[],wordM
  }
  return pos===rows.length;
 }
-export function inspectFinal(input:FinalInput,samples:number,expectedWindows:number,streamed:boolean):FinalQualityReport{
+export function inspectFinal(input:FinalInput,samples:number,expectedWindows:number):FinalQualityReport{
  if(!integer(samples)||!samples||!integer(expectedWindows)||!expectedWindows)throw new FinalQualityError();
  const issues=new Set<FinalIssue>(),duration=samples/16000;
  if(!input.asrComplete||input.nextWindow!==expectedWindows)issues.add('incomplete-windows');
@@ -52,8 +52,7 @@ export function inspectFinal(input:FinalInput,samples:number,expectedWindows:num
  if(warnings)issues.add('asr-warnings');
  const speakerRows=input.speakerSegments;let speakerState:FinalQualityReport['speakerState']='disabled',unknown=0;
  if(input.params.diarize){
-  if(streamed){speakerState='unavailable';issues.add('speakers-streaming-unavailable')}
-  else if(!speakerRows){speakerState='missing';issues.add('speakers-missing')}
+  if(!speakerRows){speakerState='missing';issues.add('speakers-missing')}
   else if(!validRows(speakerRows,duration)){speakerState='partial';issues.add('invalid-speaker-rows')}
   else{
    if(valid&&(!preservesText(rows,speakerRows,input.wordSpeakerStats!==undefined)||(input.wordSpeakerStats&&input.wordSpeakerStats.outputSegments!==speakerRows.length)))issues.add('speaker-text-mismatch');

@@ -1,12 +1,17 @@
 import {profiles} from './profiles';
 import type {DeviceHints} from './profiler';
 import type {PerformanceMode,ResourcePolicy,ResourceObservations} from './types';
-const ranks:Record<PerformanceMode,number>={eco:0,medium:1,max:2};
-export function resolveResourcePolicy(requested:PerformanceMode,hints:DeviceHints,recoveryCap:PerformanceMode='max'):ResourcePolicy{
- const effective=ranks[requested]>ranks[recoveryCap]?recoveryCap:requested;
+// Both buttons share the existing fast pipeline. The former medium profile
+// remains the first recovery step, never promoted back to max within a run.
+export function executionProfile(mode:PerformanceMode):PerformanceMode{
+ return mode==='medium'?'max':mode;
+}
+export function resolveResourcePolicy(requested:PerformanceMode,hints:DeviceHints,recoveryCap:PerformanceMode='max'):ResourcePolicy&{targetPrefetchWindows:0|1|2}{
+ const profile=executionProfile(requested);
+ const effective=profile==='max'?recoveryCap:profile;
  const config=profiles[effective];
  const reasons:ResourcePolicy['reasons']=[];
- if(effective!==requested)reasons.push('recovery-cap');
+ if(effective!==profile)reasons.push('recovery-cap');
  const cores=Number.isFinite(hints.logicalProcessors)&&hints.logicalProcessors!>0?Math.floor(hints.logicalProcessors!):1;
  let targetWasmThreads=1;
  if(hints.configuredWasmThreads===1||hints.wasmThreadPrerequisites!==true)reasons.push('thread-prerequisites');
@@ -17,7 +22,7 @@ export function resolveResourcePolicy(requested:PerformanceMode,hints:DeviceHint
  let targetPrefetchWindows:0|1|2=config.prefetch;
  const memory=hints.deviceMemoryGiB;
  // Chromium deviceMemory commonly tops out at 8 GiB. Keep the
- // conservative initial depth; ResourceManager may trial one extra PCM slot.
+ // conservative fallback depth. WebGPU can use a bounded 2–4 window queue.
  const cap=memory===null||!Number.isFinite(memory)||memory<=4?0:memory<16?1:2;
  if(targetPrefetchWindows>cap){targetPrefetchWindows=cap;reasons.push('memory-hint')}
  return {requested,effective,targetWasmThreads,targetPrefetchWindows,pauseRatio:config.pauseRatio,maxPauseMs:config.maxPauseMs,reasons};

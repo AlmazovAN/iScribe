@@ -1,12 +1,13 @@
+// Guard for offline decoder fixtures only. Application jobs always stream.
 export const STREAM_AUDIO_BYTES = 128 * 1024 * 1024;
-export const MAX_FILE_BYTES = 500 * 1024 * 1024;
+export const MAX_FILE_BYTES = 512 * 1024 * 1024;
 export const usesStreamedAudio=(size:number)=>size>STREAM_AUDIO_BYTES;
 export const MAX_SECONDS = 3600;
 export const MAX_DECODED_BYTES = 256 * 1024 * 1024;
 export function validateFile(file: Pick<File,'size'|'name'>): void {
   if(!/\.(wav|mp3|m4a|ogg|opus|webm|aac|flac)$/i.test(file.name)) throw new Error('Выберите аудиофайл WAV, MP3, M4A, OGG, Opus, WebM, AAC или FLAC.');
   if(file.size===0) throw new Error('Выбран пустой файл.');
-  if(file.size>MAX_FILE_BYTES) throw new Error('Файл превышает ограничение 500 МБ. Разделите запись на части.');
+  if(file.size>MAX_FILE_BYTES) throw new Error('Файл превышает ограничение 512 МБ. Разделите запись на части.');
 }
 export function mixMonoInto(channels:readonly Float32Array[],mono:Float32Array):void{
   if(!channels.length||channels.some(c=>c.length!==mono.length||c.buffer===mono.buffer))throw new Error('Некорректные звуковые каналы.');

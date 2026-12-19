@@ -1,3 +1,5 @@
+import type {GpuKernelSample} from './performance/gpuProfile';
+import {summarizeDecoderTrace} from './performance/decoderTrace';
 import {memoryReport} from './performance/memoryProfiler';
 import type {OverlapDecision,OverlapJobBlock} from './performance/speakerOverlap';
 import type {Job} from './jobs';
@@ -36,6 +38,7 @@ export type TraceErrorKind='worker'|'timeout'|'inference'|'network'|'storage'|'c
 export type TraceBackend='webgpu'|'webnn'|'wasm'|'unknown';
 export type StreamStage='open'|'decode'|'resample'|'pcm-check';
 export type TraceEvent={
+ modelCacheBefore?:boolean;modelCacheAfter?:boolean;modelHttpRequests?:number;
  at:number;
  phase:TracePhase;
  code:TraceCode;
@@ -149,7 +152,7 @@ export function traceErrorKind(error:unknown):TraceErrorKind{
  // they can contain source paths, filenames or captured audio/transcript data.
  return 'other';
 }
-export function diagnosticReport(job:Job){
+export function diagnosticReport(job:Job,includeMemory=true){
  const now=Date.now();
  const events=[...(job.trace??[])].reverse();
  const last=events.find(e=>e.phase==='asr'&&(e.code==='window-attempt'||e.code==='window-result'||e.code==='window-error'));
@@ -168,7 +171,7 @@ export function diagnosticReport(job:Job){
  }:null;
  return {
   schema:'iscribe.diagnostics.v1',
-  ...((profile=>profile?{memoryProfile:profile}:{ })(memoryReport())),
+  ...((profile=>profile?{memoryProfile:profile}:{ })(includeMemory?memoryReport():null)),
   generatedAt:new Date(now).toISOString(),
   activeAsrAttempt:activeAttempt,
   benchmark:job.benchmark?.runs?benchmarkReport(job):null,
@@ -188,6 +191,9 @@ export function diagnosticReport(job:Job){
   decoder:decoderReport(job.decoderIdentity),
   fullDecodeRecoveries:job.fullDecodeRecoveries??0,
   recoveryLedger:recoveryReport(job.recoveryLedger),
+  ...(job.asrQueue?{asrQueue:Object.entries(job.asrQueue).map(([key,r])=>({
+   window:Number(key)+1,attempt:Number(r.attempts),ready:Boolean(r.result),gap:r.gap===true
+  }))}:{}),
   asrQuality:qualitySummary(job.asrQuality),
   finalQuality:finalQualitySummary(job.finalQuality),
   pipelineObservability:pipelineObservationReport(job.pipelineObservations),
@@ -213,7 +219,22 @@ export function diagnosticReport(job:Job){
   notice:'Лог не содержит аудио, текста записи, имени исходного файла и сообщений исключений.'
  };
 }
-export function downloadDiagnosticJson(report:ReturnType<typeof diagnosticReport>,filename:string):void{
+export type RecordingReport=ReturnType<typeof diagnosticReport>;
+// Assign export-local numbers in first-event order. No file names or persistent IDs.
+export function combinedDiagnostics(reports:RecordingReport[],live?:{recording:number;window:number;sample:GpuKernelSample}){
+ const ordered=[...reports].sort((a,b)=>(a.events[0]?.at??Infinity)-(b.events[0]?.at??Infinity));
+ const events:(TraceEvent&{recording:number})[]=[];
+ const recordings=ordered.map(({events:trace,...summary},index)=>{
+  const recording=index+1;
+  for(const event of trace)events.push({...event,recording});
+  return {...summary,recording,eventCount:trace.length};
+ });
+ events.sort((a,b)=>a.at-b.at);
+ const trace=live?.sample.engine?.decoderTrace;
+ return {schema:'iscribe.diagnostics.v2',generatedAt:new Date().toISOString(),recordings,events,
+  ...(live&&trace?{activeDecoder:{recording:live.recording,window:live.window,trace:summarizeDecoderTrace(trace)}}:{})};
+}
+export function downloadDiagnosticJson(report:ReturnType<typeof combinedDiagnostics>,filename:string):void{
  const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json;charset=utf-8'});
  const url=URL.createObjectURL(blob);
  const link=document.createElement('a');link.href=url;link.download=filename;

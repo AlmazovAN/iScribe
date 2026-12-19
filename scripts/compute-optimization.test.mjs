@@ -31,16 +31,16 @@ it('keeps the original linkage summation and deterministic labels',()=>{
  expect(Array.from(b(tied,.6))).toEqual(Array.from(a(tied,.6)));
 });
 
-it('disables the inner chunking only for eligible bounded Small/WebGPU requests',()=>{
+it.each(['whisper-small','whisper-base'])('%s disables the inner chunking only for eligible bounded WebGPU requests',model=>{
  const transformed=patchComputeWorker(source('worker.js'));
  const start=transformed.indexOf('const asrOptions ='),end=transformed.indexOf('globalThis.__iscribeObserveAsrOptions?.(',start);
  expect(start).toBeGreaterThanOrEqual(0);expect(end).toBeGreaterThan(start);
  const program=transformed.slice(start,end)+';asrOptions';
  const options=(enabled,model,backend,length,multilingual=true)=>runInNewContext(program,{__iscribeSingleChunk:enabled,activeModelId:model,activeDevice:backend,WINDOW_SECONDS:30,TARGET_SAMPLE_RATE:16000,audio:{length},spec:{multilingual},options:{task:'transcribe',language:'ru'}});
- expect(options(true,'whisper-small','webgpu',480000)).toMatchObject({chunk_length_s:0,return_timestamps:true,language:'ru'});
- expect(options(true,'whisper-small','webgpu',480001).chunk_length_s).toBe(30);
+ expect(options(true,model,'webgpu',480000)).toMatchObject({chunk_length_s:0,return_timestamps:true,language:'ru'});
+ expect(options(true,model,'webgpu',480001).chunk_length_s).toBe(30);
  expect(options(true,'whisper-tiny','webgpu',480000).chunk_length_s).toBe(30);
- expect(options(true,'whisper-small','wasm',480000).chunk_length_s).toBe(30);
- expect(options(false,'whisper-small','webgpu',480000).chunk_length_s).toBe(30);
+ expect(options(true,model,'wasm',480000).chunk_length_s).toBe(30);
+ expect(options(false,model,'webgpu',480000).chunk_length_s).toBe(30);
  expect(transformed.match(/__iscribeObserveAsrPipeline\?\.\(/g)).toHaveLength(2);
 });

@@ -69,3 +69,25 @@ export function offlineModelFetch(original:RuntimeFetch):RuntimeFetch{
   catch(error){return await cached()??Promise.reject(error)}
  };
 }
+
+
+// Retry only transient errors on public Base model reads. Do not retry
+// cancellation, authentication failures, bad revisions or other origins.
+export function retryBaseFetch(original:RuntimeFetch):RuntimeFetch{
+ return async(input,init)=>{
+  if(!/^https:\/\/huggingface\.co\/onnx-community\/whisper-base\/resolve\//.test(String(input))||
+     (init?.method??'GET').toUpperCase()!=='GET'||(typeof navigator!=='undefined'&&navigator.onLine===false))return original(input,init);
+  for(let attempt=0;;attempt++){
+   init?.signal?.throwIfAborted();
+   try{
+    const response=await original(input,init);
+    if(attempt>=1||![408,502,503,504].includes(response.status))return response;
+    void response.body?.cancel().catch(()=>{});
+   }catch(error){
+    if(init?.signal?.aborted||!(error instanceof TypeError))throw error;
+    if(attempt>=1)throw new Error('Не удалось скачать Whisper Base с Hugging Face. Проверьте подключение и повторите загрузку. Файл '+new URL(String(input)).pathname.split('/').pop());
+   }
+   await new Promise(resolve=>setTimeout(resolve,750));
+  }
+ };
+}

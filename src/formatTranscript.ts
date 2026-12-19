@@ -1,3 +1,4 @@
+import {recordingDatePrefix,validRecordingDate} from './audioMetadata';
 import type {TranscriptSegment} from '@yourdevice/engine';
 export interface FormatOptions{timestamps:boolean;diarize:boolean}
 export function formatTime(seconds:number):string{
@@ -33,13 +34,19 @@ export function formatRecoveryText(segments:readonly TranscriptSegment[]):string
  return lines.length?lines.join('\r\n')+'\r\n':'';
 }
 export function transcriptBlob(text:string):Blob{return new Blob(['\ufeff',text],{type:'text/plain;charset=utf-8'})}
-export function transcriptFilename(source:string):string{
- const base=source.replace(/\.[^.]+$/,'').replace(/[<>:"/\\|?*]/g,'_').split('').map(c=>c.charCodeAt(0)<32?'_':c).join('').replace(/[. ]+$/,'').slice(0,160)||'recording';
- return base+'_iscribe.txt';
+export function transcriptFilename(source:string,date:string,partial=false):string{
+ const stem=source.replace(/\.[^.]+$/,'').trim();
+ const prefix=recordingDatePrefix.exec(stem)?.[1];
+ const title=prefix&&validRecordingDate(prefix)?stem.slice(prefix.length).trim():stem;
+ const label=title.replace(/^Запись\s+совещания\s+(?=\d)/iu,'Запись ');
+ const name=/^Запись(?:\s|$)/iu.test(label)?label:'Запись '+label;
+ const base=name.replace(/[<>:"/\\|?*]/g,'_').split('').map(char=>char.charCodeAt(0)<32?'_':char)
+  .join('').slice(0,148).replace(/[. ]+$/,'');
+ return date+' '+base+(partial?'_partial':'')+'.txt';
 }
-export function downloadTranscript(text:string,source:string):void{
+export function downloadTranscript(text:string,filename:string):void{
  if(!text.trim())throw new Error('Текст для скачивания отсутствует.');
  const url=URL.createObjectURL(transcriptBlob(text));const link=document.createElement('a');
- try{link.href=url;link.download=transcriptFilename(source);document.body.appendChild(link);link.click()}
+ try{link.href=url;link.download=filename;document.body.appendChild(link);link.click()}
  finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
 }

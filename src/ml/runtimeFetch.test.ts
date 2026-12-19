@@ -27,3 +27,14 @@ it('counts model HTTP fetch invocations without claiming downloaded bytes',async
  expect(requests).toEqual(['onnx-community/whisper-small']);
  expect(original).toHaveBeenCalledTimes(3);
 });
+
+it('retries one transient Base failure without retrying cancellation or missing files',async()=>{
+ const {retryBaseFetch}=await import('./runtimeFetch');
+ const url='https://huggingface.co/onnx-community/whisper-base/resolve/main/config.json';
+ const original=vi.fn<RuntimeFetch>().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(new Response('{}')).mockResolvedValueOnce(new Response(null,{status:404}));
+ const fetcher=retryBaseFetch(original);
+ expect((await fetcher(url)).status).toBe(200);
+ expect((await fetcher(url)).status).toBe(404);
+ await expect(fetcher(url,{signal:AbortSignal.abort()})).rejects.toMatchObject({name:'AbortError'});
+ expect(original).toHaveBeenCalledTimes(3);
+});

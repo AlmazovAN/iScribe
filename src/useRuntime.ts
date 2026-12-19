@@ -25,7 +25,7 @@ export function useRuntime(){
  const locked=useRef(false);const epoch=useRef(0);const mounted=useRef(true);
  useEffect(()=>{
   mounted.current=true;
-  void Promise.all((['whisper-tiny','whisper-small','whisper-large-v3'] as const).map(async id=>[id,await manager.cached(id)] as const)).then(entries=>{if(mounted.current)setCached(current=>({...Object.fromEntries(entries),...current}))});
+  void Promise.all((['whisper-base','whisper-small','whisper-large-v3'] as const).map(async id=>[id,await manager.cached(id)] as const)).then(entries=>{if(mounted.current)setCached(current=>({...Object.fromEntries(entries),...current}))});
   void manager.speakersCached().then(cache=>{if(mounted.current){setSpeakersReady(cache.segmentation&&cache.embedding);setSpeakerStages({segmentation:cache.segmentation?'В кеше':'Кеш не подтверждён',embedding:cache.embedding?'В кеше':'Кеш не подтверждён'})}});
   return()=>{mounted.current=false;epoch.current++;audioAbort.current?.abort();manager.cancel()};
  },[manager]);

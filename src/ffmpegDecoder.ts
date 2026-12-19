@@ -2,6 +2,7 @@ import {memoryEnabled,memoryWorkerCreated,memoryWorkerMessage,memoryMark} from '
 import {MAX_SECONDS,usesStreamedAudio,validateFile} from './audio';
 import {PCM_SAMPLE_RATE,inspectDecodedPcm} from './audioValidation';
 import workerSource from './ffmpegWorker.js?raw';
+import rawMp3 from './rawMp3.js?raw';
 import errorClassifier from './ffmpegErrorClassifier.js?raw';
 import {FfmpegDecoderError,ffmpegFailure,safeExitCode,safeFfmpegDetails,validateFrameRecovery,type FfmpegDetails} from './decoderDiagnostics';
 import {WorkerRetirement} from './performance/resourceLifecycle';
@@ -19,7 +20,7 @@ export function assetURL(name:string):string{
 type EmbeddedFfmpeg={core:Blob;wasm:Blob};
 type FfmpegWorkerInput={coreURL:string;wasmURL:string}|{wasmBlob:Blob};
 export function ffmpegWorkerAssets(source:string,embedded:EmbeddedFfmpeg|undefined=(globalThis as typeof globalThis&{__iscribeFfmpegEmbedded?:EmbeddedFfmpeg}).__iscribeFfmpegEmbedded):{script:Blob;input:FfmpegWorkerInput}{
- source+=';\n'+errorClassifier;
+ source+=';\n'+errorClassifier+';\n'+rawMp3;
  if(embedded){
   if(!(embedded.core instanceof Blob)||!(embedded.wasm instanceof Blob)||!embedded.core.size||!embedded.wasm.size)
    throw new FfmpegDecoderError('asset','open');

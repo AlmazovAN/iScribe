@@ -45,19 +45,19 @@ it('retains bounded per-window observations and rejects malformed counters',()=>
  const parsed=readGpuKernelSample(sample);expect(parsed).toEqual(sample);
  expect(readGpuKernelSample({...sample,engine:{...sample.engine,gpuEncoderOutputs:3}})?.engine).toBeUndefined();
  let summary=mergeGpuProfile(undefined,parsed,1);
- for(let i=2;i<=160;i++)summary=mergeGpuProfile(summary,parsed,i);
- expect(summary.engine?.encoderCalls).toBe(320);
- expect(summary.engineWindows).toHaveLength(150);
+ for(let i=2;i<=520;i++)summary=mergeGpuProfile(summary,parsed,i);
+ expect(summary.engine?.encoderCalls).toBe(1040);
+ expect(summary.engineWindows).toHaveLength(512);
  expect(summary.engineWindows?.[0].window).toBe(1);
 });
 
-it('D-04.1 enables fast timestamps only on the default Small/WebGPU/Max route and supports explicit control',()=>{
- expect(timestampFastRequested('','whisper-small','webgpu','max',false)).toBe(true);
- expect(timestampFastRequested('#memory-profile=1','whisper-small','webgpu','max',false)).toBe(true);
- expect(timestampFastRequested('#timestamp-fast=0','whisper-small','webgpu','max',false)).toBe(false);
- expect(timestampFastRequested('','whisper-small','wasm','max',false)).toBe(false);
+it.each(['whisper-small','whisper-base'] as const)('%s D-04.1 enables fast timestamps only on the default WebGPU/Max route and supports explicit control',model=>{
+ expect(timestampFastRequested('',model,'webgpu','max',false)).toBe(true);
+ expect(timestampFastRequested('#memory-profile=1',model,'webgpu','max',false)).toBe(true);
+ expect(timestampFastRequested('#timestamp-fast=0',model,'webgpu','max',false)).toBe(false);
+ expect(timestampFastRequested('',model,'wasm','max',false)).toBe(false);
  expect(timestampFastRequested('','whisper-tiny','webgpu','max',false)).toBe(false);
- expect(timestampFastRequested('','whisper-small','webgpu','medium',false)).toBe(false);
- expect(timestampFastRequested('#timestamp-fast=1','whisper-small','wasm','max',false)).toBe(true);
- expect(timestampFastRequested('#timestamp-fast=1','whisper-small','webgpu','max',true)).toBe(false);
+ expect(timestampFastRequested('',model,'webgpu','medium',false)).toBe(false);
+ expect(timestampFastRequested('#timestamp-fast=1',model,'wasm','max',false)).toBe(true);
+ expect(timestampFastRequested('#timestamp-fast=1',model,'webgpu','max',true)).toBe(false);
 });

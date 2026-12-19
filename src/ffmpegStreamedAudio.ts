@@ -9,7 +9,7 @@ import {WorkerDisposalError} from './ml/activityWatchdog';
 import {FfmpegDecoderError,ffmpegFailure,safeExitCode,safeFfmpegDetails,type FfmpegStage} from './decoderDiagnostics';
 
 export const FFMPEG_MAX_WINDOW_SAMPLES=30*PCM_SAMPLE_RATE;
-type Opened={id:number;kind:'opened';length:number;sourceRate:number};
+type Opened={id:number;kind:'opened';repaired?:boolean;length:number;sourceRate:number};
 type Pcm={id:number;kind:'pcm';buffer:ArrayBuffer};
 type Reply=Opened|Pcm|{id:number;kind:'error';code:string;exitCode?:number;details?:unknown;errorLines?:unknown}|{id:number;kind:'progress';time:number};
 type Pending={id:number;stage:FfmpegStage;resolve:(reply:Opened|Pcm)=>void;reject:(error:unknown)=>void;onProgress?:()=>void;lastProgress:number};
@@ -103,6 +103,6 @@ export async function openFfmpegStreamedAudio(file:File,signal?:AbortSignal):Pro
     onProgress?.();return pcm;
    }finally{reading=false}
   }
-  return {length,read,close,decoderId};
+  return {length,read,close,decoderId,repaired:opened.repaired===true};
  }catch(error){closeWith(error,true);throw error}
 }

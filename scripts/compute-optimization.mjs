@@ -10,7 +10,7 @@ export function patchComputeWorker(source){
  if(source.split(chunk).length!==3)throw new Error('D-04 Whisper options anchor mismatch');
  // Host already owns the 30s/25s windows. Experimental no inner stride.
  // Never apply to a larger engine request or to other models/backends.
- let result=source.replaceAll(chunk,'chunk_length_s: (globalThis.__iscribeSingleChunk === true && activeModelId === "whisper-small" && activeDevice === "webgpu" && audio.length <= WINDOW_SECONDS * TARGET_SAMPLE_RATE ? 0 : WINDOW_SECONDS)');
+ let result=source.replaceAll(chunk,'chunk_length_s: (globalThis.__iscribeSingleChunk === true && (activeModelId === "whisper-small" || activeModelId === "whisper-base") && activeDevice === "webgpu" && audio.length <= WINDOW_SECONDS * TARGET_SAMPLE_RATE ? 0 : WINDOW_SECONDS)');
  result=once(result,'    const totalSeconds = audio.length / TARGET_SAMPLE_RATE;','    globalThis.__iscribeObserveAsrOptions?.(asrOptions.chunk_length_s === 0);\n    const totalSeconds = audio.length / TARGET_SAMPLE_RATE;');
  for(const arg of ['audio','slice']){
   const call='const output = await asr('+arg+', asrOptions);';
@@ -106,7 +106,14 @@ export function patchComputeDiarize(source){
     } else {
 `+original+`    }
 `;
- return source.slice(0,a)+accelerated+source.slice(b);
+ let result=source.slice(0,a)+accelerated+source.slice(b);
+ for(const [anchor,stage] of [
+  ['    const vadWinSamples =', 'speech'],
+  ['    const plan = planEmbedWindows(audio.length, config);', 'embeddings'],
+  ['    const rawLabels = clusterEmbeddings(', 'clustering'],
+  ['    const labels = smoothLabels(rawLabels,', 'assembly']
+ ])result=once(result,anchor,'    globalThis.__iscribeSpeakerStage?.('+JSON.stringify(stage)+');\n'+anchor);
+ return result;
 }
 // Cache linkage only for pairs of clusters whose member lists are unchanged.
 // New clusters use the original summation order; strict tie-breaking remains.

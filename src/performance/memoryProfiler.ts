@@ -18,9 +18,11 @@ const enabled=memoryRequested();
 const timeline=new MemoryTimeline();
 const workers=new WeakMap<object,{id:number;role:'engine'|'ffmpeg'}>();
 let nextWorker=0,activeWorkers=0,started=false;
-export function memoryEnabled(){return enabled}
+let logging=true;
+export function setMemoryLogging(value:boolean){logging=value}
+export function memoryEnabled(){return enabled&&logging}
 export function memoryMark(event:string,fields:MemoryFields={},atMs=Date.now()){
- if(!enabled)return;
+ if(!enabled||!logging)return;
  try{timeline.push({...fields,event,atMs,mainHeapBytes:heapBytes(),activeWorkers})}catch{/* telemetry must never fail work */}
 }
 export function startMemoryProfiler(){
