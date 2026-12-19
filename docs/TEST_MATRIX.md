@@ -1,5 +1,7 @@
 # Test matrix
 
+Updater acceptance covers a launch with an empty release inventory. `Auto` synchronizes `main`, selects `LocalMain`, runs TypeScript, lint, Vitest, both Chromium suites and release checks, and installs the HTML for the exact checked revision. The PowerShell harness exercises the release-candidate and local CI gates.
+
 Audio row UI tests cover estimated and final fragment percentages including trailing silence, WebGPU and WASM labels, numbering outside the queue, pause, resume, priority and removal.
 
 Live worker tests cover overlapping WASM and WebGPU windows, individual completion and cancellation, the Whisper label during recovery, and a deferred speaker reason.
