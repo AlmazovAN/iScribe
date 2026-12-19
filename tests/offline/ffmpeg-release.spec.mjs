@@ -21,8 +21,9 @@ async function persistedAudio(page){
    const db=request.result,tx=db.transaction('jobs','readonly'),all=tx.objectStore('jobs').getAll();
    tx.oncomplete=()=>{
     db.close();const job=all.result.find(j=>j.name==='synthetic-release.wav');
-    resolve(job?{decoder:job.decoderIdentity,check:job.audioCheck?.status,samples:job.audioCheck?.report?.pcmSamples,
-     ready:job.trace?.some(e=>e.code==='audio-ready'&&e.decoderKind==='ffmpeg'),stage:job.stage,
+    const audioReady=job?.trace?.find(e=>e.code==='audio-ready'&&e.decoderKind==='ffmpeg');
+    resolve(job?{decoder:job.decoderIdentity,samples:audioReady?.pcmSamples,
+     ready:Boolean(audioReady),decoderId:audioReady?.decoderId,stage:job.stage,
      lastEvents:job.trace?.slice(-5).map(e=>({code:e.code,phase:e.phase,errorKind:e.errorKind,decoderFailure:e.decoderFailure,decoderExitCode:e.decoderExitCode})),
      error:job.error}:null);
    };
@@ -37,14 +38,14 @@ async function decodeFromUi(page){
  });
  const row=page.locator('.file-row');
  await row.getByRole('button',{name:'Начать',exact:true}).click();
- // Stop immediately on terminal failure, report the actual synthetic job
- // error/typed trace rather than waiting 90 seconds for impossible success.
+ // Stream open decodes a bounded tail to determine the exact PCM length.
+ // The first ASR window requires model weights, which this test blocks.
  await expect.poll(async()=>{
   const job=await persistedAudio(page);
-  return Boolean(job&&(job.check==='passed'||job.stage==='error'||job.stage==='cancelled'||job.stage==='partial'));
+  return Boolean(job&&(job.ready||job.stage==='error'||job.stage==='cancelled'||job.stage==='partial'));
  },{timeout:90000}).toBe(true);
  expect(await persistedAudio(page)).toMatchObject({
-  decoder:{kind:'ffmpeg',route:'full'},check:'passed',samples:16000,ready:true
+  decoder:{kind:'ffmpeg',route:'windowed'},decoderId:expect.any(Number),samples:16000,ready:true
  });
  await expect(row).toContainText('FFmpeg');
 }
