@@ -1,5 +1,12 @@
 # Known issues and risks
 
+## Experimental clustering
+
+- **RUST** is opt-in. Unsupported vector shape, WASM failure or invalid labels trigger explicit JS fallback; timings are not a Rust success when fallback occurs.
+- Synthetic vectors match the pinned JS labels, but real WeSpeaker embeddings, speaker boundary quality, speed on Windows/VDI and real offline model inference remain **NOT TESTED**.
+- A fresh job is required for a fair comparison or changing a completed/pinned word assignment. Changing the switch alone does not restart an active task. A run reusing a checkpoint has no new clustering measurement; compare matching vector counts on fresh jobs.
+- The Rust implementation is CPU/WASM, single-threaded; synthetic speedup applies solely to clustering, not end-to-end diarization/Whisper.
+
 Speaker time during an active pass is an estimate derived from the model stages. The recognition meter still advances on durable window commits.
 
 A pending speaker-model download is a request for the current browser session. It is serviced between recordings.

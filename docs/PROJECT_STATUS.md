@@ -1,5 +1,14 @@
 # iScribe — project status (2026-11-25)
 
+## Experimental Rust/WASM speaker clustering (2026-12-19)
+
+- Model panel: **Кластеризация: JS / RUST**, default JS for new sessions and old jobs. The chosen backend is captured at enqueue, including the independent overlap worker. An explicit retry may change only clustering until final output or immutable word assignments are committed.
+- Rust replaces only the engine's full `clusterEmbeddings` calculation (cosine, collapse guard, deterministic average linkage, bounded sampling and float32 centroids). Pyannote, WeSpeaker, smoothing, turn assembly, Whisper, ASR checkpoints and TXT exports are unchanged. The pinned engine hook is checksum-validated by `prepare:engine`.
+- Compiled WASM (~24 KB) is committed as a generated base64 TS module (no network, new worker or extra runtime asset). Rebuild: `rustup target add wasm32-unknown-unknown`, then `node scripts/build-clustering-wasm.mjs` (Rust 1.100.1 used here).
+- The diagnostics panel and JSON `benchmark.speakerOptimization.lastPass.clustering` show requested/actual backend, vector count/dimension, JS/Rust ms and fallback. Rust timing includes instantiation and copying; both timings exclude model inference. A failed Rust attempt falls back to original JS, explicitly identified in diagnostics. No speech/no clustering call means no timing. No embeddings or audio are logged.
+- Rust checkpoints use a separate requested-backend key; the old JS key remains unchanged. Reused checkpoints cannot be treated as fresh timing runs. Compare two fresh jobs with the same recording and mode.
+- Synthetic Node parity and Chromium WASM execution pass; **real audio / device acceptance NOT TESTED**. Experimental draft only; no automatic publication.
+
 ## Local build
 
 - `npm run build` produces the single application file `dist/iScribe.html` with the browser runtime and licenses embedded. Model weights are retrieved separately on first use.

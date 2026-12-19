@@ -277,8 +277,10 @@ export class JobRunner{
   const job=this.job(id);
   if(!this.queueLoaded||this.finalReadbackBlocked||this.state.activeId===id||this.removing.has(id))return;
   if(this.queue.includes(id)){if(!this.state.queuePaused)void this.drain();return}
-  // Parameters are captured on the first start. Resume retains the original.
+  // ASR parameters are captured on first start. Explicit retry may change only
+  // clustering, before immutable word/final output is committed.
   if(job.stage==='waiting'&&params&&!job.decoderIdentity&&!job.recoveryLedger&&job.nextWindow===0&&!job.asrComplete)this.patch(id,{params:{...params}});
+  else if(params&&job.params.diarize&&!job.finalizationPending&&!job.wordSpeakerStats&&job.stage!=='done'&&params.clustering!==undefined)this.patch(id,{params:{...job.params,clustering:params.clustering}});
   let order:number;try{order=nextQueueOrder(this.nextQueueOrder)}catch(error){this.set({notice:message(error)});return}this.nextQueueOrder=order;
   this.queue.push(id);
   this.patch(id,{stage:'queued',status:'В очереди',error:undefined,queueOrder:order,queuePriority:queuePriority(job.queuePriority),finalQuality:undefined});
@@ -938,7 +940,7 @@ export class JobRunner{
   if(params.diarize&&audio instanceof Float32Array){
    const turns=await pipeline.run('diarization',async()=>{
     if(!checkpoints)return (await this.joinSpeakerOverlap(id))??this.runDiarization(id,audio);
-    const inputs=[this.checkpointProfile(id),await checkpoints.pcmInput(audio),'speaker-engine-0.1.1-wasm-v1',...(this.manager.computeTrial&&!useWords?['d04-compute-fix-v2']:[])];
+    const inputs=[this.checkpointProfile(id),await checkpoints.pcmInput(audio),'speaker-engine-0.1.1-wasm-v1',...(params.clustering==='rust'?['rust-clustering-v1']:[]),...(this.manager.computeTrial&&!useWords?['d04-compute-fix-v2']:[])];
     // In word mode, keep the same global speaker clusters across explicit
     // resume; an independent pass cannot be assumed to share identities.
     // Legacy segment mode retains explicit rerun behavior.
@@ -1585,7 +1587,7 @@ export class JobRunner{
   memoryMark('speaker-overlap-start',{pcmBytes:audio.byteLength});
   this.overlapTask=(async():Promise<OverlapResult>=>{
    let turns:SpeakerTurns|null=null;
-   try{turns=await auxiliary.diarize(audio.slice())}
+   try{turns=await auxiliary.diarize(audio.slice(),params.clustering)}
    catch{/* Bounded sequential fallback after ASR; no background writes/retry. */}
    finally{if(auxiliary.resourceBlocked)this.overlapRetirementFailed=true;if(this.overlapManager===auxiliary)this.overlapManager=null}
    memoryMark(turns===null?'speaker-overlap-failed':'speaker-overlap-finished');
@@ -1635,7 +1637,7 @@ export class JobRunner{
    this.manager.resourcePolicy=this.resources.policy();
    const speakerStarted=Date.now();let turns:Awaited<ReturnType<ModelManager['diarize']>>;
    const speakerMeasured=benchmarkNow();
-   try{turns=await this.manager.diarize(audio)}catch(error){this.traceEvent(id,'speaker-error','speaker',{elapsedMs:Date.now()-speakerStarted,errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});throw error}
+   try{turns=await this.manager.diarize(audio,this.job(id).params.clustering)}catch(error){this.traceEvent(id,'speaker-error','speaker',{elapsedMs:Date.now()-speakerStarted,errorKind:traceErrorKind(error),...pcmValidationFields(error),...ffmpegFailureFields(error)});throw error}
    finally{
     this.perf(id,'speakerPass',benchmarkNow()-speakerMeasured);
     const pass=this.manager.lastSpeakerPass;

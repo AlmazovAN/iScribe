@@ -6,11 +6,13 @@ import {wordSpeakerSummary} from './ml/speakers';
 import {finalQualitySummary} from './finalQuality';
 import {pipelineObservationReport} from './pipelineObservability';
 import {useMemo} from 'react';
+import {readClusteringObservation} from './ml/clusteringBackend';
 
 export function DiagnosticsPanel({job,jobs,onSelect,onLog,onAlignment}:{
  job:Job|undefined;jobs:Job[];onSelect:(id:string)=>void;onLog:(id:string)=>void;onAlignment?:(id:string)=>void;
 }){
  const observations=useMemo(()=>pipelineObservationReport(job?.pipelineObservations),[job?.pipelineObservations]);
+ const clustering=readClusteringObservation(job?.benchmark?.speakerPerformance?.lastPass?.clustering);
  const total=expectedWindows(job?.duration,job?.windowPlan);
  const current=job&&total!==null?Math.min(total,Math.max(1,job.nextWindow+1)):null;
  const quality=qualitySummary(job?.asrQuality),wordSpeakers=wordSpeakerSummary(job?.wordSpeakerStats),final=finalQualitySummary(job?.finalQuality);
@@ -23,6 +25,7 @@ export function DiagnosticsPanel({job,jobs,onSelect,onLog,onAlignment}:{
   <span className="diagnostics-window" aria-live="polite">Номер окна: {current??'—'} из {total??'—'}</span>
   {quality&&<span className="diagnostics-window" title={'Повторы: '+quality.repeatWindows+'; текст при почти нулевом сигнале: '+quality.silentTextWindows+'; таймкоды: '+quality.timestampWindows}>Контроль ASR: {quality.warningWindows} из {quality.examinedWindows} окон с предупреждениями</span>}
   {job&&validateAlignmentCheckpoint(job.alignmentCheckpoint)&&<><span className="diagnostics-window">Alignment: {job.alignmentCheckpoint.alignedSegments} из {job.alignmentCheckpoint.segmentCount} сегментов</span>{onAlignment&&<button type="button" title="Локальный файл содержит текст записи" onClick={()=>onAlignment(job.id)}>JSON слов</button>}</>}
+  {clustering&&<span className="diagnostics-window" title="Время только кластеризации; для Rust включает подготовку WASM и копирование векторов">Кластеризация: {clustering.actual.toUpperCase()}{clustering.fallback?' (резерв вместо RUST)':''} · {clustering.embeddings} векторов · {clustering.jsMs!==null?'JS '+clustering.jsMs.toFixed(1)+' мс':''}{clustering.jsMs!==null&&clustering.rustMs!==null?' / ':''}{clustering.rustMs!==null?'RUST '+clustering.rustMs.toFixed(1)+' мс':''}</span>}
   {wordSpeakers&&<span className="diagnostics-window" title={'Неоднозначные: '+wordSpeakers.ambiguousWords+'; слабое покрытие: '+wordSpeakers.weakWords+'; без покрытия: '+wordSpeakers.uncoveredWords}>Speakers (слова): {wordSpeakers.labeledWords} из {wordSpeakers.alignedWords}</span>}
   {final&&<span className="diagnostics-window" title={'Проверенные окна ASR: '+final.asrExaminedWindows+'; предупреждения: '+final.issues.join(', ')}>Итоговый контроль: {final.status==='verified'?'пройден':final.status==='warnings'?'с замечаниями':'не пройден'} · {final.committedWindows}/{final.expectedWindows} окон</span>}
   {observations&&<details className="pipeline-observability">

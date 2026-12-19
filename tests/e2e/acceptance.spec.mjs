@@ -137,6 +137,10 @@ test('14m31s: committed windows survive refresh; resume once; all three real TXT
 });
 
 test('speaker failures do not destroy complete TXT or rerun ASR on retry',async({page})=>{
+ const clustering=page.getByRole('group',{name:'Кластеризация'});
+ await expect(clustering.getByRole('button',{name:'JS',exact:true})).toHaveAttribute('aria-pressed','true');
+ await clustering.getByRole('button',{name:'RUST',exact:true}).click();
+ await expect(clustering.getByRole('button',{name:'RUST',exact:true})).toHaveAttribute('aria-pressed','true');
  await page.evaluate(()=>localStorage.setItem('iscribe-e2e:failSpeakers','1'));
  await loadFixture(page);
  await add(page,'meeting-60s.wav');
@@ -146,6 +150,8 @@ test('speaker failures do not destroy complete TXT or rerun ASR on retry',async(
  expect(before.asrComplete).toBe(true);
  expect(before.nextWindow).toBe(3);
  expect(before.segments).toHaveLength(3);
+ expect(before.params.clustering).toBe('rust');
+ expect(await page.evaluate(()=>localStorage.getItem('iscribe-e2e:lastClustering'))).toBe('rust');
  await expect(row(page).getByRole('button',{name:'TXT + time + speaker'})).toBeDisabled();
  const txt=await downloadText(page,'Скачать TXT');
  expect(txt.text).toContain('Окно 3');
@@ -153,9 +159,12 @@ test('speaker failures do not destroy complete TXT or rerun ASR on retry',async(
  expect(timed.text).toContain('[00:06]');
  const count=await page.evaluate(()=>localStorage.getItem('iscribe-e2e:transcribeCount'));
  await page.evaluate(()=>localStorage.removeItem('iscribe-e2e:failSpeakers'));
+ await clustering.getByRole('button',{name:'JS',exact:true}).click();
  await row(page).getByRole('button',{name:'Повторить спикеров'}).click();
  await expect(row(page)).toContainText('Текст и спикеры готовы');
  expect(await page.evaluate(()=>localStorage.getItem('iscribe-e2e:transcribeCount'))).toBe(count);
+ expect((await snapshot(page))[0].params.clustering).toBe('js');
+ expect(await page.evaluate(()=>localStorage.getItem('iscribe-e2e:lastClustering'))).toBe('js');
  await expect(row(page).getByRole('button',{name:'TXT + time + speaker'})).toBeEnabled();
 });
 

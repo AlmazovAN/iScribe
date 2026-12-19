@@ -11,6 +11,7 @@ import {Wav2VecAlignment} from './wav2vecAlignment';
 import {ALIGNMENT_MAX_SAMPLES} from './forcedAlignment';
 import {clampWasmRequest,localWasmThreadEnvironment,resolveWasmThreads} from '../performance/wasmThreads';
 import {preloadDiarizationModels,runSpeakerPass} from '@yourdevice/engine/worker';
+import {clusteringBackend,measuredClustering} from './clusteringBackend';
 import wasmUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm?url';
 import mjsUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.mjs?url';
 // Runtime files are served with the app, not fetched from an unpinned CDN.
@@ -78,6 +79,7 @@ if(wasm){
 // models. Speaker backend/dtype remain pinned by the engine's q8/WASM patch.
 let threadsConfigured=false;
 let preloading=false;
+const clusteringFlags=globalThis as typeof globalThis&{__iscribeClusterEmbeddings?:ReturnType<typeof measuredClustering>};
 addEventListener('message',(event:MessageEvent<unknown>)=>{
  const data=event.data;
  if(data&&typeof data==='object'&&'type' in data){
@@ -159,6 +161,9 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
  const requestId=data.requestId;
  if(preloading){postMessage({type:'iscribe:preload-error',requestId,message:'Предварительная загрузка уже выполняется.'});return}
  preloading=true;
+ if(data.type==='iscribe:speakers'){
+  clusteringFlags.__iscribeClusterEmbeddings=measuredClustering(clusteringBackend('clustering' in data?data.clustering:undefined),clustering=>postMessage({type:'iscribe:clustering-result',requestId,clustering}));
+ }
  const task=data.type==='iscribe:speakers'
   ? ('audio' in data&&data.audio instanceof Float32Array&&data.audio.length>0&&data.audio.length<=3600*16000
      ? runSpeakerPass(data.audio,(status,percent)=>postMessage({type:'iscribe:speaker-progress',requestId,status,percent})).then(turns=>{
@@ -181,7 +186,7 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
    if(data.type==='iscribe:speakers')postMessage({type:'iscribe:speaker-compute-result',requestId,compute:speakerComputeResult()});
    postMessage({type:'iscribe:preload-error',requestId,message:error instanceof Error?error.message:String(error)});
   })
-  .finally(()=>{preloading=false;speakerBatchStats=null;speakerBatchAttached=false;delete computeFlags.__iscribeAttachEmbeddingBatch});
+  .finally(()=>{preloading=false;speakerBatchStats=null;speakerBatchAttached=false;delete computeFlags.__iscribeAttachEmbeddingBatch;delete clusteringFlags.__iscribeClusterEmbeddings});
 });
 
 // The VAD host uses a dedicated instance of this existing bundled Worker.

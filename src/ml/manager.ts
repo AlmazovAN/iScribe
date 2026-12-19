@@ -6,6 +6,7 @@ import {readRenderMode} from '../performance/renderIsolation';
 import {EngineClient,type CapabilityReport,type TranscriptSegment,type SpeakerTurn,type BackendId} from '@yourdevice/engine';
 import EngineWorker from './worker?worker';
 import {postSpeakerAudio} from './workerTransfer';
+import {clusteringBackend,readClusteringObservation,type ClusteringBackend} from './clusteringBackend';
 import {speakerStage,SpeakerPassMeter,type SpeakerPassObservation} from '../performance/speakerPerformance';
 import type {ResourcePolicy} from '../performance/types';
 import {localWasmThreadEnvironment,resolveWasmThreads,validWasmConfiguration,type WasmThreadConfiguration} from '../performance/wasmThreads';
@@ -468,7 +469,7 @@ export class ModelManager{
    }
   }
  }
- async diarize(audio:Float32Array):Promise<SpeakerTurn[]>{
+ async diarize(audio:Float32Array,clustering:ClusteringBackend='js'):Promise<SpeakerTurn[]>{
   this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
   this.lastSpeakerPass=null;
@@ -493,6 +494,7 @@ export class ModelManager{
       const verified=validWasmConfiguration(d,requested);if(verified)meter.observation.threads=verified;return;
      }
      if(!('requestId' in d)||d.requestId!==requestId)return;
+     if(d.type==='iscribe:clustering-result'&&'clustering' in d){const observation=readClusteringObservation(d.clustering);if(observation&&observation.requested===clusteringBackend(clustering))meter.observation.clustering=observation;return}
      if(d.type==='iscribe:speaker-compute-result'&&'compute' in d){const compute=readSpeakerCompute(d.compute);if(compute)meter.observation.compute=compute;return}
      if(d.type==='iscribe:speaker-progress'&&'status' in d&&typeof d.status==='string'){
       heartbeat();meter.progress(d.status,performance.now());
@@ -511,7 +513,7 @@ export class ModelManager{
     worker!.postMessage({type:'iscribe:wasm-threads',requested});
     if(trial)worker!.postMessage({type:'iscribe:speaker-compute'});
     memoryMark('speaker-input',{pcmBytes:audio.byteLength});
-   meter.observation.transfer=postSpeakerAudio(worker!,{type:'iscribe:speakers',requestId,audio});
+   meter.observation.transfer=postSpeakerAudio(worker!,{type:'iscribe:speakers',requestId,audio,...(clusteringBackend(clustering)==='rust'?{clustering:'rust' as const}:{})});
    }),{timeoutMs:this.speakerIdleMs,pollMs:Math.min(1000,Math.max(5,this.speakerIdleMs/4)),onTimeout:()=>{stopped=true;this.retirement.terminate(worker);this.rejectPreload?.(new WorkerStalledError())}});
    if(generation!==this.generation)throw new Error('Операция отменена.');
    meter.finish(true,performance.now());this.phase('idle',null,null);

@@ -74,5 +74,16 @@
         "replace": "export declare function runSpeakerPass(audio: Float32Array, onProgress: (status: string, percent: number | null) => void): Promise<import('./diarize.js').SpeakerTurn[]>;\n//# sourceMappingURL=worker.d.ts.map"
       }
     ]
+  },
+  {
+    "file": "dist/diarize.js",
+    "sha256": "26ccaf745ae8249abc875bfa1ebeb757e40910215fcb3bda59d66aea72354e56",
+    "patchedSha256": "97f8469edbb5949f0a86d6402bf40f96ee0adbdfdce9d42ef1410e4a3b6e4e09",
+    "changes": [
+      {
+        "find": "export function clusterEmbeddings(embeddings, threshold, maxSamples) {",
+        "replace": "export function clusterEmbeddings(embeddings, threshold, maxSamples) {\n    const hook = globalThis.__iscribeClusterEmbeddings;\n    return typeof hook === 'function'\n        ? hook(clusterEmbeddingsJS, embeddings, threshold, maxSamples)\n        : clusterEmbeddingsJS(embeddings, threshold, maxSamples);\n}\nfunction clusterEmbeddingsJS(embeddings, threshold, maxSamples) {"
+      }
+    ]
   }
 ]

@@ -1,5 +1,18 @@
 # Test matrix
 
+## RUST-CLUSTER experimental gates (2026-12-19)
+
+| Gate | Expected result | Status |
+| --- | --- | --- |
+| CLUSTER-1 | Exact labels vs pinned optimized JS on empty, zero, tied, threshold, randomized and sampled/centroid synthetic inputs | PASS — Vitest |
+| CLUSTER-2 | Actual Rust WASM instantiates in Chromium; 501 synthetic vectors match JS; switch defaults to JS and toggles | PASS — Playwright |
+| CLUSTER-3 | Rust failure uses old JS and reports actual backend and both attempt timings | PASS — simulated failure unit test |
+| CLUSTER-4 | RUST selected before start, then JS on explicit speaker retry; saved ASR stays intact | PASS — mocked model Playwright |
+| CLUSTER-5 | Synthetic comparison of 1200 x 256 vectors, sample cap 400, five repetitions: median JS ~359 ms, Rust ~57 ms including instantiation/copy | PASS — local Node, not end-to-end benchmark; no universal speedup claim |
+| CLUSTER-6 | Standalone/web builds and package-integrity checks; inline WASM needs no extra fetch | PASS — local builds/preflight |
+| CLUSTER-REGRESSION | npm ci, typecheck, lint, Vitest (453 passed / 1 skipped), Playwright (20 E2E + 6 offline), both builds | PASS — local environment |
+| CLUSTER-7 | Real recording: same speakers/turns, diagnostics and timing in both variants, on target Windows/VDI device | NOT TESTED |
+
 PASS means an observed execution, not merely code presence. NOT TESTED is the initial status for hardware tests below.
 
 | Gate | Test | Expected result | Status |

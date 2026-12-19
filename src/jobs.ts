@@ -14,7 +14,7 @@ import type {QueuePriority} from './queueManager';
 import type {FinalQualityReport} from './finalQuality';
 import type {PipelineObservations} from './pipelineObservability';
 import type {DecoderIdentity} from './decoderDiagnostics';
-export type JobParams={model:WhisperId;language:'ru'|'en';diarize:boolean};
+export type JobParams={model:WhisperId;language:'ru'|'en';diarize:boolean;clustering?:import('./ml/clusteringBackend').ClusteringBackend};
 export type AudioCheck={status:'passed';checkedAt:number;report:AudioInspectionReport}|{status:'failed';checkedAt:number;problem:string};
 export type SpeakerDiagnostics={turns:number;unlabeled:number;segments:number;zeroDuration:number;emptyText?:number;validTurns?:number;invalidTurns?:number;mergedTurns?:number;speakerCount?:number;turnCoverageSeconds?:number;labeled?:number;overlapMatches?:number;boundaryMatches?:number;ambiguous?:number;uncovered?:number;weakEvidence?:number;invalidSegments?:number};
 export type WindowInspectionStrategy='whole'|'split';

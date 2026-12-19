@@ -58,7 +58,8 @@ export class FixtureManager{
   await new Promise<void>(resolve=>setTimeout(resolve,70));
   return [{start:6,end:8,text:`Окно ${windowNumber}`}];
  }
- async diarize(audio:Float32Array):Promise<SpeakerTurn[]>{
+ async diarize(audio:Float32Array,clustering:'js'|'rust'='js'):Promise<SpeakerTurn[]>{
+  localStorage.setItem(key('lastClustering'),clustering);
   if(enabled('failSpeakers'))throw new Error('Synthetic diarization failure');
   // Deterministic diarization gaps for browser acceptance. No real ML is used.
   if(enabled('speakerGaps'))return [{start:0,end:10,speaker:'Fixture Speaker'}];
