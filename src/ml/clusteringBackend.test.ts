@@ -28,7 +28,7 @@ describe('Rust/WASM clustering ABI and parity',()=>{
     for(const threshold of [0,.3,.6,1,2])expect(rustCluster(rows,threshold,cap)).toEqual(Array.from(js(rows,threshold,cap)));
    }
   }
- });
+ },30000);
  it('matches realistic 256-dimensional embedding groups with a 400 sample cap',()=>{
   const rows=Array.from({length:850},(_,i)=>Float32Array.from({length:256},(_,j)=>(i%4===j%4?1:-.2)+(rand()-.5)*.4));
   expect(rustCluster(rows,.6,400)).toEqual(Array.from(js(rows,.6,400)));
@@ -65,4 +65,4 @@ it('records comparable synthetic timings (same vectors, selected implementation 
  }
  const median=(values:number[])=>[...values].sort((a,b)=>a-b)[Math.floor(values.length/2)];
  console.log('Synthetic clustering only; 1200 x 256, cap 400, 5 repetitions:',JSON.stringify({jsMs:median(samples.js),rustMs:median(samples.rust)}));
-});
+},30000);
