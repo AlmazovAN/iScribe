@@ -23,7 +23,7 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
  const [language,setLanguage]=useState<'ru'|'en'>('ru');
  const performanceMode=state.performanceMode;
  const [diarize,setDiarize]=useState(true);
- const [clustering,setClustering]=useState<'js'|'rust'>('js');
+ const [clustering,setClustering]=useState<'js'|'rust'>('rust');
  const [drag,setDrag]=useState(false),[error,setError]=useState('');
  const [cancelTarget,setCancelTarget]=useState<string|null>(null);
  const openCancel=()=>{setCancelTarget(state.activeId);setCancelOpen(true)};

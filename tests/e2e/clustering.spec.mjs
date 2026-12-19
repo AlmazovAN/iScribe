@@ -3,11 +3,11 @@ import {test,expect} from '@playwright/test';
 test('clustering toggle and real Rust/WASM execute in Chromium without models',async({page})=>{
  await page.goto('/tests/e2e/harness.html');
  const group=page.getByRole('group',{name:'Кластеризация'});
- await expect(group.getByRole('button',{name:'JS',exact:true})).toHaveAttribute('aria-pressed','true');
- await group.getByRole('button',{name:'RUST',exact:true}).click();
  await expect(group.getByRole('button',{name:'RUST',exact:true})).toHaveAttribute('aria-pressed','true');
  await group.getByRole('button',{name:'JS',exact:true}).click();
  await expect(group.getByRole('button',{name:'JS',exact:true})).toHaveAttribute('aria-pressed','true');
+ await group.getByRole('button',{name:'RUST',exact:true}).click();
+ await expect(group.getByRole('button',{name:'RUST',exact:true})).toHaveAttribute('aria-pressed','true');
  const result=await page.evaluate(async()=>{
   const {rustCluster}=await import('/src/ml/clusteringBackend.ts');
   const {clusterEmbeddings}=await import('/node_modules/@yourdevice/engine/dist/diarize.js');
