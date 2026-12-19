@@ -1,5 +1,5 @@
 ﻿# iScribe Update & Build v7.1 — Windows PowerShell 5.1 / PowerShell 7
-# Auto: use local CI without route or integration confirmation prompts.
+# Auto: run local CI on the merge candidate or on current main.
 # Online remains an explicit command-line mode; ordinary BAT never selects it.
 # Local: test exact merge commit, then normal push; no Actions dispatch.
 # Online: dispatch CI once for the pinned candidate, wait, then ordinary PR merge.
@@ -799,7 +799,7 @@ if ($Mode -in @('DiagnosticsSetup','DiagnosticsCheck')) {
 try {
     $LogWriter=[IO.StreamWriter]::new($FullLog,$false,[Text.UTF8Encoding]::new($false))
     Write-Host 'iScribe Update & Build | Обновление, проверка и сборка' -ForegroundColor Cyan
-    Write-Host ("Запрошенный режим: $Mode. Auto использует локальный CI при наличии кандидата.")
+    Write-Host ("Запрошенный режим: $Mode. Auto всегда выполняет полный локальный CI.")
     Step '1. Подготовка и синхронизация исходного main'
     if ($Mode -eq 'MainOnly' -and ($PullRequest -gt 0 -or $IntegrationBranch -or $ExpectedHeadSha -or $Integrate)) { throw 'MainOnly не принимает параметры интеграции.' }
     Assert-Tools ($Mode -ne 'MainOnly')
@@ -815,7 +815,7 @@ try {
     $node=Capture 'node.exe' @('--version'); Log ('Node: '+$node.Text+' (CI использует Node 22)')
     $pr=$null
     if ($Mode -ne 'MainOnly') { Step '2. Поиск интеграционного PR'; $pr=Find-Candidate }
-    $route='MainOnly'
+    $route=if ($Mode -in @('Auto','Local')) { 'LocalMain' } else { 'MainOnly' }
     if ($pr) {
         $SelectedPR=[int]$pr.number
         $PinnedSha=[string]$pr.head.sha
@@ -838,10 +838,10 @@ try {
                 Assert-IntegrationAuthorization $route
             }
         }
-    } else { Log 'Интеграционный кандидат не выбран. Сборка актуального main без слияния.' }
+    } elseif ($route -eq 'LocalMain') { Log 'Готовых PR для слияния нет. Выполняем полный локальный CI на актуальном main.' }
     $DiagnosticRoute=$route
     Write-Host ("ИТОГ ВЫБОРА: маршрут $route; PR: $SelectedPR (0 — без кандидата).") -ForegroundColor Cyan
-    Write-Host 'Local — локальные испытания; Online — облачный CI; MainOnly — сборка main.'
+    Write-Host 'Local — локальный CI кандидата слияния; LocalMain — локальный CI main; Online — облачный CI; MainOnly — сборка main.'
     if ($route -eq 'Local') {
         Step '3. Локальный кандидат слияния в изолированном worktree'
         if ((Git-Text @('rev-parse',($BaseSha+':.github/workflows'))) -ne (Git-Text @('rev-parse',($PinnedSha+':.github/workflows')))) { throw 'Workflow changes require a separate reviewed integration; local push blocked.' }
@@ -883,11 +883,12 @@ try {
         $source=Join-Path $Worktree 'dist\iScribe.html'
         Assert-Html $source $Revision
     } else {
-        Step '3. Только синхронизация и сборка main'
+        if ($route -eq 'LocalMain') { Step '3. Синхронизация и полный локальный CI на main' }
+        else { Step '3. Синхронизация и сборка main' }
         $Revision=Sync-Main
-        Log 'Статус прежних CI не подтверждается этим маршрутом; выполняются сборка и release:check.'
         New-Worktree $Revision
-        Build-Only
+        if ($route -eq 'LocalMain') { Run-LocalCI }
+        else { Build-Only }
         $source=Join-Path $Worktree 'dist\iScribe.html'
         Assert-Html $source $Revision
     }

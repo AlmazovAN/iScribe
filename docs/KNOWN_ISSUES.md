@@ -1,5 +1,7 @@
 # Known issues and risks
 
+The default update launcher needs the same dependencies, Chromium and local test ports even when there are no ready release PRs. If a required check fails, the previously installed HTML stays in `dist`.
+
 Time code totals are estimates while transcription is running. The percentage uses the fragment count, so completed text can reach 100% before the audio end timestamp. An unknown or zero denominator displays a dash.
 
 A WebGPU timeout can stop the parallel speaker worker. The sequential pass runs after transcription. Live worker numbers are transient and are not restored from the saved queue.

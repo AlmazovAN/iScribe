@@ -1,5 +1,7 @@
 # iScribe — project status (2026-11-25)
 
+The default update launcher runs the full local CI after synchronizing `main`. It tests the merge candidate when a release PR is ready and tests current `main` otherwise. The verified standalone HTML replaces `dist/iScribe.html` after the checks pass.
+
 Every audio row now displays its current list number, language, model and known backend. Queue controls are in the audio heading. The Whisper and Time codes rows both report percentages.
 
 The Whisper counter always tracks the contiguous saved prefix. The window row shows each active ASR backend and its one-based window number only while inference is in progress. Deferred speaker work includes a reason when admission is denied or processing stops.
