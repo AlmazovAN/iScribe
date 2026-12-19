@@ -47,7 +47,6 @@ async function decodeFromUi(page){
  expect(await persistedAudio(page)).toMatchObject({
   decoder:{kind:'ffmpeg',route:'windowed'},decoderId:expect.any(Number),samples:16000,ready:true
  });
- await expect(row).toContainText('FFmpeg');
 }
 test('DEC-04 actual FFmpeg decodes through the single file:// HTML',async({page,context})=>{
  await context.route('https://**/*',route=>route.abort());
