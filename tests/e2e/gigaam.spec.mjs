@@ -6,7 +6,7 @@ test('GigaAM shares one selection with Whisper and occupies the last row',async(
  await expect(cards).toHaveCount(6);
  const radios=page.getByRole('radio');
  await expect(radios).toHaveCount(5);
- await expect(radios.nth(1)).toBeChecked();
+ await expect(radios.nth(3)).toBeChecked();
  for(const width of [1366,768,360]){
   await page.setViewportSize({width,height:900});
   const rects=await cards.evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().toJSON()));

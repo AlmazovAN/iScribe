@@ -229,7 +229,7 @@ export class JobRunner{
    const pipelineObservations=observePipeline(job.pipelineObservations,event);
    this.patch(id,{trace:appendTrace(job.trace,event),pipelineObservations});
  }
- init({pauseLogging=false,autoResume=false}={}){return this.initialization??=(async()=>{
+ init({logging,autoResume=false}:{logging?:boolean;autoResume?:boolean}={}){return this.initialization??=(async()=>{
   try{
    const disk=await this.store.list(false),exit=consumePageExit();
    const jobs=disk.map(j=>recoverJob(j,exit?.jobId===j.id?exit.event:null));
@@ -239,8 +239,10 @@ export class JobRunner{
    this.queue=ordered.map(j=>j.id);
    this.nextQueueOrder=disk.reduce((max,j)=>validQueueOrder(j.queueOrder)?Math.max(max,j.queueOrder):max,0);
    for(const job of disk)this.committedWindows.set(job.id,job.nextWindow);
-   try{this.frozenLog=await this.store.pausedDiagnostics(jobs)}catch{this.frozenLog=new Map();this.set({notice:'Не удалось загрузить настройку журнала.'})}
-   if(pauseLogging&&!this.frozenLog)this.frozenLog=this.reports(jobs);
+   if(logging!==true){
+    try{this.frozenLog=await this.store.pausedDiagnostics(jobs)}catch{this.frozenLog=new Map();this.set({notice:'Не удалось загрузить настройку журнала.'})}
+    if(logging===false&&!this.frozenLog)this.frozenLog=this.reports(jobs);
+   }
    setMemoryLogging(!this.frozenLog);
    this.set({jobs,logging:!this.frozenLog,queueCount:this.queue.length});
    const control=await this.store.queueControl();

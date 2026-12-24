@@ -390,3 +390,7 @@ Experimental v4 and Multilingual v2 share the existing job queue and use an inde
 Each ASR card has a confirmed, model-specific cache removal action. It also removes partial downloads. The active local session is released before deletion.
 
 GigaAM TXT downloads group word timings into phrases at export, including previously saved jobs. Whisper formatting and stored timings are unchanged.
+
+## Настройки вкладки
+
+В новой вкладке выбрана GigaAM v4 RNN-T, диагностика выключена. При F5 восстанавливаются выбранная модель и тумблер логирования. Параметры существующих заданий не меняются.

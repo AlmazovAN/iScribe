@@ -341,3 +341,7 @@ Single-thread WASM only. Multilingual v2 currently exposes RU and EN. The v4 mod
 After clearing a model, queued jobs that use it will need a fresh download. Another idle tab may still hold its own in-memory session until released.
 
 GigaAM phrase boundaries use punctuation and pauses of at least 1.5 seconds. Abbreviations and unusual punctuation can cause extra breaks. Previously downloaded files require a new export.
+
+## Настройки вкладки
+
+При запрете sessionStorage браузером настройки модели и логирования действуют до обновления страницы. После F5 применяются исходные значения.
