@@ -1846,6 +1846,25 @@ export class JobRunner{
    else this.patch(id,patch);
  }
  cancel(){if(!this.state.busy)return;const audioCheck=this.state.operation.startsWith('Проверка аудио');this.cancelled=true;this.abort?.abort();this.overlapManager?.cancel();this.recoveryManager?.cancel();if(!audioCheck)this.manager.cancel();if(!audioCheck)this.set({backend:'Не инициализировано'});if(this.manager.resourceBlocked||this.recoveryManager?.resourceBlocked)this.blockResources()}
+ async clearModel(model:AsrModelId,name:string){
+  if(this.state.busy||this.state.speakerDownload!=='idle')return;
+  this.set({busy:true,operation:'Очистка кэша',notice:''});
+  const clear=async()=>{
+   await this.manager.removeCachedModel(model);
+   this.set({notice:'Кэш '+name+' очищен.'});
+  };
+  try{
+   if(navigator.locks)await navigator.locks.request('iscribe-processing-v1',{ifAvailable:true},async lock=>{
+    if(!lock)throw new Error('Дождитесь завершения операции в другой вкладке.');
+    await clear();
+   });
+   else await clear();
+  }catch(error){this.set({notice:'Не удалось очистить кэш '+name+'. '+message(error)})}
+  finally{
+   this.set({busy:false,operation:''});
+   if(this.lifecycleBlocked)this.blockResources();else this.continuePending();
+  }
+ }
  async prepare(model:AsrModelId,wasmOnly=false){
   if(this.state.busy)return;
   if(this.lifecycleBlocked){this.blockResources();return}

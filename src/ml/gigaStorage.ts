@@ -20,6 +20,26 @@ export async function openWeights(){
  const has=async(f:FileInfo)=>await access(f.hash)===f.size;
  return {
   close:()=>db.close(),has,
+  async containsParts(files:FileInfo[]){
+   const store=db.transaction('weights').objectStore('weights');
+   return new Promise<boolean>((resolve,reject)=>{
+    const req=store.getAllKeys();
+    req.onsuccess=()=>resolve(req.result.some(key=>files.some(f=>key===f.hash||String(key).startsWith(f.hash+':'))));
+    req.onerror=()=>reject(req.error);
+   });
+  },
+  async remove(files:FileInfo[]){
+   return new Promise<void>((resolve,reject)=>{
+    const tx=db.transaction('weights','readwrite');
+    const store=tx.objectStore('weights');
+    tx.oncomplete=()=>resolve();
+    tx.onabort=()=>reject(tx.error);
+    for(const {hash} of files){
+     store.delete(hash);
+     store.delete(IDBKeyRange.bound(hash+':',hash+';',false,true));
+    }
+   });
+  },
   async read(f:FileInfo,target:Uint8Array){
    if(!await has(f))return false;
    for(let i=0;i<f.size;i+=chunk){

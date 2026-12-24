@@ -265,3 +265,11 @@ footer dialog{padding:0;max-width:410px}
 .drive-key input{width:215px;display:block;margin:6px 0}
 .drive [role=alert]{color:#923e30}
 @media(max-width:560px){.drive-line{align-items:stretch;flex-direction:column;gap:6px}.drive-line label{flex:auto}}
+
+.model-actions{display:flex;align-items:stretch;gap:6px;margin-top:auto;width:100%;min-width:0}
+.model .model-actions button{margin:0;min-width:0;max-width:none;white-space:normal}
+.model .model-actions .secondary{flex:1}
+.model .model-actions .clear-model{display:grid;place-items:center;flex:0 0 34px;width:34px;padding:5px;color:#38664f}
+.model .clear-model:disabled{color:#a7afa8;background:transparent}
+.model .clear-model:not(:disabled):hover{background:#e5efe5;border-color:#82a58d}
+@media(max-width:560px){.model-actions{grid-column:1/-1}}

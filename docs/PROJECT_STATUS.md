@@ -386,3 +386,5 @@ Public Google Drive files use Drive API v3. Paste a file link, select Add file a
 ## GigaAM RNN-T
 
 Experimental v4 and Multilingual v2 share the existing job queue and use an independent worker-side ONNX decoder. Each job keeps its ASR model ID. Checkpoint keys distinguish GigaAM from Whisper. The new iscribe-gigaam-1 database stores verified model files in 8 MiB blocks with a completion marker per file. Existing job stores and Whisper cache keys are unchanged.
+
+Each ASR card has a confirmed, model-specific cache removal action. It also removes partial downloads. The active local session is released before deletion.

@@ -113,11 +113,24 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
      <div className="ratings">{m.speed===0?<span>Экспериментальная · CPU</span>:<><Rating label="Скорость" value={m.speed}/><Rating label="Точность" value={m.accuracy}/></>}</div>
      <WhisperDownloadStatus name={m.name} size={modelState.sizes[m.id]} cached={modelState.cached[m.id]} active={runner.manager.active===m.id} download={modelState.downloads[m.id]}/>
      {m.speed===0&&runner.manager.active===m.id&&modelState.cached[m.id]===false&&<small>Модель доступна до выгрузки. Для работы офлайн проверьте доступ к хранилищу и повторите загрузку.</small>}
+     <div className="model-actions">
      <button className="secondary" disabled={modelBusy||(selected===m.id&&runner.manager.active===m.id)} onClick={()=>{if(m.id==='whisper-large-v3'&&!largeAllowed())return;setSelected(m.id);void runner.prepare(m.id)}}>{modelState.downloads[m.id]?.phase==='waiting'?'Ожидание вкладки':
       modelState.downloads[m.id]?.phase==='loading'?'Подготовка…':
       modelState.downloads[m.id]?.phase==='initializing'||modelState.downloads[m.id]?.phase==='checking'?'Подготовка…':
       selected===m.id&&runner.manager.active===m.id?'Выбрана · используется':
       modelState.cached[m.id]?(selected===m.id?'Выбрана · в кэше':'Выбрать'):'Скачать'}</button>
+     <button type="button" className="clear-model" aria-label={'Очистить кэш '+m.name}
+      title={'Очистить кэш '+m.name+(modelState.partial[m.id]?' · неполная загрузка':'')}
+      disabled={modelBusy||state.speakerDownload!=='idle'||!(modelState.cached[m.id]||modelState.partial[m.id])}
+      onClick={()=>{
+       if(window.confirm('Удалить файлы '+m.name+' с устройства? Для повторного использования потребуется скачать модель заново. Записи, текст и другие модели сохранятся.'))void runner.clearModel(m.id,m.name);
+      }}>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+       <path d="m19 2-8 9m-3 1 3-2 4 4-2 3zM8 12c-1 3-3 4-6 5 3 4 8 5 13 4l-2-4M7 20l2-2m2 3 1-2"/>
+       <path d="M5 2q0 3-3 3 3 0 3 3 0-3 3-3-3 0-3-3Zm15 7q0 2-2 2 2 0 2 2 0-2 2-2-2 0-2-2Z"/>
+      </svg>
+     </button>
+     </div>
     </article>;
  const speakerButton=state.speakerDownload==='pending'?(state.activeId?'После текущей записи':'После текущей операции'):
   state.speakerDownload==='loading'?'Загрузка комплекта…':

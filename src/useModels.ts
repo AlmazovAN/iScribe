@@ -2,6 +2,7 @@ import {useEffect,useState} from 'react';
 import type {ModelManager,WhisperDownloadProgress,AsrModelId} from './ml/manager';
 export function useModels(manager:ModelManager,busy:boolean,speakerDownload:'idle'|'pending'|'loading'){
  const [cached,setCached]=useState<Partial<Record<AsrModelId,boolean>>>({});
+ const [partial,setPartial]=useState<Partial<Record<AsrModelId,boolean>>>({});
  const [sizes,setSizes]=useState<Partial<Record<AsrModelId,number>>>({});
  const [downloads,setDownloads]=useState<Partial<Record<AsrModelId,WhisperDownloadProgress>>>({});
  const [speakers,setSpeakers]=useState({segmentation:'Проверка кэша',embedding:'Проверка кэша',ready:false});
@@ -19,6 +20,7 @@ export function useModels(manager:ModelManager,busy:boolean,speakerDownload:'idl
   void Promise.all((['whisper-base','whisper-small','whisper-large-v3','gigaam-v4-rnnt','gigaam-multilingual-v2'] as const).map(async id=>{
    const info=await manager.cacheInfo(id);
    if(!alive)return;
+   setPartial(s=>({...s,[id]:Boolean(info.partial)}));
    setCached(s=>({...s,[id]:info.cached}));
    if(info.bytes||!info.cached)setSizes(s=>({...s,[id]:info.bytes}));
   }));
@@ -30,5 +32,5 @@ export function useModels(manager:ModelManager,busy:boolean,speakerDownload:'idl
   void manager.speakersCached().then(c=>{if(alive)setSpeakers({segmentation:c.segmentation?'В кэше':'Не скачана',embedding:c.embedding?'В кэше':'Не скачана',ready:c.segmentation&&c.embedding})});
   return()=>{alive=false};
  },[manager,busy,speakerDownload]);
- return {cached,sizes,downloads,speakers};
+ return {cached,partial,sizes,downloads,speakers};
 }

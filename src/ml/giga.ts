@@ -7,7 +7,13 @@ export async function gigaInfo(id:GigaId){
  const bytes=gigaSize(id);
  const cache=await openWeights().catch(()=>undefined);
  try{
-  for(const f of Object.values(gigaFiles[id]))if(!await cache?.has(f))return {cached:false,bytes};
+  const files=Object.values(gigaFiles[id]);
+  for(const f of files)if(!await cache?.has(f))return {cached:false,bytes,partial:await cache?.containsParts(files)};
   return {cached:true,bytes};
  }catch{return {cached:false,bytes}}finally{cache?.close()}
+}
+
+export async function removeGigaFiles(id:GigaId){
+ const cache=await openWeights();
+ try{await cache.remove(Object.values(gigaFiles[id]))}finally{cache.close()}
 }

@@ -14,7 +14,7 @@ it('requires every verified file before advertising offline readiness',async()=>
  const id='gigaam-v4-rnnt';
  const files=Object.values(gigaFiles[id]);
  const match=vi.fn(async(f:{hash:string})=>files.some(file=>file.hash===f.hash));
- vi.spyOn(storage,'openWeights').mockResolvedValue({has:match,close:vi.fn(),read:vi.fn(),write:vi.fn(),invalidate:vi.fn()});
+ vi.spyOn(storage,'openWeights').mockResolvedValue({has:match,containsParts:vi.fn(),remove:vi.fn(),close:vi.fn(),read:vi.fn(),write:vi.fn(),invalidate:vi.fn()});
  try{
   expect((await gigaInfo(id)).cached).toBe(true);
   expect(match).toHaveBeenCalledTimes(4);

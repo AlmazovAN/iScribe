@@ -509,3 +509,5 @@ src/mediaImport.test.ts checks extensions, size boundaries, PCM handling, URL pa
 - tests/e2e/gigaam.spec.mjs covers exclusive selection and placement at 360, 768 and 1366 px.
 - Real-model check in Chromium from file:// with local copies of pinned ONNX weights and the public GigaAM example.wav. Verify words, increasing timestamps, completed job and TXT controls. Reload, disable network, select cached model and wait for ready.
 - Before release repeat on Edge and Chrome using direct downloads, a long reference meeting, interruptions, speaker attribution and mixed model queue. Compare error rate, peak RAM and wall time with Whisper Small.
+
+tests/offline/model-clear.spec.mjs uses isolated Chromium storage to verify cancellation, removal of complete and partial model fixtures, retention of other models and state after reload.

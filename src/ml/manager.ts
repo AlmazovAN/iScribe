@@ -1,4 +1,4 @@
-import {gigaInfo,isGiga,type GigaId} from './giga';
+import {removeGigaFiles,gigaInfo,isGiga,type GigaId} from './giga';
 import {memoryEnabled,memoryMark,memoryWorkerCreated,memoryWorkerMessage} from '../performance/memoryProfiler';
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
 import {timestampFastRequested} from '../performance/engineTuning';
@@ -16,7 +16,7 @@ import {MAX_ASR_WINDOW_SAMPLES,withActivityWatchdog,WorkerStalledError} from './
 import {WorkerRetirement} from '../performance/resourceLifecycle';
 import {VAD_BLOCK,VAD_MAX_SAMPLES} from './vad';
 import {ALIGNMENT_CONTRACT,ALIGNMENT_MAX_SEGMENTS,ALIGNMENT_MAX_TOKENS,segmentCrop,type AlignmentLanguage,type AlignmentSegment,type AlignmentReport,type AlignmentRow,type WordSpan} from './forcedAlignment';
-import {inspectWhisperCache,checkWhisperCache,recordWhisperCache,checkSpeakerCache,speakerRepos} from './cache';
+import {removeWhisperFiles,inspectWhisperCache,checkWhisperCache,recordWhisperCache,checkSpeakerCache,speakerRepos} from './cache';
 declare const __iscribeWasmBinary:ArrayBuffer;
 function createEngineWorker(retirement:WorkerRetirement):Worker{
  retirement.assertUsable();
@@ -148,6 +148,11 @@ export class ModelManager{
  capabilities:CapabilityReport|null=null;
  onWhisperProgress:(id:AsrModelId,progress:WhisperDownloadProgress)=>void=()=>{};
  onProgress:(text:string,percent:number|null)=>void=()=>{};
+ async removeCachedModel(id:AsrModelId){
+  if(this.busy||this.active===id&&!this.releaseIdle())throw new Error('Модель занята.');
+  if(isGiga(id))await removeGigaFiles(id);
+  else await removeWhisperFiles(repos[id]);
+ }
  async cacheInfo(id:AsrModelId){return isGiga(id)?gigaInfo(id):inspectWhisperCache(repos[id])}
  async cached(id:AsrModelId){return isGiga(id)?(await gigaInfo(id)).cached:checkWhisperCache(repos[id])}
  async prepare(id:AsrModelId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean}={}):Promise<PreparedModel>{
