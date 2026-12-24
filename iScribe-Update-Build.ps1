@@ -1,4 +1,4 @@
-﻿# iScribe Update & Build v7.2 — Windows PowerShell 5.1 / PowerShell 7
+﻿# iScribe Update & Build v7.3 experimental auto queue — Windows PowerShell 5.1 / PowerShell 7
 # Auto: run local CI on the merge candidate or on current main.
 # Online remains an explicit command-line mode; ordinary BAT never selects it.
 # Local: test exact merge commit, then normal push; no Actions dispatch.
@@ -507,6 +507,104 @@ function Wait-CI {
     } while ((Get-Date) -lt $deadline)
     throw 'Время ожидания CI истекло. Проверьте Actions по request_id из журнала. Скрипт не запускает повторные испытания и не объединяет PR при неизвестном результате.'
 }
+# Auto queue: preserve local tracked edits before touching main.
+function Invoke-AutoQueue {
+    Set-Location -LiteralPath $script:Root
+    $base=Fetch-Main
+    if (Git-Text @('status','--porcelain','--untracked-files=no')) {
+        $branch='codex/local-snapshot-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)
+        Run 'git.exe' @('switch','-c',$branch)
+        Run 'git.exe' @('add','-u')
+        Run 'git.exe' @('commit','-m','Preserve local tracked development before integration')
+        Log ('Локальные изменения сохранены: '+$branch)
+    }
+    $untracked=Git-Text @('ls-files','--others','--exclude-standard')
+    if ($untracked) { Log 'Внимание: новые неотслеживаемые файлы не публикуются автоматически.' }
+    for ($iteration=0;$iteration -lt 200;$iteration++) {
+        Set-Location -LiteralPath $script:Root
+        Assert-CleanTracked
+        $base=Fetch-Main
+        $script:BaseSha=$base
+        Run 'git.exe' @('fetch','--prune','origin')
+        $all=@()
+        for ($page=1;$page -le 20;$page++) {
+            $batch=@(Gh-Json @('api',('repos/'+$Repository+'/pulls?state=open&per_page=100&page='+$page)) | Where-Object {$_ -ne $null})
+            $all+=$batch
+            if ($batch.Count -lt 100) { break }
+            if ($page -eq 20) { throw 'PR inventory exceeds safe pagination limit.' }
+        }
+        $items=@()
+        foreach ($p in $all) {
+            if ($p.base.ref -ne 'main' -or $p.head.repo.full_name -ne $Repository) { continue }
+            if ($p.draft) { throw ('Draft PR requires readiness confirmation: #'+$p.number) }
+            Run 'git.exe' @('fetch','origin',('refs/heads/'+$p.head.ref))
+            if ((Git-Text @('rev-parse','FETCH_HEAD')) -cne $p.head.sha) { throw 'PR head changed during fetch.' }
+            if (!(Test-Ancestor $p.head.sha $base)) {
+                $items+= [pscustomobject]@{Sha=[string]$p.head.sha;Name=[string]$p.head.ref;Priority=1;Date=[datetime]$p.created_at;PR=[int]$p.number}
+            }
+        }
+        foreach ($h in @(Get-LocalHeads $base)) {
+            $date=Git-Text @('show','-s','--format=%cI',$h.Sha)
+            $items+= [pscustomobject]@{Sha=$h.Sha;Name=$h.Name;Priority=0;Date=[datetime]$date;PR=0}
+        }
+        $refs=Git-Text @('for-each-ref',('--no-merged='+$base),'--format=%(objectname) %(refname:short)','refs/remotes/origin/')
+        foreach ($line in ($refs -split '\r?\n')) {
+            if ($line -match '^([0-9a-f]{40}) origin/(.+)$') {
+                $sha=$Matches[1];$name=$Matches[2]
+                if ($name -in @('HEAD','main') -or $sha -in @($items | ForEach-Object {$_.Sha})) { continue }
+                $date=Git-Text @('show','-s','--format=%cI',$sha)
+                $items+= [pscustomobject]@{Sha=$sha;Name=$name;Priority=2;Date=[datetime]$date;PR=0}
+            }
+        }
+        if (!$items.Count) {
+            $script:Revision=Sync-Main
+            New-Worktree $script:Revision
+            Run-LocalCI
+            $source=Join-Path $script:Worktree 'dist/iScribe.html'
+            Assert-Html $source $script:Revision
+            Install-Html $source $script:Revision
+            return
+        }
+        $item=$items | Sort-Object Priority,Date,Sha | Select-Object -First 1
+        $head=$item.Sha
+        $script:PinnedSha=$head
+        $script:SelectedPR=$item.PR
+        Log ('Интеграция: '+$item.Name+' '+$head+'; PR='+$item.PR)
+        if ((Git-Text @('rev-parse',($base+':.github/workflows'))) -ne (Git-Text @('rev-parse',($head+':.github/workflows')))) { throw 'Workflow changes require a separate reviewed integration.' }
+        New-Worktree $base
+        Run 'git.exe' @('merge','--no-ff','--no-edit',$head)
+        $merge=Git-Text @('rev-parse','HEAD')
+        $script:Revision=$merge
+        if (!(Test-Ancestor $head $merge)) { throw 'Candidate missing from merge.' }
+        Run-LocalCI
+        Assert-Html (Join-Path $script:Worktree 'dist/iScribe.html') $merge
+        if ((Fetch-Main) -cne $base) { throw 'Remote main changed during CI; retry.' }
+        if ($item.PR) {
+            $fresh=Get-PR $item.PR
+            if ($fresh.state -ne 'open' -or $fresh.draft -or $fresh.head.sha -cne $head -or $fresh.base.sha -cne $base) { throw 'PR changed during CI.' }
+        } else {
+            $existing=@($all | Where-Object {$_.head.sha -ceq $head -and $_.base.ref -eq 'main' -and $_.head.repo.full_name -eq $Repository})
+            if (!$existing.Count) {
+                $branch='codex/auto-'+$head.Substring(0,16)
+                Run 'git.exe' @('push','origin',($head+':refs/heads/'+$branch))
+                $pr=Gh-Json @('api',('repos/'+$Repository+'/pulls'),'-X','POST','-f',('head='+$branch),'-f','base=main','-f',('title=iScribe auto '+$head.Substring(0,12)))
+                $script:SelectedPR=[int]$pr.number
+            }
+        }
+        Set-Location -LiteralPath $script:Root
+        Assert-CleanTracked
+        if ((Fetch-Main) -cne $base) { throw 'Remote main changed before push.' }
+        Run 'git.exe' @('push','origin',($merge+':refs/heads/main'))
+        $script:RemoteChanged=$true
+        if ((Fetch-Main) -cne $merge) { throw 'Remote main differs from tested merge.' }
+        Run 'git.exe' @('worktree','remove','--force',$script:Worktree)
+        $script:WorktreeRegistered=$false
+        $script:Worktree=$null
+        Log ('Интегрировано: '+$merge)
+    }
+    throw 'Auto queue exceeded 200 integrations; retry to continue.'
+}
+
 function New-Worktree([string]$Commit) {
     Set-Location -LiteralPath $script:Root
     $script:Worktree=Join-Path $env:TEMP ('iscribe-verify-'+[guid]::NewGuid().ToString('N'))
@@ -893,8 +991,17 @@ try {
     Log "Репозиторий: $Root"
     Log ('Постоянный HTML: '+(Join-Path $Root 'dist/iScribe.html'))
     $lockPath=Join-Path $Root '.git/iscribe-update.lock'
-    try { $script:BuildLock=[IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None') }
-    catch { throw 'Не удалось получить блокировку обновления. Проверьте, не запущена ли другая сборка.' }
+    $deadline=[DateTime]::UtcNow.AddMinutes(10)
+    $script:BuildLock=$null
+    while ($null -eq $script:BuildLock) {
+        try { $script:BuildLock=[IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None') }
+        catch {
+            $cause=$_.Exception.GetBaseException()
+            if ($cause -isnot [IO.IOException] -or ($cause.HResult -band 65535) -notin @(32,33) -or [DateTime]::UtcNow -ge $deadline) { throw }
+            Start-Sleep -Seconds 2
+        }
+    }
+    Log 'Блокировка обновления получена.'
     if ($VerifyOnlySha) {
         if ((Git-Text @('rev-parse','--verify',($VerifyOnlySha+'^{commit}'))) -cne $VerifyOnlySha) { throw 'Не найден проверяемый коммит.' }
         New-Worktree $VerifyOnlySha
@@ -902,6 +1009,12 @@ try {
         Assert-Html (Join-Path $Worktree 'dist/iScribe.html') $VerifyOnlySha
         $ExitCode=0
         Log 'PASS: локальная проверка завершена. GitHub и рабочий HTML не изменялись.'
+        exit 0
+    }
+    if ($Mode -eq 'Auto' -and !$PullRequest -and !$IntegrationBranch -and !$ExpectedHeadSha -and !$Integrate) {
+        Invoke-AutoQueue
+        $ExitCode=0
+        Write-Host 'PASS: HTML обновлён. Обновите вкладку браузера (F5).' -ForegroundColor Green
         exit 0
     }
     $Revision=Sync-Main
