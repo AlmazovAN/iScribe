@@ -33,7 +33,7 @@ async function finished(runner:JobRunner){
 }
 it('persists observed run, 3 checkpoint timings, inferred RTF and redacted JSON across reload',async()=>{
  const {store,fake,runner,downloadDiagnostic}=setup();
- await runner.init();
+ await runner.init();await runner.setLogging(true);
  await runner.add([new File(['SECRET BINARY'],'PRIVATE-MEETING.mp3')],
   {model:'whisper-small',language:'ru',diarize:true});
  const id=runner.snapshot().jobs.at(-1)!.id;
@@ -71,7 +71,7 @@ it('after refresh measures only newly committed 30 seconds and preserves prior c
  const original=createJob(file,{model:'whisper-small',language:'ru',diarize:false});
  await store.save({...original,stage:'interrupted',nextWindow:1,
   segments:[{start:3,end:4,text:'already committed'}]},file);
- await runner.init();
+ await runner.init();await runner.setLogging(true);
  runner.enqueue(original.id);await finished(runner);
  const saved=(await store.get(original.id,false))!;
  expect(saved).toMatchObject({stage:'done',nextWindow:3,
@@ -85,7 +85,7 @@ it('after refresh measures only newly committed 30 seconds and preserves prior c
 
 it('speaker-only retry increases run counter but does not add ASR timings or processed audio',async()=>{
  const {store,fake,runner}=setup();
- await runner.init();
+ await runner.init();await runner.setLogging(true);
  await runner.add([new File(['a'],'speaker-retry.wav')],
   {model:'whisper-small',language:'ru',diarize:true});
  const id=runner.snapshot().jobs.at(-1)!.id;
@@ -105,7 +105,7 @@ it('speaker-only retry increases run counter but does not add ASR timings or pro
 
 it('changes performance mode only on the next window and keeps existing checkpoints',async()=>{
  const {store,fake,runner,boundaryWait}=setup();
- await runner.init();runner.setPerformanceMode('eco');
+ await runner.init();await runner.setLogging(true);runner.setPerformanceMode('eco');
  fake.transcribe.mockImplementationOnce(async()=>{
   expect(runner.snapshot().activeResourcePolicy?.effective).toBe('eco');
   runner.setPerformanceMode('max');
@@ -124,7 +124,7 @@ it('changes performance mode only on the next window and keeps existing checkpoi
 
 it('reuses settled ASR payload storage without changing checkpoints',async()=>{
  const {store,fake,runner}=setup();
- await runner.init();runner.setPerformanceMode('max');
+ await runner.init();await runner.setLogging(true);runner.setPerformanceMode('max');
  await runner.add([new File(['a'],'memory.wav')],{model:'whisper-small',language:'ru',diarize:false});
  const id=runner.snapshot().jobs.at(-1)!.id;
  runner.enqueue(id);await finished(runner);

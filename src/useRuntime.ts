@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import type {TranscriptSegment} from '@yourdevice/engine';
 import {decodeAudio} from './audio';
-import {ModelManager,type WhisperId,type WhisperDownloadProgress} from './ml/manager';
+import {ModelManager,type AsrModelId,type WhisperDownloadProgress} from './ml/manager';
 export function useRuntime(){
  const [speakerStages,setSpeakerStages]=useState({segmentation:'Кеш не подтверждён',embedding:'Кеш не подтверждён'});
  const [speakersReady,setSpeakersReady]=useState(false);
@@ -10,18 +10,18 @@ export function useRuntime(){
  const [resultFile,setResultFile]=useState('recording');
  const [segments,setSegments]=useState<TranscriptSegment[]>([]);
  const [complete,setComplete]=useState(false);
- const [verified,setVerified]=useState<Partial<Record<WhisperId,boolean>>>({});
+ const [verified,setVerified]=useState<Partial<Record<AsrModelId,boolean>>>({});
  const audioAbort=useRef<AbortController|null>(null);
  const [manager]=useState(()=>new ModelManager());
  const [busy,setBusy]=useState(false);
  const [status,setStatus]=useState('Ожидание');
  const [percent,setPercent]=useState<number|null>(0);
  const [error,setError]=useState('');
- const [active,setActive]=useState<WhisperId|null>(null);
+ const [active,setActive]=useState<AsrModelId|null>(null);
  const [backend,setBackend]=useState('Не инициализировано');
- const [downloads,setDownloads]=useState<Partial<Record<WhisperId,WhisperDownloadProgress>>>({});
- const preparing=useRef<WhisperId|null>(null);
- const [cached,setCached]=useState<Partial<Record<WhisperId,boolean>>>({});
+ const [downloads,setDownloads]=useState<Partial<Record<AsrModelId,WhisperDownloadProgress>>>({});
+ const preparing=useRef<AsrModelId|null>(null);
+ const [cached,setCached]=useState<Partial<Record<AsrModelId,boolean>>>({});
  const locked=useRef(false);const epoch=useRef(0);const mounted=useRef(true);
  useEffect(()=>{
   mounted.current=true;
@@ -32,7 +32,7 @@ export function useRuntime(){
  manager.onWhisperProgress=(id,progress)=>{if(mounted.current)setDownloads(d=>({...d,[id]:progress}))};
  manager.onSpeakerProgress=(id,stage)=>{if(mounted.current)setSpeakerStages(s=>({...s,[id]:stage}))};
  manager.onProgress=(text,value)=>{if(mounted.current){setStatus(text);setPercent(value)}};
- async function prepare(id:WhisperId){
+ async function prepare(id:AsrModelId){
   if(locked.current)return;locked.current=true;const run=++epoch.current;preparing.current=id;setDownloads(d=>({...d,[id]:{phase:'loading'}}));setBusy(true);setError('');setActive(null);setBackend('Инициализация…');
   try{
    const result=await manager.prepare(id);if(run!==epoch.current||!mounted.current)return;
@@ -51,7 +51,7 @@ export function useRuntime(){
   }catch(e){if(operation===epoch.current&&mounted.current){setError(e instanceof Error?e.message:String(e));setStatus('Загрузка моделей говорящих не завершена.')}}
   finally{if(operation===epoch.current&&mounted.current){locked.current=false;setBusy(false)}}
  }
- async function run(file:File,id:WhisperId,diarize:boolean){
+ async function run(file:File,id:AsrModelId,diarize:boolean){
   if(locked.current)return;
   if(manager.active!==id){setError('Нажмите «Скачать» или «Выбрать» для выбранной модели.');return}
   locked.current=true;const operation=++epoch.current;const controller=new AbortController();audioAbort.current=controller;

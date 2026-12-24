@@ -37,7 +37,7 @@ if ($errors.Count -ne 0) {
 }
 Write-Host 'PASS PowerShell parser'
 $script:Pass++
-$wanted=@('Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
+$wanted=@('Get-LocalHeads','Get-QueuedHead','Select-LocalRelease','Get-PrimaryCheckout','Publish-LocalCandidate','Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
 # Load only named top-level function definitions, never the main script.
 foreach ($name in $wanted) {
     $nodes=@($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name })
@@ -414,6 +414,44 @@ Check 'CI-09 synthetic decoder evidence uses only bounded known tokens' {
     Equal (ConvertTo-SafeLogLine ('ISCRIBE_DEC_SYNTHETIC_V1 index=1 message='+('error '*48)+'error')) $null
 }
 
+Check 'linked checkout resolves the common primary directory' {
+    function Git-Text { return (Join-Path $PSScriptRoot '../.git') }
+    Equal (Get-PrimaryCheckout 'secondary') ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')))
+}
+Check 'unmerged heads preserve exact branch identities' {
+    function Git-Text { return (('a'*40)+' codex/local'+[Environment]::NewLine+('b'*40)+' other') }
+    $heads=@(Get-LocalHeads ('c'*40))
+    Equal $heads.Count 2
+    Equal $heads[0].Name 'codex/local'
+    Equal $heads[1].Sha ('b'*40)
+}
+Check 'merged local release is ignored and divergent release refused' {
+    function Test-Ancestor { return $true }
+    Equal (Get-QueuedHead ('b'*40)) $null
+    function Test-Ancestor { return $false }
+    Throws { Get-QueuedHead ('b'*40) }
+}
+Check 'local choice pins only the explicitly selected SHA' {
+    function Test-Ancestor { return $true }
+    function Git-Text { return '' }
+    function Read-Host { return ('a'*12) }
+    $heads=@([pscustomobject]@{Name='codex/local';Sha=('a'*40)})
+    $script:Calls.Clear()
+    Equal (Select-LocalRelease ('b'*40) $heads @(('a'*40))) $null
+    Equal $script:Calls.Count 0
+    Equal (Select-LocalRelease ('b'*40) $heads @()) ('a'*40)
+    Equal $script:Calls.Count 1
+    Equal $script:Calls[0] ('git.exe update-ref refs/iscribe/ready '+('a'*40)+' '+('0'*40))
+    function Read-Host { return 'wrong' }
+    Throws { Select-LocalRelease ('b'*40) $heads @() }
+    Equal $script:Calls.Count 1
+}
+Check 'changed local pin prevents any remote write' {
+    function Assert-LocalPin { throw 'stale' }
+    $script:Calls.Clear()
+    Throws { Publish-LocalCandidate ('a'*40) ('b'*40) } 'stale'
+    Equal $script:Calls.Count 0
+}
 Write-Host "CI-06 OFFLINE: $script:Pass passed, $script:Fail failed"
 if ($script:Fail -ne 0) { exit 1 }
 exit 0

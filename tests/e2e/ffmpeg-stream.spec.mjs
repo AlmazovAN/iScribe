@@ -132,7 +132,7 @@ test('short WAV uses real windowed FFmpeg shared by simulated ASR and streaming 
   };
   const runner=new JobRunner({manager,decoderPreference:'ffmpeg',checkpointArtifacts:true,download:()=>{},
    speakerOverlap:{enabled:true,availableMiB:null,deviceMemoryGiB:8,logicalProcessors:8,createManager:()=>aux}});
-  await runner.init();await runner.add([new File([wav],'small.wav')],{model:'whisper-base',language:'ru',diarize:true});
+  await runner.init();await runner.setLogging(true);await runner.add([new File([wav],'small.wav')],{model:'whisper-base',language:'ru',diarize:true});
   const id=runner.snapshot().jobs[0].id;
   runner.enqueue(id);
   await new Promise(resolve=>{const off=runner.subscribe(()=>{if(!runner.snapshot().busy){off();resolve()}})});

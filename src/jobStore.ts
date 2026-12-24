@@ -184,7 +184,9 @@ export class JobStore{
  // Job-scoped snapshots follow the same deletion rules as other artifacts.
  async pausedDiagnostics(jobs:Job[]){
   const key='diagnostic-pause-v1';
-  if(await this.getArtifact('@iscribe-log',key)!==true)return undefined;
+  const paused=await this.getArtifact('@iscribe-log',key);
+  if(paused===false)return undefined;
+  if(paused!==true)return new Map<string,RecordingReport>();
   const reports=new Map<string,RecordingReport>();
   await Promise.all(jobs.map(async job=>{
    const saved=await this.getArtifact(job.id,key) as RecordingReport|undefined;

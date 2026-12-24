@@ -33,11 +33,12 @@ async function persistedAudio(page){
 }
 async function decodeFromUi(page){
  await expect(page.getByRole('button',{name:'Выбрать файлы'})).toBeEnabled();
+ await page.locator('.diagnostics-link').click();
+ await page.getByRole('switch',{name:'Логирование'}).check();
+ await page.keyboard.press('Escape');
  await page.getByLabel('Выбрать аудиозаписи',{exact:true}).setInputFiles({
   name:'synthetic-release.wav',mimeType:'audio/wav',buffer:syntheticWav()
  });
- const row=page.locator('.file-row');
- await row.getByRole('button',{name:'Начать',exact:true}).click();
  // Stream open decodes a bounded tail to determine the exact PCM length.
  // The first ASR window requires model weights, which this test blocks.
  await expect.poll(async()=>{

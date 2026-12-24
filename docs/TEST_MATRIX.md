@@ -1,5 +1,9 @@
 # Test matrix
 
+The FIFO reload scenario checks the ten-second button fill, automatic checkpoint continuation, single-line controls and numbered completed rows. A saved pause requires a click.
+
+Chromium checks JS by default and explicit Rust selection. Chromium acceptance covers automatic enqueue on selection and drop, FIFO continuation, stop and delete states, three TXT variants and the opt-in diagnostics dialog. Model inference uses fixtures.
+
 Updater acceptance covers a launch with an empty release inventory. `Auto` synchronizes `main`, selects `LocalMain`, runs TypeScript, lint, Vitest, both Chromium suites and release checks, and installs the HTML for the exact checked revision. The PowerShell harness exercises the release-candidate and local CI gates.
 
 Audio row UI tests cover estimated and final fragment percentages including trailing silence, WebGPU and WASM labels, numbering outside the queue, pause, resume, priority and removal.
@@ -494,3 +498,16 @@ Time codes: проверяется оценка по сохранённой дл
 
 ### Base download verification
 A temporary standalone Chromium profile downloaded the actual multilingual Base quantized encoder and merged decoder, initialized the model, then initialized it again after offline reload. This covers the WASM profile. WebGPU weights and performance were not verified. Browser tests also cover deferred preparation during lock contention.
+
+## Media import and recording enhancement
+
+src/mediaImport.test.ts checks extensions, size boundaries, PCM handling, URL parsing, resource keys and bounded downloads. tests/e2e/media-import.spec.mjs generates delayed MOV audio with the installed FFmpeg core and compares PCM across seeks. tests/offline/media-import.spec.mjs exercises file:// import with mocked Drive responses, captured settings and narrow layout. Real phone footage, a full 1 GiB import, live Drive and hardware Whisper accuracy remain NOT TESTED.
+
+## GigaAM acceptance
+
+- src/ml/giga.test.ts covers manifest sizes, cache completeness, silent PCM and token grouping.
+- tests/e2e/gigaam.spec.mjs covers exclusive selection and placement at 360, 768 and 1366 px.
+- Real-model check in Chromium from file:// with local copies of pinned ONNX weights and the public GigaAM example.wav. Verify words, increasing timestamps, completed job and TXT controls. Reload, disable network, select cached model and wait for ready.
+- Before release repeat on Edge and Chrome using direct downloads, a long reference meeting, interruptions, speaker attribution and mixed model queue. Compare error rate, peak RAM and wall time with Whisper Small.
+
+tests/offline/model-clear.spec.mjs uses isolated Chromium storage to verify cancellation, removal of complete and partial model fixtures, retention of other models and state after reload.

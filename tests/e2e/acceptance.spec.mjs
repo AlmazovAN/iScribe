@@ -5,6 +5,14 @@ const HARNESS='/tests/e2e/harness.html';
 const row=page=>page.locator('.file-row');
 const small=page=>page.locator('.model-panel .model').nth(1);
 const diagnostics=page=>page.locator('.diagnostics-panel');
+const openLog=async page=>page.locator('footer .diagnostics-link').click();
+const enableLog=async page=>{
+ await openLog(page);
+ const toggle=diagnostics(page).getByRole('switch');
+ await expect(toggle).not.toBeChecked();
+ await toggle.check();
+ await page.keyboard.press('Escape');
+};
 const add=async(page,name)=>{
  await page.getByLabel('Выбрать аудиозаписи',{exact:true}).setInputFiles({
   name,mimeType:'audio/wav',buffer:Buffer.from([0x52,0x49,0x46,0x46])
@@ -13,7 +21,7 @@ const add=async(page,name)=>{
 };
 const loadFixture=async page=>{
  await small(page).getByRole('button',{name:'Скачать'}).click();
- await expect(small(page).locator('.download-status')).toContainText(/готова к работе/i);
+ await expect(small(page).locator('.download-status')).toContainText('Готово');
 };
 const snapshot=async(page)=>page.evaluate(async()=>new Promise((resolve,reject)=>{
  const request=indexedDB.open('iscribe-jobs-v1');
@@ -67,19 +75,18 @@ test('actual Cache API persists across reload and notices eviction',async({page}
  await expect(small(page).locator('.download-status')).toContainText('В кэше');
  await expect(small(page).getByRole('button',{name:'Выбрана · в кэше'})).toBeVisible();
  await small(page).getByRole('button',{name:'Выбрана · в кэше'}).click();
- await expect(small(page).locator('.download-status')).toContainText(/готова к работе/i);
+ await expect(small(page).locator('.download-status')).toContainText('Готово');
  await page.evaluate(()=>caches.delete('transformers-cache'));
  await page.reload();
- await expect(small(page).locator('.download-status')).toContainText('Не скачана');
+ await expect(small(page).locator('.download-status')).toContainText('Не в кэше');
 });
 
 test('14m31s: committed windows survive refresh; resume once; all three real TXT downloads',async({page},testInfo)=>{
+ await enableLog(page);
  await page.evaluate(()=>localStorage.setItem('iscribe-e2e:pauseAt','3'));
  await loadFixture(page);
  await add(page,'meeting-871s.wav');
- await row(page).getByRole('button',{name:'Начать',exact:true}).click();
  await expect(row(page).locator('.file-progress-metrics')).toContainText('2/35 (00:55 / 14:31)');
- await expect(row(page).locator('.file-progress-metrics')).toContainText('Окно:WASM – 3');
  await expect(row(page).locator('.file-progress-metrics')).toContainText('Time codes');
  await expect(row(page).locator('.file-progress-metrics')).toContainText('00:33 / 14:31');
  await expect(row(page).locator('.file-queue-status')).toContainText('Whisper small');
@@ -97,6 +104,7 @@ test('14m31s: committed windows survive refresh; resume once; all three real TXT
  expect(partial.text).toContain('Окно 1');
  expect(partial.text).not.toContain('Окно 3');
  await page.reload();
+ await enableLog(page);
  await page.evaluate(()=>localStorage.removeItem('iscribe-e2e:pauseAt'));
  await expect(row(page).getByRole('button',{name:'Продолжить'})).toBeVisible();
  await expect(row(page)).toContainText('00:55 / 14:31');
@@ -119,6 +127,7 @@ test('14m31s: committed windows survive refresh; resume once; all three real TXT
  expect(speakers.text).toContain('[SPEAKER_00]: Окно 1');
  expect(speakers.text).toContain('Окно 35');
  expect(speakers.text.match(/Окно \d+/g)).toHaveLength(35);
+ await openLog(page);
  const benchmark=await downloadText(page,'Скачать JSON',diagnostics(page));
  const report=JSON.parse(benchmark.text).recordings[0].benchmark;
  expect(report).toMatchObject({schema:'iscribe.benchmark.v1',source:'browser-observed-timings',
@@ -138,18 +147,17 @@ test('14m31s: committed windows survive refresh; resume once; all three real TXT
 
 test('speaker failures do not destroy complete TXT or rerun ASR on retry',async({page})=>{
  const clustering=page.getByRole('group',{name:'Кластеризация'});
- await expect(clustering.getByRole('button',{name:'RUST',exact:true})).toHaveAttribute('aria-pressed','true');
+ await expect(clustering.getByRole('button',{name:'JS',exact:true})).toHaveAttribute('aria-pressed','true');
  await page.evaluate(()=>localStorage.setItem('iscribe-e2e:failSpeakers','1'));
  await loadFixture(page);
  await add(page,'meeting-60s.wav');
- await row(page).getByRole('button',{name:'Начать',exact:true}).click();
  await expect(row(page)).toContainText('Текст готов. Разделение говорящих не завершено.');
  const before=(await snapshot(page))[0];
  expect(before.asrComplete).toBe(true);
  expect(before.nextWindow).toBe(3);
  expect(before.segments).toHaveLength(3);
- expect(before.params.clustering).toBe('rust');
- expect(await page.evaluate(()=>localStorage.getItem('iscribe-e2e:lastClustering'))).toBe('rust');
+ expect(before.params.clustering).toBe('js');
+ expect(await page.evaluate(()=>localStorage.getItem('iscribe-e2e:lastClustering'))).toBe('js');
  await expect(row(page).getByRole('button',{name:'TXT + time + speaker'})).toBeDisabled();
  const txt=await downloadText(page,'Скачать TXT');
  expect(txt.text).toContain('Окно 3');
@@ -157,19 +165,20 @@ test('speaker failures do not destroy complete TXT or rerun ASR on retry',async(
  expect(timed.text).toContain('[00:06]');
  const count=await page.evaluate(()=>localStorage.getItem('iscribe-e2e:transcribeCount'));
  await page.evaluate(()=>localStorage.removeItem('iscribe-e2e:failSpeakers'));
- await clustering.getByRole('button',{name:'JS',exact:true}).click();
+ await clustering.getByRole('button',{name:'RUST',exact:true}).click();
  await row(page).getByRole('button',{name:'Повторить спикеров'}).click();
  await expect(row(page)).toContainText('Текст и спикеры готовы');
  expect(await page.evaluate(()=>localStorage.getItem('iscribe-e2e:transcribeCount'))).toBe(count);
- expect((await snapshot(page))[0].params.clustering).toBe('js');
- expect(await page.evaluate(()=>localStorage.getItem('iscribe-e2e:lastClustering'))).toBe('js');
+ expect((await snapshot(page))[0].params.clustering).toBe('rust');
+ expect(await page.evaluate(()=>localStorage.getItem('iscribe-e2e:lastClustering'))).toBe('rust');
  await expect(row(page).getByRole('button',{name:'TXT + time + speaker'})).toBeEnabled();
 });
 
 
-test('durable FIFO restores three jobs after a reload; one click resumes only unfinished windows',async({page})=>{
+test('durable FIFO restores three jobs after a reload; countdown resumes only unfinished windows',async({page})=>{
  await page.evaluate(()=>localStorage.setItem('iscribe-e2e:pauseAt','2'));
  await loadFixture(page);
+ await enableLog(page);
  const names=['queue-one-60s.wav','queue-two-60s.wav','queue-three-60s.wav'];
  for(let i=0;i<names.length;i++){
   await page.getByLabel('Выбрать аудиозаписи',{exact:true}).setInputFiles({
@@ -177,28 +186,37 @@ test('durable FIFO restores three jobs after a reload; one click resumes only un
   });
   await expect(row(page)).toHaveCount(i+1);
  }
- for(let i=0;i<names.length;i++)
-  await row(page).nth(i).getByRole('button',{name:'Начать',exact:true}).click();
  await expect.poll(async()=>((await snapshot(page)).find(j=>j.name===names[0])?.nextWindow)).toBe(1);
  await expect.poll(async()=>((await snapshot(page)).filter(j=>j.queueOrder!==undefined)).length).toBe(3);
  const before=await snapshot(page);
  expect(before.filter(j=>j.queueOrder).sort((a,b)=>a.queueOrder-b.queueOrder).map(j=>j.name)).toEqual(names);
  expect(before.find(j=>j.name===names[0])?.segments).toHaveLength(1);
  await page.reload();
- await expect(page.getByRole('button',{name:'Продолжить очередь'})).toBeVisible();
+ await enableLog(page);
+ await expect(row(page).first().getByRole('button',{name:'Продолжить'})).toBeVisible();
  await expect(page.locator('.queue-banner')).toHaveCount(0);
  await expect(page.locator('.audio-panel .count')).toHaveText('3');
  await expect(page.locator('.file-queue-number')).toHaveText(['1','2','3']);
  expect((await snapshot(page)).find(j=>j.name===names[0])?.nextWindow).toBe(1);
  await expect(page.locator('.file-row[aria-label="queue-two-60s.wav"] .file-queue-number')).toHaveText('2');
  await expect(page.locator('.file-row[aria-label="queue-three-60s.wav"] .file-queue-number')).toHaveText('3');
- // Opening the page never triggers costly ML work automatically.
+ const resume=row(page).first().locator('.resume-countdown');
+ await expect(resume).toBeVisible();
+ const fill=await resume.evaluate(button=>{
+  const style=getComputedStyle(button,'::before');
+  return [style.animationName,style.animationDuration];
+ });
+ expect(fill).toEqual(['resume-fill','10s']);
+ const actions=row(page).first().locator('.file-actions');
+ expect(await actions.evaluate(bar=>new Set([...bar.querySelectorAll('button')].map(b=>Math.round(b.getBoundingClientRect().top))).size)).toBe(1);
  const pausedCalls=await page.evaluate(()=>localStorage.getItem('iscribe-e2e:transcribeCount'));
  await page.waitForTimeout(150);
  expect(await page.evaluate(()=>localStorage.getItem('iscribe-e2e:transcribeCount'))).toBe(pausedCalls);
  await page.evaluate(()=>localStorage.removeItem('iscribe-e2e:pauseAt'));
- await page.getByRole('button',{name:'Продолжить очередь'}).click();
+
  await expect(page.locator('.file-row[aria-label="queue-three-60s.wav"]')).toContainText('Текст и спикеры готовы',{timeout:90000});
+ await expect(page.locator('.file-icon.file-recognized')).toHaveCount(3);
+ await expect(page.locator('.file-queue-number')).toHaveText(['1','2','3']);
  const after=await snapshot(page);
  expect(after).toHaveLength(3);
  for(const name of names){
@@ -208,6 +226,7 @@ test('durable FIFO restores three jobs after a reload; one click resumes only un
   expect(job.queueOrder).toBeUndefined();
  }
  await expect(page.locator('.queue-banner')).toHaveCount(0);
+ await openLog(page);
  const toggle=diagnostics(page).getByRole('switch',{name:'Логирование'});
  await toggle.uncheck();
  const log=await downloadText(page,'Скачать JSON',diagnostics(page));
@@ -216,6 +235,7 @@ test('durable FIFO restores three jobs after a reload; one click resumes only un
  expect(combined.events.filter(e=>e.code==='job-complete').map(e=>e.recording)).toEqual([1,2,3]);
  for(const name of names)expect(log.text).not.toContain(name);
  await page.reload();
+ await openLog(page);
  await expect(toggle).not.toBeChecked();
  await expect(diagnostics(page).getByRole('button',{name:'Скачать JSON'})).toBeEnabled();
  await toggle.check();
@@ -228,7 +248,6 @@ test('speaker gaps remain unlabeled; saved TXT stays downloadable and speaker re
  await page.evaluate(()=>localStorage.setItem('iscribe-e2e:speakerGaps','1'));
  await loadFixture(page);
  await add(page,'speaker-gaps-60s.wav');
- await row(page).getByRole('button',{name:'Начать',exact:true}).click();
  await expect(row(page)).toContainText('Текст готов · без спикера: 2 из 3',{timeout:90000});
  const persisted=(await snapshot(page))[0];
  expect(persisted).toMatchObject({asrComplete:true,nextWindow:3,stage:'partial',diagnostics:{unlabeled:2,uncovered:2,overlapMatches:1}});
@@ -246,20 +265,23 @@ test('speaker gaps remain unlabeled; saved TXT stays downloadable and speaker re
 });
 
 
-test('diagnostics follow runtime status and keep TXT controls on the file row',async({page})=>{
+test('diagnostics open from the footer and keep TXT controls on the file row',async({page})=>{
  await loadFixture(page);
- await add(page,'compact-ui-60s.wav');
+ await enableLog(page);
+ await page.locator('.drop').evaluate(zone=>{
+  const dataTransfer=new DataTransfer();
+  dataTransfer.items.add(new File(['RIFF'],'compact-ui-60s.wav',{type:'audio/wav'}));
+  zone.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer}));
+ });
  const file=row(page);
  const panel=diagnostics(page);
- await expect(page.locator('.runtime-bar + .diagnostics-panel')).toHaveCount(1);
- await expect(file.getByRole('button',{name:'Скачать TXT',exact:true})).toBeDisabled();
- await expect(file.getByRole('button',{name:'Начать',exact:true})).toBeVisible();
+ await expect(panel).toBeHidden();
+ await openLog(page);
  await expect(panel.getByRole('button',{name:'Скачать JSON'})).toBeVisible();
  await expect(panel.locator('details, summary')).toHaveCount(0);
- await expect(panel.getByRole('button')).toHaveCount(1);
+ await expect(panel.getByRole('button',{name:'Закрыть'})).toHaveCount(1);
  await expect(panel.getByRole('switch',{name:'Логирование'})).toBeChecked();
  await expect(panel.locator('select')).toHaveCount(0);
- await file.getByRole('button',{name:'Начать',exact:true}).click();
  await expect(file).toContainText('Текст и спикеры готовы',{timeout:90000});
  await expect(file.getByRole('button',{name:'Скачать TXT',exact:true})).toBeEnabled();
  const log=await downloadText(page,'Скачать JSON',panel);
@@ -268,6 +290,7 @@ test('diagnostics follow runtime status and keep TXT controls on the file row',a
  expect(combined.recordings[0].benchmark.schema).toBe('iscribe.benchmark.v1');
  expect(combined.events.some(e=>e.code==='checkpoint-committed')).toBe(true);
  expect(log.text).not.toContain('compact-ui-60s.wav');
+ await page.keyboard.press('Escape');
  await page.setViewportSize({width:390,height:844});
  await expect(file.getByRole('button',{name:'TXT + time',exact:true})).toBeVisible();
  await expect(file.getByRole('button',{name:'TXT + time + speaker',exact:true})).toBeVisible();
@@ -277,7 +300,9 @@ test('diagnostics follow runtime status and keep TXT controls on the file row',a
  await page.reload();
  await expect(row(page)).toHaveCount(1);
  await expect(row(page).getByRole('button',{name:'Скачать TXT',exact:true})).toBeEnabled();
- await expect(diagnostics(page).getByRole('button',{name:'Скачать JSON'})).toBeVisible();
+ await openLog(page);
+ await expect(diagnostics(page).getByRole('switch')).not.toBeChecked();
+ await expect(diagnostics(page).getByRole('button',{name:'Скачать JSON'})).toBeEnabled();
 });
 
 
@@ -304,7 +329,6 @@ test('large audio decodes only the current windows and resumes after reload',asy
   await page.evaluate(()=>localStorage.setItem('iscribe-e2e:pauseAfterCalls','2'));
   await page.getByLabel('Выбрать аудиозаписи',{exact:true}).setInputFiles(path);
   await expect(row(page)).toContainText('потоковый режим');
-  await row(page).getByRole('button',{name:'Начать',exact:true}).click();
   await expect.poll(async()=>(await snapshot(page))[0]?.nextWindow).toBe(1);
   const before=(await snapshot(page))[0];
   expect(before.duration).toBeGreaterThan(3600);
@@ -330,17 +354,16 @@ test('FIFO rows move above waiting records, allow removal, and schedule speaker 
  });
  await page.reload();
  const records=['unused-60s.wav','remove-60s.wav','first-60s.wav','second-60s.wav'];
- await page.getByLabel('Выбрать аудиозаписи',{exact:true}).setInputFiles(records.map(name=>({
+ await page.getByLabel('Выбрать аудиозаписи',{exact:true}).setInputFiles([records[2],records[1],records[3],records[0]].map(name=>({
   name,mimeType:'audio/wav',buffer:Buffer.from([0x52,0x49,0x46,0x46])
  })));
  const file=name=>page.getByRole('article',{name,exact:true});
  const names=()=>row(page).evaluateAll(nodes=>nodes.map(node=>node.getAttribute('aria-label')));
  const speakers=page.locator('.model.speakers');
- await file(records[2]).getByRole('button',{name:'Начать',exact:true}).click();
  await expect(file(records[2]).locator('.file-progress-metrics')).toContainText('1/3 (00:30 / 01:00)');
- await expect(file(records[2]).locator('.file-progress-metrics')).toContainText('Окно:WASM – 2');
- await file(records[1]).getByRole('button',{name:'Начать',exact:true}).click();
- await file(records[3]).getByRole('button',{name:'Начать',exact:true}).click();
+ await file(records[0]).getByRole('button',{name:/Убрать из очереди/}).click();
+ await expect(file(records[0]).locator('.trash-icon')).toBeVisible();
+ await expect(file(records[2]).locator('.stop-icon')).toBeVisible();
  expect(await names()).toEqual([records[2],records[1],records[3],records[0]]);
  await expect(page.locator('.file-queue-number')).toHaveText(['1','2','3','4']);
  await expect(file(records[2]).locator('.file-queue-status')).toContainText('Распознавание · ru ·');
@@ -376,22 +399,26 @@ test('PIPE-12 restores a paused queue and high-priority order without automatic 
   await expect(row(page)).toHaveCount(i+1);
  }
  const item=name=>page.locator('.file-row[aria-label="'+name+'"]');
- for(const name of names)await item(name).getByRole('button',{name:'Начать',exact:true}).click();
  await expect.poll(async()=>((await snapshot(page)).find(j=>j.name===names[0])?.nextWindow)).toBe(1);
  await item(names[2]).getByRole('button',{name:'Повысить приоритет'}).click();
  await expect(item(names[2]).locator('.file-queue-number')).toHaveText('2');
- await page.getByRole('button',{name:'Пауза очереди',exact:true}).click();
- await expect(page.locator('.queue-notice')).toContainText('пауза после текущей записи');
- await expect(page.locator('.queue-notice')).not.toContainText('состояние не подтверждено');
+ await expect(item(names[2]).getByRole('button',{name:'Обычный приоритет'})).toBeVisible();
+ await expect(page.locator('.heading-actions button')).toHaveCount(0);
+ // Simulate a pause saved by an earlier release.
+ await page.evaluate(async()=>{
+  const {JobStore}=await import('/src/jobStore.ts');
+  await new JobStore().setQueuePaused(true);
+ });
  await expect.poll(async()=>((await snapshot(page)).find(j=>j.name===names[2])?.queuePriority)).toBe('high');
  await page.reload();
- await expect(page.locator('.queue-notice')).toContainText('на паузе');
+ await expect(item(names[2]).getByRole('button',{name:'Продолжить'})).toBeVisible();
  await expect(item(names[2]).locator('.file-queue-number')).toHaveText('1');
+ await expect(page.locator('.resume-countdown')).toHaveCount(0);
  const count=await page.evaluate(()=>localStorage.getItem('iscribe-e2e:transcribeCount'));
  await page.waitForTimeout(150);
  expect(await page.evaluate(()=>localStorage.getItem('iscribe-e2e:transcribeCount'))).toBe(count);
  await page.evaluate(()=>localStorage.removeItem('iscribe-e2e:pauseAt'));
- await page.getByRole('button',{name:'Продолжить очередь'}).click();
+ await row(page).first().getByRole('button',{name:'Продолжить'}).click();
  await expect.poll(async()=>((await snapshot(page)).every(j=>j.stage==='done')),{timeout:90000}).toBe(true);
  expect((await snapshot(page)).every(j=>j.nextWindow===3&&j.segments.length===3&&j.queueOrder===undefined)).toBe(true);
 });
@@ -401,13 +428,13 @@ test('Base replaces Tiny, downloads separately from Small and remains available 
  await expect(page.getByRole('radio',{name:'Whisper Tiny'})).toHaveCount(0);
  await expect(page.getByRole('radio',{name:'Whisper Small'})).toBeChecked();
  await base.getByRole('button',{name:'Скачать',exact:true}).click();
- await expect(base.locator('.download-status')).toContainText(/готова к работе/i);
+ await expect(base.locator('.download-status')).toContainText('Готово');
  await expect(page.getByRole('radio',{name:'Whisper Base'})).toBeChecked();
  await add(page,'base-60s.wav');
  await expect.poll(async()=>(await snapshot(page))[0]?.params?.model).toBe('whisper-base');
  await page.reload();
  await expect(base.locator('.download-status')).toContainText('В кэше');
- await expect(small(page).locator('.download-status')).toContainText('Не скачана');
+ await expect(small(page).locator('.download-status')).toContainText('Не в кэше');
  const paths=await page.evaluate(async()=> (await (await caches.open('transformers-cache')).keys()).map(r=>new URL(r.url).pathname));
  expect(paths.length).toBeGreaterThan(0);
  expect(paths.every(p=>p.startsWith('/onnx-community/whisper-base/resolve/main/'))).toBe(true);
@@ -421,7 +448,7 @@ test('Base radio waits for a busy tab then starts without a second click',async(
  }));
  const base=page.locator('article.model').filter({hasText:'Whisper Base'});
  await base.getByRole('radio').check();
- await expect(base).toContainText('Ожидание другой вкладки');
+ await expect(base).toContainText('Ожидание вкладки');
  await page.evaluate(()=>window.releaseTestLock());
- await expect(base).toContainText(/готова к работе/i);
+ await expect(base).toContainText('Готово');
 });

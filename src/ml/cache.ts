@@ -11,7 +11,7 @@ const PROFILES:Record<CacheProfile,readonly [string,string]>={
  'accelerated-fp32-q4':['onnx/encoder_model.onnx','onnx/decoder_model_merged_q4.onnx'],
  'full-fp32':['onnx/encoder_model.onnx','onnx/decoder_model_merged.onnx']
 };
-export type CacheInspection={cached:boolean;profile?:CacheProfile;revision?:string;urls?:string[]};
+export type CacheInspection={partial?:boolean;cached:boolean;bytes?:number;profile?:CacheProfile;revision?:string;urls?:string[]};
 function filesByRevision(urls:readonly string[],repo:string){
  const revisions=new Map<string,Map<string,string>>();
  for(const raw of urls){
@@ -53,15 +53,18 @@ export async function inspectWhisperCache(repo:string,requiredProfile?:CacheProf
   const cache=await caches.open(MODEL_CACHE);
   // Scan the actual cache, not only a possibly outdated v1 manifest. This
   // preserves cached weights when upgrading from previous iScribe releases.
-  const selected=selectWhisperCache((await cache.keys()).map(request=>request.url),repo,requiredProfile);
-  if(!selected.cached||!selected.urls)return {cached:false};
+  const urls=(await cache.keys()).map(request=>request.url);
+  const selected=selectWhisperCache(urls,repo,requiredProfile);
+  if(!selected.cached||!selected.urls)return urls.some(url=>belongsToModel(url,repo))?{cached:false,partial:true}:{cached:false};
+  let bytes=0;
   for(const url of selected.urls){
    const response=await cache.match(url);
-   if(!response?.ok)return {cached:false};
+   if(!response?.ok)return {cached:false,partial:true};
    const declared=response.headers.get('content-length');
-   if(declared!==null&&Number(declared)===0)return {cached:false};
+   if(declared!==null&&Number(declared)===0)return {cached:false,partial:true};
+   bytes+=Number(declared??NaN);
   }
-  return selected;
+  return Number.isFinite(bytes)&&bytes>0?{...selected,bytes}:selected;
  }catch{return {cached:false}}
 }
 export async function checkWhisperCache(repo:string):Promise<boolean>{
@@ -91,4 +94,17 @@ export async function checkSpeakerCache(repo:string):Promise<boolean>{
   }
   return true;
  }catch{return false}
+}
+
+function belongsToModel(url:string,repo:string){
+ return new URL(url).pathname.startsWith('/'+repo+'/resolve/');
+}
+export async function removeWhisperFiles(repo:string){
+ const cache=await caches.open(MODEL_CACHE);
+ const keys=(await cache.keys()).filter(key=>belongsToModel(key.url,repo));
+ for(const key of keys)await cache.delete(key,{ignoreVary:true});
+ if((await cache.keys()).some(key=>belongsToModel(key.url,repo)))throw new Error('В кэше остались файлы модели.');
+ const manifests=await caches.open(MANIFEST_CACHE);
+ const suffix='/cache-manifest/'+encodeURIComponent(repo);
+ for(const key of await manifests.keys())if(new URL(key.url).pathname.endsWith(suffix))await manifests.delete(key);
 }

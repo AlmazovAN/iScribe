@@ -27,6 +27,8 @@ test('standalone HTML opens from disk and its embedded worker reaches model load
   return route.fulfill(json?{json,headers}:{status:404,headers});
  });
  await page.goto(localUrl);
+ await expect(page).toHaveTitle('iScribe - речь в текст');
+ await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href',/^data:image\/svg\+xml,/);
  await expect(page.getByRole('heading',{name:'Модель распознавания'})).toBeVisible();
  const runtime=await page.evaluate(async()=>{
   const assets=globalThis.__iscribeAssets;
@@ -41,7 +43,7 @@ test('standalone HTML opens from disk and its embedded worker reaches model load
   predicate:request=>request.url().startsWith('https://huggingface.co/onnx-community/'),
   timeout:20000
  });
- await page.locator('.model').filter({hasText:'Whisper Small'}).getByRole('button').click();
+ await page.locator('.model').filter({hasText:'Whisper Small'}).getByRole('button',{name:'Скачать',exact:true}).click();
  await request;
  const error=page.getByRole('alert');
  await expect(error).toBeVisible({timeout:25000});

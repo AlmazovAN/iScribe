@@ -1,5 +1,7 @@
 # iScribe — project status (2026-11-25)
 
+File selection and drop enqueue each saved recording in order. After reload the first queued row counts down for ten seconds before automatic resumption. An explicit pause requires manual resumption. Completed rows retain their current list number and show a check in the track circle. Stop controls apply to individual recordings. Model badges show cache, readiness and processed MB. The preparation bar uses reported sizes once both ONNX weights are known.
+
 The default update launcher runs the full local CI after synchronizing `main`. It tests the merge candidate when a release PR is ready and tests current `main` otherwise. The verified standalone HTML replaces `dist/iScribe.html` after the checks pass.
 
 Every audio row now displays its current list number, language, model and known backend. Queue controls are in the audio heading. The Whisper and Time codes rows both report percentages.
@@ -24,7 +26,7 @@ The browser build patches the pinned Transformers.js Whisper seek loop. A zero, 
 
 ## Unified diagnostics
 
-The diagnostics switch defaults to on. One iscribe.diagnostics.v2 download contains chronological events linked to recording summaries by export-local numbers. Paused downloads use an IndexedDB snapshot. Operational transcript checkpoints remain independent.
+The footer opens the diagnostics dialog. Logging starts off on every page load. Enable it for the current session from the footer. One iscribe.diagnostics.v2 download contains chronological events linked to recording summaries by export-local numbers. Paused downloads use an IndexedDB snapshot. Operational transcript checkpoints remain independent.
 
 ## Unified streaming and CPU speakers
 
@@ -38,10 +40,10 @@ Medium remains the default and now shares the existing Max WebGPU pipeline, incl
 
 ## Experimental Rust/WASM speaker clustering (2026-12-19)
 
-- Model panel: **Кластеризация: JS / RUST** selects RUST by default for new jobs. The chosen backend is captured at enqueue, including for the independent overlap worker. Older jobs without a saved choice use JS. An explicit retry may change clustering until final output or immutable word assignments are committed.
+- Model panel: **Кластеризация: JS / RUST** selects JS by default for new jobs. The chosen backend is captured at enqueue, including for the independent overlap worker. Older jobs without a saved choice use JS. An explicit retry may change clustering until final output or immutable word assignments are committed.
 - Rust replaces only the engine's full `clusterEmbeddings` calculation (cosine, collapse guard, deterministic average linkage, bounded sampling and float32 centroids). Pyannote, WeSpeaker, smoothing, turn assembly, Whisper, ASR checkpoints and TXT exports are unchanged. The pinned engine hook is checksum-validated by `prepare:engine`.
 - Compiled WASM (~24 KB) is committed as a generated base64 TS module (no network, new worker or extra runtime asset). Rebuild: `rustup target add wasm32-unknown-unknown`, then `node scripts/build-clustering-wasm.mjs` (Rust 1.100.1 used here).
-- The diagnostics panel and JSON `benchmark.speakerOptimization.lastPass.clustering` show requested/actual backend, vector count/dimension, JS/Rust ms and fallback. Rust timing includes instantiation and copying; both timings exclude model inference. A failed Rust attempt falls back to original JS, explicitly identified in diagnostics. No speech/no clustering call means no timing. No embeddings or audio are logged.
+- The diagnostic JSON `benchmark.speakerOptimization.lastPass.clustering` show requested/actual backend, vector count/dimension, JS/Rust ms and fallback. Rust timing includes instantiation and copying; both timings exclude model inference. A failed Rust attempt falls back to original JS, explicitly identified in diagnostics. No speech/no clustering call means no timing. No embeddings or audio are logged.
 - Rust checkpoints use a separate requested-backend key; the old JS key remains unchanged. Reused checkpoints cannot be treated as fresh timing runs. Compare two fresh jobs with the same recording and mode.
 - Synthetic Node parity and Chromium WASM execution pass; **real audio / device acceptance NOT TESTED**. Experimental draft only; no automatic publication.
 
@@ -218,7 +220,7 @@ Non-preemptive high/normal priority with FIFO within each level; persistent queu
 Final structural quality report, durable output readback before terminal commit, pending-finalization replay without neural inference, controlled automatic/manual TXT and recovery export. Exact finalQuality.ts strict tsc + 8/8 Node PASS; full CI/IndexedDB/Playwright/build NOT TESTED. See [PIPE-13](PIPE-13_FINAL_QUALITY_EXPORT.md).
 
 ## PIPE-14 candidate
-Bounded cumulative stage timings/outcomes, artifact reuse, recovery reservation and engine-reported ASR backend counts in existing durable job metadata; unified JSON and expandable diagnostics panel. Exact helper strict tsc + 7/7 Node PASS including 6000 events; full CI/IndexedDB/Playwright/hardware NOT TESTED. CPU/GPU utilization, system RAM/VRAM/WASM usage remain unmeasured. Fix legacy empty-ASR guard for PIPE-13 warning path. See [PIPE-14](PIPE-14_OBSERVABILITY.md).
+Bounded cumulative stage timings/outcomes, artifact reuse, recovery reservation and engine-reported ASR backend counts in existing durable job metadata; unified JSON. Exact helper strict tsc + 7/7 Node PASS including 6000 events; full CI/IndexedDB/Playwright/hardware NOT TESTED. CPU/GPU utilization, system RAM/VRAM/WASM usage remain unmeasured. Fix legacy empty-ASR guard for PIPE-13 warning path. See [PIPE-14](PIPE-14_OBSERVABILITY.md).
 
 ## PIPE-15 integration candidate
 PIPE-00–14 stack ancestry verified against audited main; prepare history-preserving integration branch and draft final PR. Fix backend telemetry at actual ASR dispatch after recovery setup. #76 decoder acceptance/reconciliation BLOCKED; integrated npm/TypeScript/lint/Vitest/Playwright/build, real-device and optional-model acceptance NOT TESTED (DNS failures). See [PIPE-15](PIPE-15_BUSINESS_PIPELINE_RELEASE.md).
@@ -374,3 +376,15 @@ The new-job picker and cache probes use multilingual Whisper Base in place of Ti
 
 ### Whisper Base download
 Selecting uncached Base in an idle tab starts preparation immediately. Manual preparation waits for the processing lock and can be cancelled. Transient GET failures for Base on Hugging Face allow one additional request. The existing profile checks still determine cache readiness.
+
+## Media import and recording enhancement
+
+Local media import accepts audio and video up to 1 GiB. FFmpeg prioritizes the default audio track and preserves leading gaps on the container clock. Whisper receives a private copy with optional per-window noise reduction. Off is the default. Auto attenuates background noise and low-frequency rumble. Max adds level balancing and isolated click reduction. These are local PCM filters, with no second FFmpeg instance. Speaker analysis uses the original samples. Waiting jobs can override the captured mode before processing starts.
+
+Public Google Drive files use Drive API v3. Paste a file link, select Add file and supply a Drive API key on first use in the tab. The key stays in component memory. Downloads use browser Blob storage and the normal local import queue.
+
+## GigaAM RNN-T
+
+Experimental v4 and Multilingual v2 share the existing job queue and use an independent worker-side ONNX decoder. Each job keeps its ASR model ID. Checkpoint keys distinguish GigaAM from Whisper. The new iscribe-gigaam-1 database stores verified model files in 8 MiB blocks with a completion marker per file. Existing job stores and Whisper cache keys are unchanged.
+
+Each ASR card has a confirmed, model-specific cache removal action. It also removes partial downloads. The active local session is released before deletion.

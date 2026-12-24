@@ -27,6 +27,7 @@ export class FixtureManager{
  onWhisperProgress:(_id:WhisperId,_p:{phase:string})=>void=()=>{};
  onSpeakerProgress:(_id:'segmentation'|'embedding',_p:string)=>void=()=>{};
  onProgress:(_text:string,_percent:number|null)=>void=()=>{};
+ async cacheInfo(id:WhisperId){return {cached:await this.cached(id)}}
  async cached(id:WhisperId){return checkWhisperCache(repos[id])}
  async speakersCached(){
   const cached=!enabled('speakerModelsMissing');

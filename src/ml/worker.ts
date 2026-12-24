@@ -1,3 +1,4 @@
+import {receiveGiga} from './gigaMessages';
 import {MemoryWindow,heapBytes,type MemoryFields} from '../performance/memoryProfiler';
 import {emptyGpuKernelSample,observeGpuKernel,type GpuKernelSample} from '../performance/gpuProfile';
 import {retryBaseFetch,compressedWasmFetch,validatedModelFetch,observedWhisperHttpFetch,offlineModelFetch} from './runtimeFetch';
@@ -301,4 +302,23 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
   const words=await alignPass.align(d.audio,d.text,d.startSample);
   postMessage({type:'iscribe:align-result',requestId,index:d.index,words});
  })().catch(()=>postMessage({type:'iscribe:align-error',requestId})).finally(()=>{alignBusy=false});
+});
+
+import {loadGiga} from './gigaRuntime';
+let giga:Awaited<ReturnType<typeof loadGiga>>|undefined;
+receiveGiga(data=>{
+ void (async()=>{
+  if(data.type==='giga-init'){
+   if(!wasm)throw new Error('WASM недоступен');
+   if(import.meta.env.MODE!=='standalone'){
+    const response=await env.fetch(new URL(wasmUrl,import.meta.url).href);
+    if(!response.ok)throw new Error('WASM не загружен');
+    wasm.wasmBinary=await response.arrayBuffer();
+   }
+   giga=await loadGiga(data.id);
+   return [];
+  }
+  if(!giga)throw new Error('GigaAM не готова');
+  return giga(data.audio,data.language);
+ })().then(segments=>postMessage({type:'giga-result',segments}),error=>postMessage({type:'giga-error',message:String(error)}));
 });
