@@ -98,7 +98,7 @@ it('keeps Whisper during recovery without window numbers',()=>{
 it('distinguishes active GigaAM windows from committed progress',()=>{
  const job={...createJob(new File(['a'],'meeting.wav'),{model:'gigaam-v4-rnnt',language:'ru',diarize:false}),stage:'recognizing' as const,duration:5959,size:150000000,nextWindow:48};
  const html=renderToStaticMarkup(<JobRow job={job} active activeWindows={{wasm:49,webgpu:50,wasm2:51}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
- expect(html).toContain('<dt>Окна:</dt><dd class="active-windows">WASM №49 · WASM №51 · WebGPU №50</dd>');
+ expect(html).toContain('<dt>Окна:</dt><dd class="active-windows">WASM 49 · WASM 51 · WebGPU 50</dd>');
  expect(html).not.toContain('file-backend');
  expect(html.indexOf('GigaAM:</dt>')).toBeLessThan(html.indexOf('Окна:</dt>'));
  expect(html.indexOf('Окна:</dt>')).toBeLessThan(html.indexOf('Time codes:</dt>'));
@@ -112,6 +112,14 @@ it('keeps the window line between dispatches and distinguishes normal work from 
  expect(idle).toContain('class="active-windows">—</dd>');
  expect(idle).toContain('>ожидание</dd>');
  expect(idle).not.toContain('восстановление');
- expect(render(1,1)).toContain('class="active-windows">WASM №1</dd>');
+ expect(render(1,1)).toContain('class="active-windows">WASM 1</dd>');
  expect(render(2,1)).toContain('>ожидание · восстановление</dd>');
+});
+
+it('keeps GigaAM window row visible outside recognition',()=>{
+ const j=createJob(new File(['fixture'],'meeting.wav'),{model:'gigaam-v4-rnnt',language:'ru',diarize:true});
+ for(const stage of ['waiting','speakers','done','interrupted'] as const){
+  const html=renderToStaticMarkup(<JobRow job={{...j,stage,duration:60}} active={stage==='speakers'} activeWindows={{wasm:1}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
+  expect(html).toContain('<dt>Окна:</dt><dd class="active-windows">—</dd>');
+ }
 });
