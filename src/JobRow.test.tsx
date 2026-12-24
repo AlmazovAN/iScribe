@@ -45,9 +45,9 @@ it('does not create an unsafe window plan when metadata claims more than one hou
 it('shows a time-code estimate based on committed recording duration',()=>{
  const j=createJob(new File(['a'],'meeting.wav'),{model:'whisper-small',language:'ru',diarize:true});
  const html=renderToStaticMarkup(<JobRow job={{...j,duration:60,stage:'recognizing',nextWindow:1,segments:[{start:0,end:10,text:'saved'}]}} active queuePosition={1} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
- expect(html).toContain('1/3 (00:30 / 01:00)');expect(html).toContain('1/2 (00:10 / 01:00) <span class="metric-percent">50%</span>');expect(html).toContain('Общее число фрагментов оценено');expect(html).toContain('После распознавания');expect(html).not.toContain('<progress');
+ expect(html).toContain('1/3 (00:30 / 01:00)');expect(html).toContain('1/2 (00:10 / 01:00) <span class="metric-percent">50%</span>');expect(html).toContain('Общее число фрагментов оценено');expect(html).toContain('ожидание');expect(html).not.toContain('<progress');
  const concurrent=renderToStaticMarkup(<JobRow job={{...j,duration:60,stage:'recognizing',nextWindow:1}} active speakerOverlap={{state:'running',percent:25}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
- expect(concurrent).toContain('Параллельно · CPU · 25%');expect(concurrent).not.toContain('После распознавания');
+ expect(concurrent).toContain('Параллельно · CPU · 25%');expect(concurrent).not.toContain('ожидание');
  const pending=renderToStaticMarkup(<JobRow job={{...j,duration:60,stage:'recognizing'}} active onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
  expect(pending).toContain('0/— (00:00 / 01:00)');
  expect(pending).not.toContain('<dt>Окно:');
@@ -67,7 +67,7 @@ it('shows the detected speaker cluster count only after diarization returns',()=
 it('offers a speaker-only pass for old completed streams and shows when streaming speakers start',()=>{
  const j={...createJob(new File(['a'],'long.mp3'),{model:'whisper-small',language:'ru',diarize:true}),size:160000000,nextWindow:1,duration:3997};
  const render=(job:Job)=>renderToStaticMarkup(<JobRow job={job} active={false} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
- expect(render({...j,stage:'recognizing'})).toContain('После распознавания');
+ expect(render({...j,stage:'recognizing'})).toContain('ожидание');
  expect(render({...j,stage:'done',asrComplete:true})).toContain('Разделить говорящих');
  expect(render({...j,stage:'done',asrComplete:true,params:{...j.params,diarize:false}})).not.toContain('Разделить говорящих');
 });
@@ -90,7 +90,28 @@ it('keeps Whisper during recovery without window numbers',()=>{
  const html=renderToStaticMarkup(<JobRow job={job} active speakerOverlap={{state:'fallback',percent:null,reason:'восстановление Whisper'}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
  expect(html).toContain('Whisper:</dt>');
  expect(html).not.toContain('Окно:');
- expect(html).toContain('После распознавания · восстановление Whisper');
+ expect(html).toContain('ожидание · восстановление');
  expect(html).not.toContain('Без пропусков');
  expect(html).not.toContain('промежуточный текст');
+});
+
+it('distinguishes active GigaAM windows from committed progress',()=>{
+ const job={...createJob(new File(['a'],'meeting.wav'),{model:'gigaam-v4-rnnt',language:'ru',diarize:false}),stage:'recognizing' as const,duration:5959,size:150000000,nextWindow:48};
+ const html=renderToStaticMarkup(<JobRow job={job} active activeWindows={{wasm:49,webgpu:50,wasm2:51}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
+ expect(html).toContain('<dt>Окна:</dt><dd class="active-windows">WASM №49 · WASM №51 · WebGPU №50</dd>');
+ expect(html).not.toContain('file-backend');
+ expect(html.indexOf('GigaAM:</dt>')).toBeLessThan(html.indexOf('Окна:</dt>'));
+ expect(html.indexOf('Окна:</dt>')).toBeLessThan(html.indexOf('Time codes:</dt>'));
+ expect(html).toContain('48/239');
+});
+
+it('keeps the window line between dispatches and distinguishes normal work from retries',()=>{
+ const j=createJob(new File(['fixture'],'meeting.wav'),{model:'gigaam-v4-rnnt',language:'ru',diarize:true});
+ const render=(attempts:number,wasm?:number)=>renderToStaticMarkup(<JobRow active job={{...j,stage:'recognizing',duration:60,backend:'webgpu',asrQueue:{0:{start:0,end:480000,attempts}}}} activeWindows={{wasm}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
+ const idle=render(1);
+ expect(idle).toContain('class="active-windows">—</dd>');
+ expect(idle).toContain('>ожидание</dd>');
+ expect(idle).not.toContain('восстановление');
+ expect(render(1,1)).toContain('class="active-windows">WASM №1</dd>');
+ expect(render(2,1)).toContain('>ожидание · восстановление</dd>');
 });

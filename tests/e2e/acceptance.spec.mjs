@@ -104,7 +104,9 @@ test('14m31s: committed windows survive refresh; resume once; all three real TXT
  expect(partial.text).toContain('Окно 1');
  expect(partial.text).not.toContain('Окно 3');
  await page.reload();
- await enableLog(page);
+ await openLog(page);
+ await expect(diagnostics(page).getByRole('switch')).toBeChecked();
+ await page.keyboard.press('Escape');
  await page.evaluate(()=>localStorage.removeItem('iscribe-e2e:pauseAt'));
  await expect(row(page).getByRole('button',{name:'Продолжить'})).toBeVisible();
  await expect(row(page)).toContainText('00:55 / 14:31');
@@ -192,7 +194,9 @@ test('durable FIFO restores three jobs after a reload; countdown resumes only un
  expect(before.filter(j=>j.queueOrder).sort((a,b)=>a.queueOrder-b.queueOrder).map(j=>j.name)).toEqual(names);
  expect(before.find(j=>j.name===names[0])?.segments).toHaveLength(1);
  await page.reload();
- await enableLog(page);
+ await openLog(page);
+ await expect(diagnostics(page).getByRole('switch')).toBeChecked();
+ await page.keyboard.press('Escape');
  await expect(row(page).first().getByRole('button',{name:'Продолжить'})).toBeVisible();
  await expect(page.locator('.queue-banner')).toHaveCount(0);
  await expect(page.locator('.audio-panel .count')).toHaveText('3');
@@ -301,7 +305,7 @@ test('diagnostics open from the footer and keep TXT controls on the file row',as
  await expect(row(page)).toHaveCount(1);
  await expect(row(page).getByRole('button',{name:'Скачать TXT',exact:true})).toBeEnabled();
  await openLog(page);
- await expect(diagnostics(page).getByRole('switch')).not.toBeChecked();
+ await expect(diagnostics(page).getByRole('switch')).toBeChecked();
  await expect(diagnostics(page).getByRole('button',{name:'Скачать JSON'})).toBeEnabled();
 });
 
@@ -367,7 +371,9 @@ test('FIFO rows move above waiting records, allow removal, and schedule speaker 
  expect(await names()).toEqual([records[2],records[1],records[3],records[0]]);
  await expect(page.locator('.file-queue-number')).toHaveText(['1','2','3','4']);
  await expect(file(records[2]).locator('.file-queue-status')).toContainText('Распознавание · ru ·');
- await expect(file(records[2]).locator('.file-backend')).toHaveText('WASM');
+ await expect(file(records[2]).locator('.file-backend')).toHaveCount(0);
+ await expect(file(records[2]).locator('.file-progress-metrics dt')).toHaveText(['GigaAM:','Окна:','Time codes:','Speakers:']);
+ await expect(file(records[2]).locator('.active-windows')).toHaveText('WASM №2');
  await expect(file(records[1]).locator('.file-queue-number')).toHaveText('2');
  await expect(file(records[1]).locator('.file-queue-status')).toContainText('Ожидание очереди');
  await expect(file(records[3]).locator('.file-queue-number')).toHaveText('3');
@@ -426,13 +432,14 @@ test('PIPE-12 restores a paused queue and high-priority order without automatic 
 test('Base replaces Tiny, downloads separately from Small and remains available after reload',async({page})=>{
  const base=page.locator('.model-panel article.model').filter({hasText:'Whisper Base'});
  await expect(page.getByRole('radio',{name:'Whisper Tiny'})).toHaveCount(0);
- await expect(page.getByRole('radio',{name:'Whisper Small'})).toBeChecked();
+ await expect(page.getByRole('radio',{name:'GigaAM v4 RNN-T'})).toBeChecked();
  await base.getByRole('button',{name:'Скачать',exact:true}).click();
  await expect(base.locator('.download-status')).toContainText('Готово');
  await expect(page.getByRole('radio',{name:'Whisper Base'})).toBeChecked();
  await add(page,'base-60s.wav');
  await expect.poll(async()=>(await snapshot(page))[0]?.params?.model).toBe('whisper-base');
  await page.reload();
+ await expect(page.getByRole('radio',{name:'Whisper Base'})).toBeChecked();
  await expect(base.locator('.download-status')).toContainText('В кэше');
  await expect(small(page).locator('.download-status')).toContainText('Не в кэше');
  const paths=await page.evaluate(async()=> (await (await caches.open('transformers-cache')).keys()).map(r=>new URL(r.url).pathname));

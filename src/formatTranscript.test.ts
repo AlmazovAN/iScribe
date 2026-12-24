@@ -27,3 +27,30 @@ it('avoids duplicating a date prefix and flags incomplete exports',()=>{
  expect(transcriptFilename('2026-11-09 Запись 2 Мень Гор регул АКБ Рад.m4a','2026-11-09')).toBe('2026-11-09 Запись 2 Мень Гор регул АКБ Рад.txt');
  expect(transcriptFilename('Запись 2.wav','2026-11-09',true)).toBe('2026-11-09 Запись 2_partial.txt');
 });
+
+it('joins timed words across seconds while preserving pauses, speakers and source timings',()=>{
+ const rows=[
+  {start:0,end:.3,text:'Доброе',speaker:'А'},
+  {start:.4,end:.8,text:'утро,',speaker:'А'},
+  {start:1.2,end:1.5,text:'коллеги!',speaker:'А'},
+  {start:1.7,end:2,text:'Начнём',speaker:'А'},
+  {start:2.2,end:2.5,text:'сейчас',speaker:'Б'},
+  {start:4.5,end:5,text:'или',speaker:'Б'},
+  {start:5,end:5.2,text:'позже?',speaker:'Б'}
+ ];
+ const original=structuredClone(rows);
+ const opts={timestamps:true,diarize:false,groupWords:true};
+ expect(formatTranscript(rows,opts)).toBe('[00:00] Доброе утро, коллеги!\r\n[00:01] Начнём сейчас\r\n[00:04] или позже?\r\n');
+ expect(formatTranscript(rows,{...opts,diarize:true})).toContain('[00:01] [SPEAKER_00]: Начнём\r\n[00:02] [SPEAKER_01]: сейчас');
+ expect(formatTranscript(rows,{...opts,timestamps:false})).toContain('Доброе утро, коллеги!\r\nНачнём сейчас');
+ expect(rows).toEqual(original);
+ expect(()=>formatTranscript([...rows,{start:5,end:4,text:'x'}],opts)).toThrow();
+});
+it('keeps gap markers separate and bounds unpunctuated word runs',()=>{
+ const rows=Array.from({length:80},(_,i)=>({start:i/4,end:(i+1)/4,text:'слово'}));
+ rows[2].text='[Пропуск 00:01 – 00:02]';
+ const text=formatTranscript(rows,{timestamps:false,diarize:false,groupWords:true});
+ expect(text).toContain('\r\n[Пропуск 00:01 – 00:02]\r\n');
+ expect(text.trim().split('\r\n').every(line=>line.length<=180)).toBe(true);
+ expect(text.trim().split(/\s+/).join(' ')).toBe(rows.map(r=>r.text).join(' '));
+});

@@ -511,3 +511,25 @@ src/mediaImport.test.ts checks extensions, size boundaries, PCM handling, URL pa
 - Before release repeat on Edge and Chrome using direct downloads, a long reference meeting, interruptions, speaker attribution and mixed model queue. Compare error rate, peak RAM and wall time with Whisper Small.
 
 tests/offline/model-clear.spec.mjs uses isolated Chromium storage to verify cancellation, removal of complete and partial model fixtures, retention of other models and state after reload.
+
+GigaAM TXT grouping is covered by formatTranscript and jobRunner tests and tests/offline/gigaam-export.spec.mjs for three real downloads from a saved synthetic job.
+
+## Настройки вкладки
+
+tests/offline/tab-preferences.spec.mjs проверяет значения при открытии локального HTML, повторное обновление страницы с изменёнными настройками и повторное открытие файла после закрытия вкладки.
+
+## GigaAM v4 RNN-T · WebGPU
+
+В tests/offline/tab-preferences.spec.mjs проверяются GPU по умолчанию, выбор CPU, обновление и новая вкладка. Аппаратная проверка требует фактических команд WebGPU при обработке окна, затем переключения на CPU и повторного запуска из кэша.
+
+## Восстановление окон GigaAM v4
+
+Тесты GigaAM v4 в jobRunner, gigaManager и JobRow проверяют возврат после начального отказа и неудачного опережения, ручной CPU, ошибки Worker, восемь опережающих результатов, отмену и продолжение, раздельную индикацию и упорядоченную публикацию.
+
+## Параллельное распознавание GigaAM v4
+
+Тесты JobRunner проверяют два WASM Worker с WebGPU и без него, повторное использование сессий, отказ GPU, сохранение вне очереди, отмену и продолжение. В Edge на AMD RDNA 2 с локальными весами и 105 с тишины наблюдались три активных окна и сохранение 4/4. Это проверка выполнения, качество речи и ускорение длинной записи не измерены.
+
+## Индикация окон
+
+JobRow проверяет расположение номеров окон, отсутствие сменяющейся плашки и короткие статусы Speakers для обычной очереди и восстановления. Проверена ширина строки для трёх трёхзначных номеров на экранах от 360 до 1920 пикселей.

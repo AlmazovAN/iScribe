@@ -388,3 +388,25 @@ Public Google Drive files use Drive API v3. Paste a file link, select Add file a
 Experimental v4 and Multilingual v2 share the existing job queue and use an independent worker-side ONNX decoder. Each job keeps its ASR model ID. Checkpoint keys distinguish GigaAM from Whisper. The new iscribe-gigaam-1 database stores verified model files in 8 MiB blocks with a completion marker per file. Existing job stores and Whisper cache keys are unchanged.
 
 Each ASR card has a confirmed, model-specific cache removal action. It also removes partial downloads. The active local session is released before deletion.
+
+GigaAM TXT downloads group word timings into phrases at export, including previously saved jobs. Whisper formatting and stored timings are unchanged.
+
+## Настройки вкладки
+
+В новой вкладке выбрана GigaAM v4 RNN-T, диагностика выключена. При F5 восстанавливаются выбранная модель и тумблер логирования. Параметры существующих заданий не меняются.
+
+## GigaAM v4 RNN-T · WebGPU
+
+GPU включён по умолчанию для энкодера v4. Декодер и joint работают через WASM. Смена устройства перезапускает активную модель в простое. При F5 сохраняется выбор.
+
+## Восстановление окон GigaAM v4
+
+При выборе GPU GigaAM v4 повторяет запуск WebGPU после сохранения окна на WASM. При сбое окна отдельный WASM Worker обрабатывает его параллельно с последующими окнами WebGPU. Строка записи показывает номера одновременно обрабатываемых окон.
+
+## Параллельное распознавание GigaAM v4
+
+В «Средней» и «Максимальной» GigaAM v4 распределяет окна между двумя однопоточными WASM Worker и WebGPU. Ручной CPU оставляет два CPU Worker. Нужен кэш весов. Дополнительные сессии открываются последовательно и освобождаются перед разделением говорящих. Порядок текста задают границы окон, а не время завершения.
+
+## Индикация окон
+
+Активные окна GigaAM v4 показаны строкой между прогрессом распознавания и таймкодами. При смене окон строка остаётся на месте. Статус Speakers отличает ожидание от повторного распознавания.

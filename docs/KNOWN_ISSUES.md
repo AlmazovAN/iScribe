@@ -339,3 +339,25 @@ Enhancement is heuristic and evaluated per recognition window. Recognition accur
 Single-thread WASM only. Multilingual v2 currently exposes RU and EN. The v4 model detects language automatically. Word boundaries are estimates from token emissions. Verify numbers, proper names and speaker changes manually. Large encoder initialization may exhaust browser memory. A failed storage write can leave an incomplete model that requires another download. Long meetings, peak RAM, speaker accuracy, direct browser CDN downloads and Edge acceptance remain unverified.
 
 After clearing a model, queued jobs that use it will need a fresh download. Another idle tab may still hold its own in-memory session until released.
+
+GigaAM phrase boundaries use punctuation and pauses of at least 1.5 seconds. Abbreviations and unusual punctuation can cause extra breaks. Previously downloaded files require a new export.
+
+## Настройки вкладки
+
+При запрете sessionStorage браузером настройки модели и логирования действуют до обновления страницы. После F5 применяются исходные значения.
+
+## GigaAM v4 RNN-T · WebGPU
+
+WebGPU может выполнять часть операций INT8 на CPU. При отказе устройства, ошибке создания сессии или зависании инициализации предусмотрен переход на WASM. Ускорение длинных записей и загрузка CPU не измерялись.
+
+## Восстановление окон GigaAM v4
+
+Автовозврат GigaAM v4 после запуска на WASM требует локально доступных весов. Интервалы между попытками составляют 1, 2, 4, 8, затем 16 сохранённых окон. При ручном выборе CPU автовозврат отключён. Во время параллельной обработки двух окон возможен рост потребления памяти.
+
+## Параллельное распознавание GigaAM v4
+
+Каждый Worker загружает свою сессию ONNX. На системе с 8 ГБ во время теста свободная системная память кратковременно опускалась до нескольких МБ. При нехватке памяти переключитесь на «Экономичную». Одновременная работа увеличивает конкуренцию за память и не гарантирует ускорения. Для сравнения используйте полное время записи, поскольку время вычислений отдельных окон перекрывается.
+
+## Индикация окон
+
+Наличие окон в параллельной очереди само по себе не означает сбой. Статус восстановления появляется при повторной попытке, пропуске или ошибке очереди.
