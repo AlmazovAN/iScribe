@@ -1,0 +1,10 @@
+import type {GigaId} from './giga';
+type Request={type:'giga-init',id:GigaId}|{type:'giga-run',audio:Float32Array,language:'ru'|'en'};
+let receive:(data:Request)=>void;
+// Register before the generic engine listener so it never logs PCM as invalid input.
+addEventListener('message',(event:MessageEvent<Request>)=>{
+ if(event.data?.type!=='giga-init'&&event.data?.type!=='giga-run')return;
+ event.stopImmediatePropagation();
+ receive(event.data);
+});
+export function receiveGiga(handler:typeof receive){receive=handler}

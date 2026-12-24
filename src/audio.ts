@@ -1,13 +1,15 @@
 // Guard for offline decoder fixtures only. Application jobs always stream.
 export const STREAM_AUDIO_BYTES = 128 * 1024 * 1024;
-export const MAX_FILE_BYTES = 512 * 1024 * 1024;
+export const MAX_FILE_BYTES = 1024 * 1024 * 1024;
 export const usesStreamedAudio=(size:number)=>size>STREAM_AUDIO_BYTES;
 export const MAX_SECONDS = 3600;
 export const MAX_DECODED_BYTES = 256 * 1024 * 1024;
-export function validateFile(file: Pick<File,'size'|'name'>): void {
-  if(!/\.(wav|mp3|m4a|ogg|opus|webm|aac|flac)$/i.test(file.name)) throw new Error('Выберите аудиофайл WAV, MP3, M4A, OGG, Opus, WebM, AAC или FLAC.');
-  if(file.size===0) throw new Error('Выбран пустой файл.');
-  if(file.size>MAX_FILE_BYTES) throw new Error('Файл превышает ограничение 512 МБ. Разделите запись на части.');
+const mediaExtensions='wav mp3 m4a ogg oga opus webm aac flac mov mp4 m4v 3gp 3g2 amr awb mkv mka avi wma wmv asf aiff aif ac3 eac3 mpg mpeg ts mts m2ts'.split(' ');
+export const mediaAccept=['audio/*','video/*',...mediaExtensions.map(ext=>'.'+ext)].join(',');
+export function validateFile(file: Pick<File,'size'|'name'>&{type?:string}): void {
+  if(!mediaExtensions.includes(file.name.split('.').pop()?.toLowerCase()??'')&&!/^(audio|video)\//.test(file.type??'')) throw new Error('Выберите аудио или видео поддерживаемого формата.');
+  if(!Number.isSafeInteger(file.size)||file.size<=0) throw new Error('Выбран пустой файл.');
+  if(file.size>MAX_FILE_BYTES) throw new Error('Файл превышает ограничение 1 ГБ (1 024 МиБ). Разделите запись на части.');
 }
 export function mixMonoInto(channels:readonly Float32Array[],mono:Float32Array):void{
   if(!channels.length||channels.some(c=>c.length!==mono.length||c.buffer===mono.buffer))throw new Error('Некорректные звуковые каналы.');

@@ -13,7 +13,10 @@ import {ResourceManager} from './performance/resourceManager';
 import {FfmpegDecoderError,decoderIdentity} from './decoderDiagnostics';
 import {ALIGNMENT_CONTRACT,type AlignmentReport,type AlignmentSegment} from './ml/forcedAlignment';
 import {initialLedger,reserveOperation} from './recoveryManager';
-beforeEach(()=>{globalThis.indexedDB=new IDBFactory()});
+beforeEach(async()=>{
+ globalThis.indexedDB=new IDBFactory();
+ await new JobStore().saveLogging([]);
+});
 function setup(){
  const fake={active:null as string|null,onProgress:(status:string,percent:number|null)=>{void status;void percent},recover:vi.fn(async(id:string,wasmOnly:boolean)=>{fake.active=id;return {cached:true,backend:wasmOnly?'wasm':'webgpu'}}),prepare:vi.fn(async(id:string)=>{fake.active=id;return {cached:true,backend:'wasm'}}),transcribe:vi.fn(async()=>[{start:3,end:4,text:'текст'}]),diarize:vi.fn(async()=>[{start:0,end:60,speaker:'A'}]),cancel:vi.fn(()=>{})};
  const store=new JobStore(),download=vi.fn(),diagnosticDownload=vi.fn((_report:ReturnType<typeof combinedDiagnostics>,_filename:string)=>{void _report;void _filename}),decode=vi.fn(async()=>new Float32Array(60*16000));
@@ -1192,6 +1195,7 @@ it('PIPE-13 confirms saved output before download; a failed download permits man
  const {fake,decode}=setup(),db='pipe13-'+crypto.randomUUID(),store=new JobStore(db);
  const download=vi.fn<(text:string,name:string)=>void>(()=>{throw new Error('injected download failure')});
  const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download});
+ await store.saveLogging([]);
  await runner.init();await runner.add([new File(['fixture'],'export-fault.wav')],{model:'whisper-small',language:'ru',diarize:false});
  const id=runner.snapshot().jobs[0].id;runner.enqueue(id);await finished(runner);
  const saved=(await store.get(id,false))!;
@@ -1207,6 +1211,7 @@ it('PIPE-13 confirms saved output before download; a failed download permits man
 it('PIPE-13 retains pending output after unconfirmed readback, blocks subsequent dispatch, and reuses committed speaker rows on reload',async()=>{
  const {fake,decode}=setup(),db='pipe13-'+crypto.randomUUID(),store=new JobStore(db),download=vi.fn();
  const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download});
+ await store.saveLogging([]);
  await runner.init();await runner.add([new File(['a'],'readback.wav'),new File(['b'],'next.wav')],{model:'whisper-small',language:'ru',diarize:true});
  const [first,second]=runner.snapshot().jobs.map(j=>j.id);
  const get=store.get.bind(store);
@@ -1246,6 +1251,7 @@ it('PIPE-14 restores cumulative observations from a committed checkpoint without
  observations=observePipeline(observations,{code:'asr-dispatched',backend:'wasm'});
  await store.save({...j,stage:'recognizing',duration:60,nextWindow:1,queueOrder:1,segments:[{start:3,end:4,text:'saved'}],pipelineObservations:observations},file);
  const runner=new JobRunner({store,manager:fake as unknown as ModelManager,decode,download});
+ await store.saveLogging([]);
  await runner.init();runner.resumeQueue();await finished(runner);
  const saved=(await store.get(j.id,false))!,report=pipelineObservationReport(saved.pipelineObservations)!;
  expect(saved.stage).toBe('done');expect(fake.transcribe).toHaveBeenCalledTimes(2);

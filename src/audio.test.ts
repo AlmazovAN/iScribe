@@ -57,10 +57,10 @@ it('reuses the decoder channel buffer for 16 kHz mono instead of copying the ful
  }finally{vi.unstubAllGlobals()}
 });
 
-it('accepts audio up to 512 MiB',()=>{
- expect(MAX_FILE_BYTES).toBe(512*1024*1024);
+it('accepts audio up to 1 GiB',()=>{
+ expect(MAX_FILE_BYTES).toBe(1024*1024*1024);
  expect(()=>validateFile({name:'meeting.mp3',size:MAX_FILE_BYTES})).not.toThrow();
- expect(()=>validateFile({name:'meeting.mp3',size:MAX_FILE_BYTES+1})).toThrow('512');
+ expect(()=>validateFile({name:'meeting.mp3',size:MAX_FILE_BYTES+1})).toThrow('1 ГБ');
 });
 
 it('mixes directly into the resampling buffer with identical Float32 accumulation',()=>{

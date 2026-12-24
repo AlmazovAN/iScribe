@@ -1,5 +1,5 @@
 import type {BackendId,TranscriptSegment} from '@yourdevice/engine';
-import type {WhisperId} from '../ml/manager';
+import type {AsrModelId} from '../ml/manager';
 import type {DeviceHints} from './profiler';
 import type {PerformanceMode} from './types';
 declare const __ISCRIBE_BUILD_SHA__:string;
@@ -49,9 +49,9 @@ export class BackendPolicy{
    }
   }catch{/* Optional local storage. */}
  }
- private key(model:WhisperId,language:'ru'|'en',threads:number){return model+':'+language+':'+clampWasmRequest(threads)}
+ private key(model:AsrModelId,language:'ru'|'en',threads:number){return model+':'+language+':'+clampWasmRequest(threads)}
  private save(){if(this.build)try{this.storage?.setItem(KEY,JSON.stringify({build:this.build,choices:this.choices}))}catch{/* Session only. */}}
- preferred(model:WhisperId,language:'ru'|'en',mode:PerformanceMode,hints:DeviceHints,threads=1):BackendId|undefined{
+ preferred(model:AsrModelId,language:'ru'|'en',mode:PerformanceMode,hints:DeviceHints,threads=1):BackendId|undefined{
   if(mode==='eco')return undefined; // Speed is not evidence of energy efficiency.
   const key=this.key(model,language,threads),choice=this.choices[key];
   if(!choice)return undefined;
@@ -59,8 +59,8 @@ export class BackendPolicy{
   if((choice.backend==='webgpu'&&hints.webGpuApi!==true)||(choice.backend==='webnn'&&hints.webNnApi!==true))return undefined;
   return choice.backend;
  }
- remember(model:WhisperId,language:'ru'|'en',backend:BackendId,threads=1){this.choices[this.key(model,language,threads)]={backend,at:this.now()};this.save()}
- invalidate(model:WhisperId,language:'ru'|'en',backend:unknown){
+ remember(model:AsrModelId,language:'ru'|'en',backend:BackendId,threads=1){this.choices[this.key(model,language,threads)]={backend,at:this.now()};this.save()}
+ invalidate(model:AsrModelId,language:'ru'|'en',backend:unknown){
   let changed=false;
   for(let threads=1;threads<=8;threads++){
    const key=this.key(model,language,threads);

@@ -3,6 +3,7 @@
 // Never copy the complete source into MEMFS, never upload media or logs.
 const RATE=16000, MAX_WINDOW=30*RATE, TAIL_BEFORE=15*RATE, TAIL_LIMIT=45*RATE;
 const INPUT='/source/input',OUTPUT='/window.pcm';
+let audioIndex=0,offset=0;
 let inputs,reads=0,indexed,core,length=0,sourceRate=0,busy=false;
 function execute(fn){
  core.reset();
@@ -12,7 +13,16 @@ function removeOutput(){
  if(core.FS.analyzePath(OUTPUT).exists)core.FS.unlink(OUTPUT);
 }
 async function decode(start,count,id,allowShort=false){
- const warm=indexed?0:Math.max(0,start-RATE);
+ // Return PCM on the container clock, including only the requested part of a leading gap.
+ if(offset>start){
+  const gap=Math.min(count,offset-start);
+  if(gap===count)return new ArrayBuffer(count*4);
+  const rest=await decode(start+gap,count-gap,id,allowShort);
+  const joined=new Uint8Array(gap*4+rest.byteLength);
+  joined.set(new Uint8Array(rest),gap*4);
+  return joined.buffer;
+ }
+ const warm=indexed?0:Math.max(offset,start-RATE);
  let skip=start-warm;
  if(indexed){
   const part=indexed.window(start,count);
@@ -34,8 +44,10 @@ async function decode(start,count,id,allowShort=false){
  removeOutput();
  try{
   const args=['-hide_banner','-loglevel','error','-xerror','-threads','1'];
-  if(warm>0)args.push('-ss',(warm/RATE).toFixed(7));
-  args.push('-protocol_whitelist','file','-i',INPUT,'-map','0:a:0','-vn','-sn','-dn',
+  // Before the first audio packet, read from the beginning without seeking.
+ if(!indexed&&warm>offset&&warm>0)args.push('-ss',(warm/RATE).toFixed(7));
+ else if(!indexed)skip=start-offset;
+  args.push('-protocol_whitelist','file','-i',INPUT,'-map','0:a:'+audioIndex,'-vn','-sn','-dn',
    '-af','aresample=16000,atrim=start_sample='+skip+':end_sample='+(skip+count)+',asetpts=PTS-STARTPTS',
    '-t',(count/RATE).toFixed(7),'-ac','1','-ar','16000','-c:a','pcm_f32le','-f','f32le',OUTPUT);
   const status=execute(()=>core.exec(...args));
@@ -58,8 +70,8 @@ function probeMetadata(){
  if(fs.analyzePath(output).exists)fs.unlink(output);
  core.setLogger(event=>{errors.observe(event);if(event.type==='stderr'&&event.message?.trim())hadError=true;});
  try{
-  status=execute(()=>core.ffprobe('-v','error','-protocol_whitelist','file','-select_streams','a:0',
-   '-show_entries','stream=duration,start_time,sample_rate:format=duration,start_time','-of','json','-o',output,INPUT));
+  status=execute(()=>core.ffprobe('-v','error','-protocol_whitelist','file','-select_streams','a',
+   '-show_entries','stream=duration,start_time,sample_rate:stream_disposition=default:format=duration,start_time','-of','json','-o',output,INPUT));
   if((status!==0&&status!==-1)||hadError)
    throw Object.assign(new Error('probe-exit'),{exitCode:status,...errors.snapshot()});
   if(!fs.analyzePath(output).exists||fs.stat(output).size<=0||fs.stat(output).size>65536)
@@ -67,7 +79,7 @@ function probeMetadata(){
   let metadata;
   try{metadata=JSON.parse(fs.readFile(output,{encoding:'utf8'}))}
   catch{throw Object.assign(new Error('probe-json'),{exitCode:status})}
-  if(!metadata||!Array.isArray(metadata.streams)||metadata.streams.length!==1||
+  if(!metadata||!Array.isArray(metadata.streams)||metadata.streams.length<1||
     !metadata.streams[0]||typeof metadata.streams[0]!=='object')
    throw Object.assign(new Error('probe-metadata'),{exitCode:status});
   return metadata;
@@ -122,16 +134,17 @@ async function open(request,id){
  }
  mountSource(file);
  const metadata=probeMetadata();
- const stream=metadata.streams?.[0],format=metadata.format;
+ audioIndex=Math.max(0,metadata.streams.findIndex(s=>s?.disposition?.default===1));
+ const stream=metadata.streams[audioIndex],format=metadata.format;
  sourceRate=Number(stream?.sample_rate);
  const positive=value=>Number.isFinite(Number(value))&&Number(value)>0;
  const estimate=Number(positive(stream?.duration)?stream.duration:format?.duration);
- // Seeking is relative to container start. Refuse ambiguous delayed tracks
- // instead of silently shifting the existing audio timeline.
+ // Seek relative to the container. Account for the track offset only once.
  const audioOrigin=Number(stream?.start_time),containerOrigin=Number(format?.start_time);
- if(Number.isFinite(audioOrigin)&&Number.isFinite(containerOrigin)&&Math.abs(audioOrigin-containerOrigin)>0.01)
-  throw new Error('timeline');
- const estimatedSamples=Math.round(estimate*RATE);
+ offset=Number.isFinite(audioOrigin)&&Number.isFinite(containerOrigin)?Math.round((audioOrigin-containerOrigin)*RATE):0;
+ if(!Number.isSafeInteger(offset))throw new Error('timeline');
+ const estimatedSamples=Math.round(estimate*RATE)+(positive(stream.duration)?offset:0);
+ if(estimatedSamples<=offset)throw new Error('timeline');
  if(!Number.isSafeInteger(estimatedSamples)||estimatedSamples<=0||
     Math.ceil(estimatedSamples/(25*RATE))>file.size||
     !Number.isInteger(sourceRate)||sourceRate<8000||sourceRate>384000)
@@ -139,7 +152,7 @@ async function open(request,id){
  // Container duration can include encoder padding or be an estimate (VBR).
  // Decode a bounded tail to find EOF on the selected audio track. Never
  // pad a short window or treat a fully filled tail budget as proven EOF.
- const tailStart=Math.max(0,estimatedSamples-TAIL_BEFORE);
+ const tailStart=Math.max(0,offset,estimatedSamples-TAIL_BEFORE);
  const tail=await decode(tailStart,TAIL_LIMIT,id,true);
  const tailSamples=tail.byteLength/4;
  if(tailSamples>=TAIL_LIMIT)throw new Error('duration');

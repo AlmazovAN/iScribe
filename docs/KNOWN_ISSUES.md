@@ -1,6 +1,10 @@
 # Known issues and risks
 
-New jobs default to RUST clustering. On a WASM clustering failure, the worker falls back to JS and records the backend that actually ran in diagnostics.
+A browser can delay the ten-second resume timer in a suspended tab. A saved pause or a busy processing lock prevents automatic inference.
+
+Late external weights can revise progress. An animated bar indicates an unknown total. Model size after reload depends on cached Content-Length headers. Missing sizes appear as — МБ. Speed and accuracy dots are relative estimates.
+
+New jobs default to JS clustering. RUST is optional. On a WASM clustering failure, the worker falls back to JS and records the backend that actually ran in diagnostics.
 
 The default update launcher needs the same dependencies, Chromium and local test ports even when there are no ready release PRs. If a required check fails, the previously installed HTML stays in `dist`.
 
@@ -323,3 +327,13 @@ Base requires its own weights. A Tiny or Small cache does not satisfy a Base req
 
 ### Download concurrency
 During processing in the same tab, the radio selector sets the model for future jobs. Start manual model preparation when the tab is idle. A manual request waiting for another tab can be cancelled from the audio panel. Browser cache entries are profile-specific.
+
+## Media import and recording enhancement
+
+Drive needs a valid API key, browser CORS access and permission to download the public file. No OAuth, folder import or partial download recovery. A download can be cancelled and restarted. The browser manages Blob storage and may impose additional storage limits. The size limit does not guarantee every codec, duration or device is supported. Long recordings and full-size files still need device acceptance.
+
+Enhancement is heuristic and evaluated per recognition window. Recognition accuracy improvements, including on quiet speech, have not been established by word error rate measurements.
+
+## GigaAM
+
+Single-thread WASM only. Multilingual v2 currently exposes RU and EN. The v4 model detects language automatically. Word boundaries are estimates from token emissions. Verify numbers, proper names and speaker changes manually. Large encoder initialization may exhaust browser memory. A failed storage write can leave an incomplete model that requires another download. Long meetings, peak RAM, speaker accuracy, direct browser CDN downloads and Edge acceptance remain unverified.

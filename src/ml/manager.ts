@@ -1,3 +1,4 @@
+import {gigaInfo,isGiga,type GigaId} from './giga';
 import {memoryEnabled,memoryMark,memoryWorkerCreated,memoryWorkerMessage} from '../performance/memoryProfiler';
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
 import {timestampFastRequested} from '../performance/engineTuning';
@@ -15,7 +16,7 @@ import {MAX_ASR_WINDOW_SAMPLES,withActivityWatchdog,WorkerStalledError} from './
 import {WorkerRetirement} from '../performance/resourceLifecycle';
 import {VAD_BLOCK,VAD_MAX_SAMPLES} from './vad';
 import {ALIGNMENT_CONTRACT,ALIGNMENT_MAX_SEGMENTS,ALIGNMENT_MAX_TOKENS,segmentCrop,type AlignmentLanguage,type AlignmentSegment,type AlignmentReport,type AlignmentRow,type WordSpan} from './forcedAlignment';
-import {checkWhisperCache,recordWhisperCache,checkSpeakerCache,speakerRepos} from './cache';
+import {inspectWhisperCache,checkWhisperCache,recordWhisperCache,checkSpeakerCache,speakerRepos} from './cache';
 declare const __iscribeWasmBinary:ArrayBuffer;
 function createEngineWorker(retirement:WorkerRetirement):Worker{
  retirement.assertUsable();
@@ -37,12 +38,13 @@ function createEngineWorker(retirement:WorkerRetirement):Worker{
 }
 
 // Tiny remains addressable only for existing jobs.
+export type AsrModelId=WhisperId|GigaId;
 export type WhisperId='whisper-tiny'|'whisper-base'|'whisper-small'|'whisper-large-v3';
 export const repos:Record<WhisperId,string>={'whisper-base':'onnx-community/whisper-base','whisper-tiny':'onnx-community/whisper-tiny','whisper-small':'onnx-community/whisper-small','whisper-large-v3':'onnx-community/whisper-large-v3-ONNX'};
 export type WhisperDownloadProgress={phase:'waiting'|'loading'|'initializing'|'checking'|'ready'|'error'|'cancelled';loadedBytes?:number;totalBytes?:number;httpRequests?:number;recovery?:boolean;cachedBefore?:boolean;cachedAfter?:boolean;message?:string};
 type PreparedModel<Backend extends string=string>={cached:boolean;backend:Backend;httpRequests?:number;cachedBefore?:boolean};
 export type EnginePhase='idle'|'initializing'|'ready'|'transcribing'|'recovering'|'preloading-speakers'|'diarizing'|'cancelled'|'error';
-export type EngineLifecycle={phase:EnginePhase;model:WhisperId|null;backend:BackendId|null;generation:number};
+export type EngineLifecycle={phase:EnginePhase;model:AsrModelId|null;backend:BackendId|null;generation:number};
 export const DEFAULT_MODEL_INIT_IDLE_MS=15*60*1000;
 export const DEFAULT_SPEAKER_IDLE_MS=15*60*1000;
 export class ModelManager{
@@ -50,7 +52,7 @@ export class ModelManager{
  readonly speakerIdleMs:number;
  lifecycle:EngineLifecycle={phase:'idle',model:null,backend:null,generation:0};
  onLifecycleChange:(state:EngineLifecycle)=>void=()=>{};
- private phase(phase:EnginePhase,model:WhisperId|null=this.active,backend:BackendId|null=this.capabilities?.active??null){
+ private phase(phase:EnginePhase,model:AsrModelId|null=this.active,backend:BackendId|null=this.capabilities?.active??null){
   this.lifecycle={phase,model,backend,generation:this.generation};
   memoryMark('engine-'+phase);
   this.onLifecycleChange({...this.lifecycle});
@@ -88,7 +90,28 @@ export class ModelManager{
  }
  // Always clear references first and terminate the owned Worker even if
  // EngineClient disposal throws. Worker.terminate is idempotent.
+ private cancelGiga?:()=>void;
+ private gigaRequest(worker:Worker,message:object,progress?:(loaded:number,total:number,requests:number)=>void){
+  return new Promise<TranscriptSegment[]>((resolve,reject)=>{
+   const cleanup=()=>{
+    worker.removeEventListener('message',receive);
+    worker.removeEventListener('error',failed);
+    this.cancelGiga=undefined;
+   };
+   const failed=()=>{cleanup();reject(new Error('Ошибка рабочего потока GigaAM'))};
+   const receive=({data}:MessageEvent)=>{
+    if(data?.type==='giga-progress')progress?.(data.loaded,data.total,data.requests);
+    if(data?.type==='giga-error'){cleanup();reject(new Error(data.message))}
+    if(data?.type==='giga-result'){cleanup();resolve(data.segments)}
+   };
+   this.cancelGiga=()=>{cleanup();reject(new Error('Операция отменена.'))};
+   worker.addEventListener('error',failed);
+   worker.addEventListener('message',receive);
+   try{worker.postMessage(message)}catch{failed()}
+  });
+ }
  private disposeAsr(){
+  this.cancelGiga?.();
   this.gpuProfilePending?.finish(null);this.lastGpuProfile=null;
   const client=this.client,worker=this.asrWorker;
   this.client=null;this.asrWorker=null;this.active=null;this.capabilities=null;
@@ -106,7 +129,7 @@ export class ModelManager{
  private rejectPreload:((error:Error)=>void)|null=null;
  onSpeakerProgress:(id:keyof typeof speakerRepos,status:string)=>void=()=>{};
  private generation=0;
- private preparingId:WhisperId|null=null;
+ private preparingId:AsrModelId|null=null;
  // Observed initialization preference, not the actual execution provider.
  requestedBackend:'auto'|BackendId|'unknown'='unknown';
  // Policy is applied only before initialization or at a committed boundary.
@@ -119,14 +142,15 @@ export class ModelManager{
   return resolveWasmThreads(this.forceSingleWasmThread?1:this.resourcePolicy?.targetWasmThreads??1,localWasmThreadEnvironment(import.meta.env.MODE==='standalone'));
  }
  needsWasmThreadRefresh():boolean{
-  return this.active!==null&&this.capabilities?.active==='wasm'&&this.sessionWasmThreads!==this.targetWasmThreads;
+  return this.active!==null&&!isGiga(this.active)&&this.capabilities?.active==='wasm'&&this.sessionWasmThreads!==this.targetWasmThreads;
  }
- active:WhisperId|null=null;
+ active:AsrModelId|null=null;
  capabilities:CapabilityReport|null=null;
- onWhisperProgress:(id:WhisperId,progress:WhisperDownloadProgress)=>void=()=>{};
+ onWhisperProgress:(id:AsrModelId,progress:WhisperDownloadProgress)=>void=()=>{};
  onProgress:(text:string,percent:number|null)=>void=()=>{};
- async cached(id:WhisperId){return checkWhisperCache(repos[id])}
- async prepare(id:WhisperId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean}={}):Promise<PreparedModel>{
+ async cacheInfo(id:AsrModelId){return isGiga(id)?gigaInfo(id):inspectWhisperCache(repos[id])}
+ async cached(id:AsrModelId){return isGiga(id)?(await gigaInfo(id)).cached:checkWhisperCache(repos[id])}
+ async prepare(id:AsrModelId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean}={}):Promise<PreparedModel>{
   const before=this.generation;
   const canRetry=()=>this.generation===before+1&&this.gpuOptionApplied&&!this.computeDisabled&&!this.resourceBlocked&&!this.busy;
   let prepared:PreparedModel;
@@ -147,13 +171,13 @@ export class ModelManager{
   }
   return prepared;
  }
- private async prepareOnce(id:WhisperId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean}={}):Promise<PreparedModel>{
+ private async prepareOnce(id:AsrModelId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean}={}):Promise<PreparedModel>{
   this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
-  const required=options.wasmOnly?'wasm':options.backend;
-  const targetThreads=this.targetWasmThreads;
+  const required=isGiga(id)||options.wasmOnly?'wasm':options.backend;
+  const targetThreads=isGiga(id)?1:this.targetWasmThreads;
   // Selecting the already active model must not dispose its ONNX session.
-  if(this.active===id&&this.client&&this.capabilities?.active&&(!required||this.capabilities.active===required)&&(this.capabilities.active!=='wasm'||this.sessionWasmThreads===targetThreads)){
+  if(this.active===id&&(this.client||(isGiga(id)&&this.asrWorker))&&this.capabilities?.active&&(!required||this.capabilities.active===required)&&(this.capabilities.active!=='wasm'||this.sessionWasmThreads===targetThreads)){
    // Cache inspection is asynchronous. The active session may be cancelled or
    // replaced before it completes; never resurrect an old ready status.
    const generation=this.generation,client=this.client,backend=this.capabilities.active;
@@ -181,6 +205,21 @@ export class ModelManager{
    if(generation!==this.generation)throw new Error('Операция отменена.');
    progress('initializing');
    this.onProgress(cachedBefore?'Инициализация модели из сохранённых файлов…':'Подготовка и проверка файлов модели…',null);
+   if(isGiga(id)){
+    const worker=createEngineWorker(this.retirement);this.asrWorker=worker;
+    await withActivityWatchdog(heartbeat=>this.gigaRequest(worker,{type:'giga-init',id},(n,total,count)=>{
+     heartbeat();loadedBytes=n;totalBytes=total;requests=count;
+     progress(n===total?'initializing':'loading');
+     this.onProgress(n===total?'Инициализация GigaAM…':'Подготовка GigaAM…',100*n/total);
+    }),{timeoutMs:this.initIdleMs,pollMs:1000,onTimeout:()=>{if(generation===this.generation)this.disposeAsr()}});
+    const cached=await this.cached(id);
+    if(generation!==this.generation)throw new Error('Операция отменена.');
+    this.active=id;
+    this.capabilities={active:'wasm',detected:{wasm:true,webnn:false,webgpu:false},isMobile:false,deviceMemoryGb:null};
+    this.wasmThreadConfiguration={requested:1,configured:1};
+    progress('ready',undefined,cached);this.phase('ready',id,'wasm');
+    return {cached,backend:'wasm',httpRequests:requests,cachedBefore};
+   }
    client=new EngineClient(()=>{
     const worker=createEngineWorker(this.retirement);this.asrWorker=worker;
     worker.addEventListener('message',(event:MessageEvent<unknown>)=>{
@@ -255,7 +294,7 @@ export class ModelManager{
  }
  // A proactive performance recovery must not change provider, download a
  // missing model deliberately or run while an inference owns the session.
- async restartSlowWebGpu(id:WhisperId):Promise<{cached:boolean,backend:'webgpu'}|null>{
+ async restartSlowWebGpu(id:AsrModelId):Promise<{cached:boolean,backend:'webgpu'}|null>{
   if(this.busy||this.active!==id||this.capabilities?.active!=='webgpu')return null;
   const generation=this.generation;
   if(!await this.cached(id))return null;
@@ -266,7 +305,7 @@ export class ModelManager{
   if(prepared.backend!=='webgpu')throw new Error('WebGPU не восстановлен.');
   return {...prepared,backend:'webgpu'};
  }
- async recover(id:WhisperId,wasmOnly:boolean,backendPreference?:'webgpu'):Promise<PreparedModel<BackendId>>{
+ async recover(id:AsrModelId,wasmOnly:boolean,backendPreference?:'webgpu'):Promise<PreparedModel<BackendId>>{
   this.retirement.assertUsable();
   // A failed inference worker must be discarded; ONNX session and pending
   // requests in that worker are not safe to reuse on the next attempt.
@@ -329,7 +368,7 @@ export class ModelManager{
  async transcribe(audio:Float32Array,diarize:boolean,onPartial:(segments:TranscriptSegment[])=>void,language:'ru'|'en'='ru'):Promise<TranscriptSegment[]>{
   this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
-  if(!this.client||!this.active)throw new Error('Сначала скачайте и выберите модель.');
+  if(!this.active||(!this.client&&!this.asrWorker))throw new Error('Сначала скачайте и выберите модель.');
   // An unintended whole-recording transfer would duplicate tens/hundreds
   // of MB in Worker memory. Send exactly one <=30 s Float32 PCM window.
   if(!Number.isInteger(audio.length)||audio.length===0||audio.length>MAX_ASR_WINDOW_SAMPLES)
@@ -338,6 +377,14 @@ export class ModelManager{
   this.phase('transcribing');
   this.lastGpuProfile=null;
   this.lastDecoderSnapshot=null;
+  if(isGiga(this.active)){
+   try{
+    const segments=await this.gigaRequest(this.asrWorker!,{type:'giga-run',audio,language});
+    if(generation!==this.generation)throw new Error('Операция отменена.');
+    this.phase('ready');return segments;
+   }catch(error){if(generation===this.generation)this.phase('error');throw error}
+   finally{if(generation===this.generation)this.busy=false}
+  }
   const fastTimestamp=timestampFastRequested(typeof location==='undefined'?'':location.hash,this.active,this.capabilities?.active??null,this.resourcePolicy?.effective,this.forceSingleWasmThread);
   const detailedProfile=this.resourcePolicy?.effective==='max'||fastTimestamp||this.gpuProfilingEnabled||this.encoderGpuOutput||this.encoderCapture||memoryEnabled();
   const profileId=detailedProfile||this.capabilities?.active==='webgpu'||this.capabilities?.active==='wasm'?++this.gpuProfileId:null;
@@ -352,7 +399,7 @@ export class ModelManager{
   try{
    if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,seekOnly:!detailedProfile,fastTimestamp,singleChunk:this.computeTrial&&!this.forceSingleWasmThread&&supportsWhisperOptimizations(this.active)&&this.capabilities?.active==='webgpu'&&this.resourcePolicy?.effective==='max'})}catch{/* Optional telemetry. */}
    this.onProgress(language==='ru'?'Распознавание русской речи…':'Распознавание английской речи…',null);
-   const result=await this.client.transcribe(audio,{language,task:'transcribe',diarize},{onDiarizationProgress:(processed,total)=>{if(generation===this.generation)this.onProgress(`Разделение говорящих (WASM): ${processed} / ${total}`,total?processed/total*100:null)},onPartial:(segments,processed,total)=>{if(generation!==this.generation)return;onPartial(segments);this.onProgress(`Распознано ${processed.toFixed(0)} / ${total.toFixed(0)} с`,total?processed/total*100:null)}});
+   const result=await this.client!.transcribe(audio,{language,task:'transcribe',diarize},{onDiarizationProgress:(processed,total)=>{if(generation===this.generation)this.onProgress(`Разделение говорящих (WASM): ${processed} / ${total}`,total?processed/total*100:null)},onPartial:(segments,processed,total)=>{if(generation!==this.generation)return;onPartial(segments);this.onProgress(`Распознано ${processed.toFixed(0)} / ${total.toFixed(0)} с`,total?processed/total*100:null)}});
    if(generation!==this.generation)throw new Error('Операция отменена.');
    if(profileId!==null){
     const sample=await this.readGpuProfile(profileId);

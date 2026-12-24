@@ -4,7 +4,7 @@ import {JobRow} from './JobRow';
 import {DiagnosticsPanel} from './DiagnosticsPanel';
 import type {Job} from './jobs';
 import {createJob} from './jobs';
-const diagnostics=(job:Job)=>renderToStaticMarkup(<DiagnosticsPanel job={job} logging ready canDownload onToggle={()=>{}} onLog={()=>{}}/>);
+const diagnostics=()=>renderToStaticMarkup(<DiagnosticsPanel logging ready canDownload onToggle={()=>{}} onLog={()=>{}}/>);
 it('keeps both text exports enabled while speaker processing is running',()=>{
  const job={...createJob(new File(['a'],'meeting.wav'),{model:'whisper-small',language:'ru',diarize:true}),stage:'speakers' as const,asrComplete:true,duration:60,nextWindow:3,percent:50,segments:[{start:0,end:1,text:'Готовый текст'}]};
  const html=renderToStaticMarkup(<JobRow job={job} active onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
@@ -13,8 +13,10 @@ it('keeps both text exports enabled while speaker processing is running',()=>{
  expect(html).not.toContain('<progress');expect(html).not.toContain('file-progress-track');
  expect(html).toContain('Whisper:');expect(html).not.toContain('Encoder:');expect(html).toContain('50%');
  expect(html.indexOf('file-queue-status')).toBeLessThan(html.indexOf('file-title'));
- expect(html).toContain('>Скачать TXT</button>');expect(html).toContain('>TXT + time</button>');expect(html).toContain('<button disabled="">TXT + time + speaker');
- expect(html).not.toContain('<button disabled="">Скачать TXT');expect(html).not.toContain('<button disabled="">TXT + time</button>');
+ expect(html).toContain('<button aria-label="Скачать TXT"');
+ expect(html).toContain('<button aria-label="TXT + time"');
+ expect(html).toContain('<button disabled="" aria-label="TXT + time + speaker"');
+ expect(html).toContain('stop-icon');
 });
 
 it('shows committed progress after interruption and flags transient unsaved text',()=>{
@@ -25,12 +27,12 @@ it('shows committed progress after interruption and flags transient unsaved text
  expect(html).toContain('не сохранён в браузере');
 });
 
-it('shows only one compact diagnostics action and the current window',()=>{
- const j=createJob(new File(['a'],'meeting.wav'),{model:'whisper-small',language:'ru',diarize:false});
- const html=diagnostics({...j,stage:'recognizing',duration:738,nextWindow:1});
- expect(html).toContain('Скачать JSON');expect(html).toContain('Номер окна: 2 из 30');
+it('keeps logging and export inside a compact dialog',()=>{
+ const html=diagnostics();
+ expect(html).toContain('<dialog');
+ expect(html).toContain('Скачать JSON');expect(html).not.toContain('Номер окна');
  expect(html).not.toContain('<select');expect(html).toContain('role="switch"');expect(html).not.toContain('<details');expect(html).not.toContain('Проверить аудио');
- expect(html.match(/<button/g)).toHaveLength(1);
+ expect(html).toContain('aria-haspopup="dialog"');
 });
 
 it('does not create an unsafe window plan when metadata claims more than one hour',()=>{
@@ -42,14 +44,14 @@ it('does not create an unsafe window plan when metadata claims more than one hou
 
 it('shows a time-code estimate based on committed recording duration',()=>{
  const j=createJob(new File(['a'],'meeting.wav'),{model:'whisper-small',language:'ru',diarize:true});
- const html=renderToStaticMarkup(<JobRow job={{...j,duration:60,stage:'recognizing',nextWindow:1,segments:[{start:0,end:10,text:'saved'}]}} active activeWindows={{webgpu:2}} queuePosition={1} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
- expect(html).toContain('1/3 (00:30 / 01:00)');expect(html).toContain('Окно:</dt><dd>WebGPU – 2');expect(html).toContain('1/2 (00:10 / 01:00) <span class="metric-percent">50%</span>');expect(html).toContain('Общее число фрагментов оценено');expect(html).toContain('После распознавания');expect(html).not.toContain('<progress');
+ const html=renderToStaticMarkup(<JobRow job={{...j,duration:60,stage:'recognizing',nextWindow:1,segments:[{start:0,end:10,text:'saved'}]}} active queuePosition={1} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
+ expect(html).toContain('1/3 (00:30 / 01:00)');expect(html).toContain('1/2 (00:10 / 01:00) <span class="metric-percent">50%</span>');expect(html).toContain('Общее число фрагментов оценено');expect(html).toContain('После распознавания');expect(html).not.toContain('<progress');
  const concurrent=renderToStaticMarkup(<JobRow job={{...j,duration:60,stage:'recognizing',nextWindow:1}} active speakerOverlap={{state:'running',percent:25}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
  expect(concurrent).toContain('Параллельно · CPU · 25%');expect(concurrent).not.toContain('После распознавания');
  const pending=renderToStaticMarkup(<JobRow job={{...j,duration:60,stage:'recognizing'}} active onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
  expect(pending).toContain('0/— (00:00 / 01:00)');
- expect(pending).toContain('<dt>Окно:</dt><dd>—</dd>');
- expect(pending.match(/<dt>/g)).toHaveLength(4);
+ expect(pending).not.toContain('<dt>Окно:');
+ expect(pending.match(/<dt>/g)).toHaveLength(3);
 });
 
 it('shows the detected speaker cluster count only after diarization returns',()=>{
@@ -75,18 +77,19 @@ it('shows completed time codes despite trailing silence and keeps the backend by
  const segments=Array.from({length:941},(_,i)=>({start:i*4,end:i===940?3928:i*4+1,text:'sample'}));
  const html=renderToStaticMarkup(<JobRow rowNumber={4} job={{...j,size:150000000,stage:'done',duration:3996,nextWindow:160,asrComplete:true,backend:'webgpu',segments}} active={false} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
  expect(html).toContain('941/941 (01:05:28 / 01:06:36) <span class="metric-percent">100%</span>');
+ expect(html).toContain('class="file-icon file-recognized"');
  expect(html).toContain('Номер записи: 4');
  expect(html).toContain('Распознано · ru ·');
  expect(html).toContain('Whisper base</span><span class="file-model file-backend">WebGPU</span>');
  expect(html).not.toContain('Сохранено:');
 });
 
-it('keeps Whisper and shows both live windows during recovery',()=>{
+it('keeps Whisper during recovery without window numbers',()=>{
  const j=createJob(new File(['fixture'],'meeting.mp3'),{model:'whisper-small',language:'ru',diarize:true});
  const job:Job={...j,stage:'recognizing',duration:3996,size:150000000,nextWindow:1,backend:'webgpu',segments:[{start:0,end:29,text:'text'}],asrQueue:{1:{start:400000,end:880000,attempts:2}}};
- const html=renderToStaticMarkup(<JobRow job={job} active activeWindows={{wasm:2,webgpu:6}} speakerOverlap={{state:'fallback',percent:null,reason:'восстановление Whisper'}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
+ const html=renderToStaticMarkup(<JobRow job={job} active speakerOverlap={{state:'fallback',percent:null,reason:'восстановление Whisper'}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
  expect(html).toContain('Whisper:</dt>');
- expect(html).toContain('WASM – 2 · WebGPU – 6');
+ expect(html).not.toContain('Окно:');
  expect(html).toContain('После распознавания · восстановление Whisper');
  expect(html).not.toContain('Без пропусков');
  expect(html).not.toContain('промежуточный текст');

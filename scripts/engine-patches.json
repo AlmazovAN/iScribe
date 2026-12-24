@@ -24,7 +24,7 @@
   {
     "file": "dist/worker.js",
     "sha256": "c217f878fc93d8f19c181d422aed83c483c5072efc860eb482f7ae355259a934",
-    "patchedSha256": "7cbd30d25b5b22ea2c0eca4247659d4c95dc4f14a8e4f4e195dd232af412c1d7",
+    "patchedSha256": "e0784fe92c137f801c80b0c1cd384087c93351f4ef8ec0424686d8daeeb987d4",
     "changes": [
       {
         "find": "const device = activeDevice ?? 'wasm';",
@@ -48,15 +48,11 @@
       },
       {
         "find": "function handleDownloadProgress(requestId, modelId, info) {\n    if (abortedRequestIds.has(requestId) || info.status !== 'progress')\n        return;\n    let files = downloadProgressByRequest.get(requestId);\n    if (!files) {\n        files = new Map();\n        downloadProgressByRequest.set(requestId, files);\n    }\n    files.set(info.file, { loaded: info.loaded, total: info.total });\n    let loadedBytes = 0;\n    let totalBytes = 0;\n    for (const file of files.values()) {\n        loadedBytes += file.loaded;\n        totalBytes += file.total;\n    }\n    send({ type: 'download-progress', requestId, modelId, loadedBytes, totalBytes });\n}\n",
-        "replace": "function handleDownloadProgress(requestId, modelId, info) {\n    if (abortedRequestIds.has(requestId) || !info.file) return;\n    let files = downloadProgressByRequest.get(requestId);\n    if (!files) { files = new Map(); downloadProgressByRequest.set(requestId, files); }\n    const old = files.get(info.file) ?? {loaded:0,total:0};\n    files.set(info.file, {loaded: Number.isFinite(info.loaded) ? info.loaded : old.loaded, total: Number.isFinite(info.total) && info.total > 0 ? info.total : old.total});\n    const names=[...files.keys()];\n    const manifestKnown=['config.json','tokenizer_config.json','tokenizer.json','preprocessor_config.json'].every(n=>names.some(f=>f===n||f.endsWith('/'+n))) && ['encoder_model','decoder_model_merged'].every(n=>names.some(f=>f.includes(n)&&f.endsWith('.onnx')));\n    const loadedBytes=[...files.values()].reduce((s,f)=>s+f.loaded,0);\n    const totalBytes=manifestKnown && [...files.values()].every(f=>f.total>0) ? [...files.values()].reduce((s,f)=>s+f.total,0) : 0;\n    send({type:'download-progress',requestId,modelId,loadedBytes,totalBytes});\n}\n"
+        "replace": "function handleDownloadProgress(requestId, modelId, info) {\n    if (abortedRequestIds.has(requestId) || !info.file) return;\n    let files = downloadProgressByRequest.get(requestId);\n    if (!files) {\n        files = new Map();\n        downloadProgressByRequest.set(requestId, files);\n    }\n    const previous = files.get(info.file) ?? { loaded: 0, total: 0 };\n    files.set(info.file, {\n        loaded: Number.isFinite(info.loaded) && info.loaded >= 0 ? info.loaded : previous.loaded,\n        total: Number.isFinite(info.total) && info.total > 0 ? info.total : previous.total\n    });\n    // Estimate only after both weights have sizes. Late external data can revise the total.\n    let loadedBytes = 0, knownBytes = 0;\n    let encoder = false, decoder = false, missingSize = false;\n    for (const [name, file] of files) {\n        loadedBytes += file.loaded;\n        knownBytes += Math.max(file.total, file.loaded);\n        if (!name.includes('.onnx')) continue;\n        if (!file.total) missingSize = true;\n        if (name.includes('encoder_model') && name.endsWith('.onnx')) encoder = true;\n        if (name.includes('decoder_model_merged') && name.endsWith('.onnx')) decoder = true;\n    }\n    const totalBytes = encoder && decoder && !missingSize ? knownBytes : 0;\n    send({ type: 'download-progress', requestId, modelId, loadedBytes, totalBytes });\n}\n"
       },
       {
         "find": "//# sourceMappingURL=worker.js.map",
         "replace": "// iScribe standalone speaker pass: no Whisper init or repeated ASR.\nexport async function runSpeakerPass(audio, onProgress) {\n    await releaseAsrPipeline();\n    try {\n        onProgress('Подготовка моделей говорящих', null);\n        const runners = await ensureDiarizer('iscribe-speakers');\n        let vadSeconds = 0;\n        const runSegmentation = async (window) => {\n            const result = await runners.runSegmentation(window);\n            vadSeconds += window.length / 16000;\n            onProgress('Поиск речи', Math.min(30, vadSeconds / (audio.length/16000) * 30));\n            return result;\n        };\n        let processedWindows = 0;\n        const turns = await diarize(audio, runSegmentation, runners.runEmbedding, undefined, (_embedded, total) => {\n            processedWindows++;\n            onProgress('Разделение говорящих', 30 + Math.min(70, processedWindows/total*70));\n        });\n        return turns;\n    } finally { await releaseDiarizer(); }\n}\n//# sourceMappingURL=worker.js.map"
-      },
-      {
-        "find": "const totalBytes=manifestKnown && [...files.values()].every(f=>f.total>0) ? [...files.values()].reduce((s,f)=>s+f.total,0) : 0;",
-        "replace": "// Files (including external ONNX data) may be discovered late: no certified full manifest yet.\n    void manifestKnown; const totalBytes=0;"
       }
     ]
   },
