@@ -1,5 +1,6 @@
-﻿# iScribe Update & Build v7.3 experimental auto queue — Windows PowerShell 5.1 / PowerShell 7
-# Auto: run local CI on the merge candidate or on current main.
+﻿# iScribe Update & Build v7.4 auto queue — guarded updater conflict resolution — Windows PowerShell 5.1 / PowerShell 7
+# Auto: preserve tracked local work, integrate local heads then open PRs and new remote heads.
+# Only an updater-only conflict on a local candidate may select the local candidate's file.
 # Online remains an explicit command-line mode; ordinary BAT never selects it.
 # Local: test exact merge commit, then normal push; no Actions dispatch.
 # Online: dispatch CI once for the pinned candidate, wait, then ordinary PR merge.
@@ -244,6 +245,7 @@ function Get-LocalHeads([string]$Base) {
     $lines=Git-Text @('for-each-ref',('--no-merged='+$Base),'--format=%(objectname) %(refname:short)','refs/heads/')
     foreach ($line in ($lines -split '\r?\n')) {
         if ($line -match '^([0-9a-f]{40}) (.+)$') {
+            if ($Matches[2] -like 'iscribe-backup/*') { continue }
             [pscustomobject]@{Sha=$Matches[1];Name=$Matches[2]}
         }
     }
@@ -508,9 +510,75 @@ function Wait-CI {
     throw 'Время ожидания CI истекло. Проверьте Actions по request_id из журнала. Скрипт не запускает повторные испытания и не объединяет PR при неизвестном результате.'
 }
 # Auto queue: preserve local tracked edits before touching main.
+# Auto queue helpers. Reserve refs are local branches, never queue candidates.
+function Save-AutoBackup([string]$Sha,[string]$Kind) {
+    $name='iscribe-backup/'+$Kind+'-'+$Sha
+    $existing=Capture 'git.exe' @('rev-parse','--verify',('refs/heads/'+$name))
+    if ($existing.ExitCode -eq 0) {
+        if ($existing.Text -cne $Sha) { throw 'Backup ref points to another revision.' }
+    } else { Run 'git.exe' @('branch',$name,$Sha) }
+}
+function Get-AutoPulls([string]$State) {
+    for ($page=1;$page -le 100;$page++) {
+        $batch=@(Gh-Json @('api',('repos/'+$Repository+'/pulls?state='+$State+'&per_page=100&page='+$page)) | Where-Object {$_ -ne $null})
+        foreach ($p in $batch) { $p }
+        if ($batch.Count -lt 100) { return }
+    }
+    throw 'PR inventory exceeds safe pagination limit.'
+}
+function Test-AutoPRBlocked($Pr) {
+    $labels=@($Pr.labels | ForEach-Object {$_.name})
+    return ($Pr.draft -or @($labels | Where-Object {$_ -in @('experimental','on-hold','abandoned','development','local-ci-failed')}).Count -gt 0)
+}
+function Test-AutoHistorical([string]$Head,[string]$Base,[object[]]$Closed) {
+    if (Test-Ancestor $Head $Base) { return $true }
+    # Closed PR heads and their ancestors are historical, including squash-merged
+    # and abandoned candidates. A currently open PR is handled separately.
+    foreach ($p in $Closed) {
+        $old=[string]$p.head.sha
+        if ($old -notmatch '^[0-9a-f]{40}$') { continue }
+        if ($old -ceq $Head) { return $true }
+        $probe=Capture 'git.exe' @('cat-file','-t',$old)
+        if ($probe.ExitCode -eq 0 -and $probe.Text -eq 'commit' -and (Test-Ancestor $Head $old)) { return $true }
+    }
+    # git cherry detects equivalent patches from rebases/cherry-picks. Do not
+    # infer equivalence for merge-only histories (they can contain resolutions).
+    $merges=Git-Text @('rev-list','--merges',($Base+'..'+$Head))
+    if (!$merges) {
+        $patches=Git-Text @('cherry',$Base,$Head)
+        if ($patches -and @($patches -split '\r?\n' | Where-Object {$_ -match '^\+'}).Count -eq 0) { return $true }
+    }
+    return $false
+}
+function Merge-AutoCandidate([string]$Head,[bool]$IsLocal) {
+    # Detached verification worktree only. Never resolve conflicts in the
+    # primary checkout or use a blanket -X theirs strategy.
+    try { Run 'git.exe' @('merge','--no-ff','--no-edit',$Head); return }
+    catch {
+        $failure=$_
+        $unmerged=@((Git-Text @('diff','--name-only','--diff-filter=U','--')) -split '\r?\n' | Where-Object {$_})
+        $path='iScribe-Update-Build.ps1'
+        if (!$IsLocal -or $unmerged.Count -ne 1 -or $unmerged[0] -cne $path) {
+            if ($unmerged.Count) { Log ('Конфликт требует ручного решения: '+($unmerged -join ', ')) }
+            throw $failure
+        }
+        $mergeHead=Git-Text @('rev-parse','--verify','MERGE_HEAD')
+        if ($mergeHead -cne $Head) { throw 'Не подтверждён локальный кандидат конфликта.' }
+        $stages=Git-Text @('ls-files','-u','--',$path)
+        if ($stages -notmatch '(?m)^100(?:644|755) [0-9a-f]{40} 3\t') { throw 'Локальная редакция PS1 отсутствует или не является обычным файлом.' }
+        Log 'Единственный конфликт — обновляющий PS1. Принимаем редакцию локального кандидата.'
+        Run 'git.exe' @('checkout','--theirs','--',$path)
+        Run 'git.exe' @('add','--',$path)
+        if (Git-Text @('diff','--name-only','--diff-filter=U','--')) { throw 'Остались неразрешённые конфликты.' }
+        if ((Git-Text @('rev-parse',(':'+$path))) -cne (Git-Text @('rev-parse',($Head+':'+$path)))) { throw 'Выбранный PS1 не совпадает с локальной редакцией.' }
+        Run 'git.exe' @('commit','--no-edit')
+    }
+}
 function Invoke-AutoQueue {
     Set-Location -LiteralPath $script:Root
     $base=Fetch-Main
+    $script:DiagnosticRoute='Local'
+    if (Git-Text @('ls-files','-u')) { throw 'В основной папке есть незавершённое слияние. Изменения сохранены; интеграция остановлена.' }
     if (Git-Text @('status','--porcelain','--untracked-files=no')) {
         $branch='codex/local-snapshot-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)
         Run 'git.exe' @('switch','-c',$branch)
@@ -518,42 +586,60 @@ function Invoke-AutoQueue {
         Run 'git.exe' @('commit','-m','Preserve local tracked development before integration')
         Log ('Локальные изменения сохранены: '+$branch)
     }
+    if ((Capture 'git.exe' @('symbolic-ref','-q','HEAD')).ExitCode -ne 0) {
+        $detached=Git-Text @('rev-parse','HEAD')
+        if (!(Test-Ancestor $detached $base)) {
+            $branch='codex/local-snapshot-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)
+            Run 'git.exe' @('switch','-c',$branch)
+            Log ('Локальный detached HEAD сохранён: '+$branch)
+        }
+    }
     $untracked=Git-Text @('ls-files','--others','--exclude-standard')
     if ($untracked) { Log 'Внимание: новые неотслеживаемые файлы не публикуются автоматически.' }
     for ($iteration=0;$iteration -lt 200;$iteration++) {
         Set-Location -LiteralPath $script:Root
         Assert-CleanTracked
+        Step '2. Поиск интеграционного PR'
         $base=Fetch-Main
         $script:BaseSha=$base
         Run 'git.exe' @('fetch','--prune','origin')
-        $all=@()
-        for ($page=1;$page -le 20;$page++) {
-            $batch=@(Gh-Json @('api',('repos/'+$Repository+'/pulls?state=open&per_page=100&page='+$page)) | Where-Object {$_ -ne $null})
-            $all+=$batch
-            if ($batch.Count -lt 100) { break }
-            if ($page -eq 20) { throw 'PR inventory exceeds safe pagination limit.' }
-        }
+        $all=@(Get-AutoPulls 'open' | Where-Object {$_.head.repo.full_name -eq $Repository})
+        $closed=@(Get-AutoPulls 'closed' | Where-Object {$_.base.ref -eq 'main' -and $_.head.repo.full_name -eq $Repository})
         $items=@()
+        $localHeads=@(Get-LocalHeads $base | Where-Object {$_.Name -notlike 'iscribe-backup/*'})
+        # A newer local snapshot includes the previous interrupted snapshot.
+        # Integrate only the maximal local heads, rather than replaying parents.
+        foreach ($h in $localHeads) {
+            if (@($localHeads | Where-Object {$_.Sha -cne $h.Sha -and (Test-Ancestor $h.Sha $_.Sha)}).Count) { continue }
+            $matching=@($all | Where-Object {$_.head.sha -ceq $h.Sha -and $_.base.ref -eq 'main'} | Sort-Object created_at,number)
+            if (!$matching.Count -and (Test-AutoHistorical $h.Sha $base $closed)) {
+                if ($h.Name -eq 'main') { throw 'Локальный main расходится с GitHub, но относится к исторической разработке. Автоматический сброс запрещён.' }
+                Log ('Пропуск исторической локальной ветки: '+$h.Name)
+                continue
+            }
+            $date=Git-Text @('show','-s','--format=%cI',$h.Sha)
+            $prNumber=0
+            if ($matching.Count) { $prNumber=[int]$matching[0].number }
+            $items+= [pscustomobject]@{Sha=$h.Sha;Name=$h.Name;Priority=0;Date=[datetime]$date;PR=$prNumber;IsLocal=$true}
+        }
         foreach ($p in $all) {
-            if ($p.base.ref -ne 'main' -or $p.head.repo.full_name -ne $Repository) { continue }
-            if ($p.draft) { throw ('Draft PR requires readiness confirmation: #'+$p.number) }
+            if ($p.base.ref -ne 'main') { continue }
             Run 'git.exe' @('fetch','origin',('refs/heads/'+$p.head.ref))
             if ((Git-Text @('rev-parse','FETCH_HEAD')) -cne $p.head.sha) { throw 'PR head changed during fetch.' }
-            if (!(Test-Ancestor $p.head.sha $base)) {
-                $items+= [pscustomobject]@{Sha=[string]$p.head.sha;Name=[string]$p.head.ref;Priority=1;Date=[datetime]$p.created_at;PR=[int]$p.number}
+            if (!(Test-Ancestor $p.head.sha $base) -and $p.head.sha -notin @($items | ForEach-Object {$_.Sha})) {
+                $items+= [pscustomobject]@{Sha=[string]$p.head.sha;Name=[string]$p.head.ref;Priority=1;Date=[datetime]$p.created_at;PR=[int]$p.number;IsLocal=$false}
             }
-        }
-        foreach ($h in @(Get-LocalHeads $base)) {
-            $date=Git-Text @('show','-s','--format=%cI',$h.Sha)
-            $items+= [pscustomobject]@{Sha=$h.Sha;Name=$h.Name;Priority=0;Date=[datetime]$date;PR=0}
         }
         $refs=Git-Text @('for-each-ref',('--no-merged='+$base),'--format=%(objectname) %(refname:short)','refs/remotes/origin/')
         foreach ($line in ($refs -split '\r?\n')) {
             if ($line -match '^([0-9a-f]{40}) origin/(.+)$') {
                 $sha=$Matches[1];$name=$Matches[2]
-                if ($name -in @('HEAD','main') -or $sha -in @($items | ForEach-Object {$_.Sha})) { continue }
+                if ($name -in @('HEAD','main') -or $name -like 'iscribe-backup/*' -or $sha -in @($items | ForEach-Object {$_.Sha})) { continue }
+                # Branches for stacked PRs are not promoted to main independently.
+                if (@($all | Where-Object {$_.head.ref -eq $name}).Count) { continue }
+                if (Test-AutoHistorical $sha $base $closed) { Log ('Пропуск исторической удалённой ветки: '+$name); continue }
                 $date=Git-Text @('show','-s','--format=%cI',$sha)
-                $items+= [pscustomobject]@{Sha=$sha;Name=$name;Priority=2;Date=[datetime]$date;PR=0}
+                $items+= [pscustomobject]@{Sha=$sha;Name=$name;Priority=2;Date=[datetime]$date;PR=0;IsLocal=$false}
             }
         }
         if (!$items.Count) {
@@ -569,31 +655,58 @@ function Invoke-AutoQueue {
         $head=$item.Sha
         $script:PinnedSha=$head
         $script:SelectedPR=$item.PR
-        Log ('Интеграция: '+$item.Name+' '+$head+'; PR='+$item.PR)
-        if ((Git-Text @('rev-parse',($base+':.github/workflows'))) -ne (Git-Text @('rev-parse',($head+':.github/workflows')))) { throw 'Workflow changes require a separate reviewed integration.' }
+        # A local copy or descendant of a blocked PR must not bypass readiness.
+        foreach ($p in $all) {
+            if ((Test-AutoPRBlocked $p) -and (Capture 'git.exe' @('cat-file','-t',[string]$p.head.sha)).ExitCode -eq 0 -and (Test-Ancestor ([string]$p.head.sha) $head)) {
+                throw ('PR #'+$p.number+' не готов к интеграции (draft или блокирующая метка).')
+            }
+        }
+        Step '3. Локальный кандидат слияния в изолированном worktree'
+        Log ('Интеграция: '+$item.Name+' '+$head+'; PR='+$item.PR+'; Local='+$item.IsLocal)
+        Save-AutoBackup $base 'main'
+        Save-AutoBackup $head 'candidate'
         New-Worktree $base
-        Run 'git.exe' @('merge','--no-ff','--no-edit',$head)
+        Merge-AutoCandidate $head $item.IsLocal
         $merge=Git-Text @('rev-parse','HEAD')
         $script:Revision=$merge
-        if (!(Test-Ancestor $head $merge)) { throw 'Candidate missing from merge.' }
+        if (!(Test-Ancestor $head $merge) -or !(Test-Ancestor $base $merge)) { throw 'Candidate or base missing from merge.' }
+        # Compare actual merged workflows to base, not an outdated branch tree.
+        if (Git-Text @('diff','--name-only',$base,$merge,'--','.github/workflows')) { throw 'Workflow changes require a separate reviewed integration.' }
+        Save-AutoBackup $merge 'merge'
         Run-LocalCI
         Assert-Html (Join-Path $script:Worktree 'dist/iScribe.html') $merge
+        Step '4. Отправка точного проверенного merge commit в GitHub main'
         if ((Fetch-Main) -cne $base) { throw 'Remote main changed during CI; retry.' }
+        if ($item.IsLocal -and (Git-Text @('rev-parse',('refs/heads/'+$item.Name))) -cne $head) { throw 'Локальная ветка изменилась во время CI.' }
         if ($item.PR) {
             $fresh=Get-PR $item.PR
-            if ($fresh.state -ne 'open' -or $fresh.draft -or $fresh.head.sha -cne $head -or $fresh.base.sha -cne $base) { throw 'PR changed during CI.' }
+            if ($fresh.state -ne 'open' -or (Test-AutoPRBlocked $fresh) -or $fresh.head.sha -cne $head -or $fresh.base.sha -cne $base -or $fresh.base.ref -ne 'main' -or $fresh.head.repo.full_name -ne $Repository) { throw 'PR changed during CI.' }
         } else {
-            $existing=@($all | Where-Object {$_.head.sha -ceq $head -and $_.base.ref -eq 'main' -and $_.head.repo.full_name -eq $Repository})
-            if (!$existing.Count) {
-                $branch='codex/auto-'+$head.Substring(0,16)
-                Run 'git.exe' @('push','origin',($head+':refs/heads/'+$branch))
-                $pr=Gh-Json @('api',('repos/'+$Repository+'/pulls'),'-X','POST','-f',('head='+$branch),'-f','base=main','-f',('title=iScribe auto '+$head.Substring(0,12)))
-                $script:SelectedPR=[int]$pr.number
+            if (!$item.IsLocal) {
+                Run 'git.exe' @('fetch','origin',('refs/heads/'+$item.Name))
+                if ((Git-Text @('rev-parse','FETCH_HEAD')) -cne $head) { throw 'Удалённая ветка изменилась во время CI.' }
             }
+            # Re-read open PRs before creating. POST must not use the GET helper.
+            $existing=@(Get-AutoPulls 'open' | Where-Object {$_.head.sha -ceq $head -and $_.base.ref -eq 'main' -and $_.head.repo.full_name -eq $Repository} | Sort-Object created_at,number)
+            if ($existing.Count) { $pr=$existing[0] }
+            else {
+                $branch='codex/auto-'+$head.Substring(0,16)
+                $ref='refs/heads/'+$branch
+                $remote=Git-Text @('ls-remote','--heads','origin',$ref)
+                if ($remote -and ($remote -split '\s+')[0] -cne $head) { throw 'Автоматическая ветка уже занята другой ревизией.' }
+                if (!$remote) { Run 'git.exe' @('push','origin',($head+':'+$ref)) }
+                $created=Invoke-GhApiOnce @('api',('repos/'+$Repository+'/pulls'),'-X','POST','-f',('head='+$branch),'-f','base=main','-f',('title=iScribe auto '+$head.Substring(0,12)))
+                if ($created.ExitCode -ne 0) { throw ('Не удалось подтвердить создание PR: '+$created.Kind+'. Повторный запуск проверит открытые PR.') }
+                $pr=$created.Text | ConvertFrom-Json
+            }
+            if ($pr.state -ne 'open' -or (Test-AutoPRBlocked $pr) -or $pr.head.sha -cne $head -or $pr.base.sha -cne $base -or $pr.base.ref -ne 'main' -or $pr.head.repo.full_name -ne $Repository) { throw 'Созданный или найденный PR не соответствует проверенной ревизии.' }
+            $script:SelectedPR=[int]$pr.number
         }
         Set-Location -LiteralPath $script:Root
         Assert-CleanTracked
         if ((Fetch-Main) -cne $base) { throw 'Remote main changed before push.' }
+        $fresh=Get-PR $script:SelectedPR
+        if ($fresh.state -ne 'open' -or (Test-AutoPRBlocked $fresh) -or $fresh.head.sha -cne $head -or $fresh.base.sha -cne $base -or $fresh.base.ref -ne 'main' -or $fresh.head.repo.full_name -ne $Repository) { throw 'PR changed before push.' }
         Run 'git.exe' @('push','origin',($merge+':refs/heads/main'))
         $script:RemoteChanged=$true
         if ((Fetch-Main) -cne $merge) { throw 'Remote main differs from tested merge.' }
@@ -979,7 +1092,7 @@ if ($Mode -in @('DiagnosticsSetup','DiagnosticsCheck')) {
 
 try {
     $LogWriter=[IO.StreamWriter]::new($FullLog,$false,[Text.UTF8Encoding]::new($false))
-    Write-Host 'iScribe Update & Build | Обновление, проверка и сборка' -ForegroundColor Cyan
+    Write-Host 'iScribe Update & Build v7.4 | Обновление, проверка и сборка' -ForegroundColor Cyan
     Write-Host ("Запрошенный режим: $Mode. Auto всегда выполняет полный локальный CI.")
     Step '1. Подготовка и синхронизация исходного main'
     if ($Mode -eq 'MainOnly' -and ($PullRequest -gt 0 -or $IntegrationBranch -or $ExpectedHeadSha -or $Integrate)) { throw 'MainOnly не принимает параметры интеграции.' }
