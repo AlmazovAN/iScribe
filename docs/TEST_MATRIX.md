@@ -511,3 +511,5 @@ src/mediaImport.test.ts checks extensions, size boundaries, PCM handling, URL pa
 - Before release repeat on Edge and Chrome using direct downloads, a long reference meeting, interruptions, speaker attribution and mixed model queue. Compare error rate, peak RAM and wall time with Whisper Small.
 
 tests/offline/model-clear.spec.mjs uses isolated Chromium storage to verify cancellation, removal of complete and partial model fixtures, retention of other models and state after reload.
+
+GigaAM TXT grouping is covered by formatTranscript and jobRunner tests and tests/offline/gigaam-export.spec.mjs for three real downloads from a saved synthetic job.

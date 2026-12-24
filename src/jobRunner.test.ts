@@ -1699,3 +1699,14 @@ it('restarts preempted streaming Speakers before the next regular WebGPU window'
  expect(primary.diarize).not.toHaveBeenCalled();
  expect(saved).toMatchObject({stage:'done',asrComplete:true,recoveryLedger:{operations:{diarization:{attempts:1,done:true}}}});
 });
+
+it.each(['gigaam-v4-rnnt','gigaam-multilingual-v2'] as const)('groups word rows on re-export of saved %s jobs',async model=>{
+ const {runner,download}=setup();
+ await runner.init();
+ await runner.add([new File(['fixture'],'sample.wav')],{model,language:'ru',diarize:false});
+ const job=runner.snapshot().jobs.at(-1)!;
+ job.segments=[{start:0,end:.4,text:'Раз'},{start:.4,end:.8,text:'два.'}];
+ await runner.export(job.id,'time');
+ expect(download.mock.calls[0][0]).toBe('[00:00] Раз два.\r\n');
+ expect(job.segments).toHaveLength(2);
+});

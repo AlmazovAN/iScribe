@@ -1961,7 +1961,8 @@ export class JobRunner{
   if(variant==='speakers'&&(!job.speakerSegments||job.finalQuality?.issues.some(x=>x==='speaker-text-mismatch'||x==='invalid-speaker-rows')))throw new Error('Проверенный результат со спикерами отсутствует. Скачайте обычный TXT.');
   const segments:TranscriptSegment[]=variant==='speakers'?job.speakerSegments!:(job.volatileSegments??(job.asrQueue?partialTranscript(job):job.segments));
   const rescue=variant==='plain'&&job.finalQuality?.status==='blocked'&&job.finalQuality.issues.includes('invalid-asr-rows');
-  const text=rescue?formatRecoveryText(segments):formatTranscript(segments,{timestamps:variant!=='plain',diarize:variant==='speakers'});
+  const groupWords=job.params.model.startsWith('gigaam-');
+  const text=rescue?formatRecoveryText(segments,groupWords):formatTranscript(segments,{timestamps:variant!=='plain',diarize:variant==='speakers',groupWords});
   if(!text.trim())throw new Error('Текст для скачивания отсутствует.');
   const partial=!job.asrComplete||job.finalQuality?.status==='blocked'||(variant==='speakers'&&job.stage!=='done');
   const date=job.recordedDate&&validRecordingDate(job.recordedDate)?job.recordedDate:
