@@ -1,4 +1,4 @@
-﻿# iScribe Update & Build v7.1 — Windows PowerShell 5.1 / PowerShell 7
+﻿# iScribe Update & Build v7.2 — Windows PowerShell 5.1 / PowerShell 7
 # Auto: run local CI on the merge candidate or on current main.
 # Online remains an explicit command-line mode; ordinary BAT never selects it.
 # Local: test exact merge commit, then normal push; no Actions dispatch.
@@ -10,6 +10,7 @@
 [CmdletBinding()]
 param(
     [string]$ProjectDirectory = '',
+    [ValidatePattern('^[0-9a-f]{40}$')][string]$VerifyOnlySha,
     [ValidateSet('Auto','Local','Online','MainOnly','DiagnosticsSetup','DiagnosticsCheck')][string]$Mode = 'Auto',
     [ValidateRange(0,2147483647)][int]$PullRequest = 0,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._/-]*$')][string]$IntegrationBranch,
@@ -231,6 +232,77 @@ function Resolve-Project {
     }
     throw 'Не найден локальный репозиторий AlmazovAN/iScribe. Укажите -ProjectDirectory с путём к корню проекта.'
 }
+# The main checkout owns the one installed HTML, even when launched from a linked worktree.
+function Get-PrimaryCheckout([string]$Path) {
+    $common=Git-Text @('-C',$Path,'rev-parse','--path-format=absolute','--git-common-dir')
+    if ((Split-Path -Leaf $common) -ne '.git') { throw 'Ожидался обычный основной репозиторий iScribe.' }
+    $primary=Split-Path -Parent $common
+    if (-not (Test-Path -LiteralPath (Join-Path $primary 'package.json') -PathType Leaf)) { throw 'Не найдена основная папка iScribe.' }
+    return [IO.Path]::GetFullPath($primary)
+}
+function Get-LocalHeads([string]$Base) {
+    $lines=Git-Text @('for-each-ref',('--no-merged='+$Base),'--format=%(objectname) %(refname:short)','refs/heads/')
+    foreach ($line in ($lines -split '\r?\n')) {
+        if ($line -match '^([0-9a-f]{40}) (.+)$') {
+            [pscustomobject]@{Sha=$Matches[1];Name=$Matches[2]}
+        }
+    }
+}
+function Get-QueuedHead([string]$Base) {
+    $sha=Git-Text @('for-each-ref','--format=%(objectname)','refs/iscribe/ready')
+    if (!$sha) { return }
+    if ($sha -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid local release reference.' }
+    if (Test-Ancestor $sha $Base) { return }
+    if (-not (Test-Ancestor $Base $sha)) { throw 'Локальный кандидат отстал от main. Объедините изменения и заново отметьте проверенную ревизию.' }
+    return $sha
+}
+function Select-LocalRelease([string]$Base,[object[]]$Heads,[object[]]$Open) {
+    $eligible=@($Heads | Where-Object { $_.Sha -notin $Open -and (Test-Ancestor $Base $_.Sha) })
+    if (!$eligible.Count) { return }
+    Log 'Найдены локальные коммиты без PR. Выберите только готовый к публикации выпуск.'
+    foreach ($item in $eligible) {
+        Log ($item.Name+' '+$item.Sha.Substring(0,12))
+        Write-Host (Git-Text @('diff','--stat',$Base,$item.Sha))
+    }
+    $answer=Read-Host 'Для CI и отправки через PR в GitHub main введите 12 символов SHA. Enter = только main, 0 = отмена'
+    if (!$answer) { return }
+    if ($answer -eq '0') { $script:ExitCode=2; throw 'Integration cancelled.' }
+    $picked=@($eligible | Where-Object { $_.Sha.Substring(0,12) -ceq $answer } | Select-Object -ExpandProperty Sha -Unique)
+    if ($picked.Count -ne 1) { throw 'Не удалось однозначно определить локальный выпуск.' }
+    $prior=Git-Text @('for-each-ref','--format=%(objectname)','refs/iscribe/ready')
+    if ($prior -and !(Test-Ancestor $prior $Base)) { throw 'Очередь уже изменилась.' }
+    if (!$prior) { $prior='0'*40 }
+    Run 'git.exe' @('update-ref','refs/iscribe/ready',$picked[0],$prior)
+    return $picked[0]
+}
+function Assert-LocalPin([string]$Base,[string]$Head) {
+    if ((Fetch-Main) -cne $Base -or (Get-QueuedHead $Base) -cne $Head) { throw 'main или локальный кандидат изменился. Повторите проверку.' }
+    Assert-CleanTracked
+    if (Git-Text @('-C',$script:Root,'status','--porcelain','--untracked-files=no')) { throw 'Есть изменения отслеживаемых файлов в основной папке.' }
+    $mainNow=Git-Text @('rev-parse','refs/heads/main')
+    if (!(Test-Ancestor $mainNow $Head)) { throw 'Локальный main изменился во время проверки.' }
+}
+function Publish-LocalCandidate([string]$Base,[string]$Head) {
+    Assert-LocalPin $Base $Head
+    $id='local-'+$Head.Substring(0,12)
+    $branch='codex/'+$id+'-release-candidate'
+    $ref='refs/heads/'+$branch
+    $existing=Git-Text @('ls-remote','--heads','origin',$ref)
+    if ($existing -and ($existing -split '\s+')[0] -cne $Head) { throw 'Ветка выпуска занята другой ревизией.' }
+    if (!$existing) { Run 'git.exe' @('push','origin',($Head+':'+$ref)) }
+    $created=Capture 'gh.exe' @('api',('repos/'+$Repository+'/pulls'),'-X','POST','-f',('head='+$branch),'-f','base=main','-f',('title=iScribe '+$id))
+    if ($created.ExitCode -ne 0) { throw 'Не удалось создать интеграционный PR. Проверьте ветку выпуска на GitHub.' }
+    $pr=$created.Text | ConvertFrom-Json
+    if (!(Test-ReadyRelease $pr) -or $pr.head.sha -cne $Head -or $pr.base.sha -cne $Base -or $pr.head.ref -cne $branch) { throw 'Созданный PR не соответствует проверенной ревизии.' }
+    $manifest=@{schema=1;release_id=$id;base_sha=$Base;head_sha=$Head;stages=@(@{id=$id;pr=[int]$pr.number;sha=$Head})} | ConvertTo-Json -Compress -Depth 5
+    $bodyFile=Join-Path $script:Worktree ('node_modules/release-'+[guid]::NewGuid().ToString('N')+'.txt')
+    [IO.File]::WriteAllText($bodyFile,('<!-- iscribe-release: '+$manifest+' -->'),[Text.UTF8Encoding]::new($false))
+    $updated=Capture 'gh.exe' @('api',('repos/'+$Repository+'/pulls/'+$pr.number),'-X','PATCH','-F',('body=@'+$bodyFile))
+    if ($updated.ExitCode -ne 0) { throw 'Не удалось записать манифест PR. Main не обновлён.' }
+    $script:SelectedPR=[int]$pr.number
+    $script:SelectedManifest=Get-ReleaseManifest ($updated.Text | ConvertFrom-Json)
+    if (!$script:SelectedManifest) { throw 'Не подтверждён манифест локальной сборки.' }
+}
 function Assert-CleanTracked {
     if (Git-Text @('status','--porcelain','--untracked-files=no')) { throw 'Есть изменения отслеживаемых файлов. Сначала сохраните их (commit или stash). Скрипт не сбрасывает изменения.' }
 }
@@ -249,6 +321,14 @@ function Sync-Main {
     Assert-CleanTracked
     $remote = Fetch-Main
     $local = Git-Text @('rev-parse','refs/heads/main')
+    if ($Mode -eq 'Auto' -and $local -ne $remote -and (Test-Ancestor $remote $local)) {
+        $pin=Get-QueuedHead $remote
+        if (!$pin) { $pin=Select-LocalRelease $remote @([pscustomobject]@{Name='main';Sha=$local}) @() }
+        if (!$pin -or !(Test-Ancestor $local $pin)) { throw 'Локальные коммиты main сохранены. Для выпуска выберите включающую их ревизию.' }
+        Run 'git.exe' @('switch','main')
+        Log 'Локальный main впереди GitHub. Проверяем его коммиты перед синхронизацией.'
+        return $remote
+    }
     if (-not (Test-Ancestor $local $remote)) { throw 'Локальный main содержит собственные коммиты или расходится с origin/main. Требуется ручная проверка.' }
     Run 'git.exe' @('switch','main')
     Run 'git.exe' @('merge','--ff-only','refs/remotes/origin/main')
@@ -306,6 +386,7 @@ function Find-Candidate {
         if ($batch.Count -lt 100) { break }
         if ($page -eq 20) { throw 'PR inventory exceeds safe pagination limit.' }
     }
+    $script:OpenHeads=@($all | ForEach-Object { $_.head.sha })
     $ready=@(); $legacy=@()
     foreach ($p in $all) {
         if (-not (Test-ReadyRelease $p) -or ($IntegrationBranch -and $p.head.ref -ne $IntegrationBranch)) { continue }
@@ -507,6 +588,7 @@ function Install-Html([string]$Source,[string]$Commit) {
     Step 'Синхронизация main и замена HTML'
     Write-Host 'Сверяем ревизию и SHA256; заменяем HTML только после успешных проверок.'
     Set-Location -LiteralPath $script:Root
+    if ((Fetch-Main) -ne $Commit) { throw 'origin/main изменился после проверки. Старый HTML сохранён.' }
     $actual=Sync-Main
     if ($actual -ne $Commit) { throw 'main изменился после проверки или сборки. Старый HTML оставлен. Повторите запуск.' }
     $folder=Join-Path $script:Root 'dist'
@@ -786,6 +868,7 @@ function Invoke-DiagnosticsCheck([bool]$Provision) {
         Remove-Item -LiteralPath $sample,$journal -Force -ErrorAction SilentlyContinue
     }
 }
+if ($VerifyOnlySha) { $NoUploadDiagnostics=$true }
 if ($Mode -in @('DiagnosticsSetup','DiagnosticsCheck')) {
     try {
         Invoke-DiagnosticsCheck ($Mode -eq 'DiagnosticsSetup')
@@ -802,21 +885,51 @@ try {
     Write-Host ("Запрошенный режим: $Mode. Auto всегда выполняет полный локальный CI.")
     Step '1. Подготовка и синхронизация исходного main'
     if ($Mode -eq 'MainOnly' -and ($PullRequest -gt 0 -or $IntegrationBranch -or $ExpectedHeadSha -or $Integrate)) { throw 'MainOnly не принимает параметры интеграции.' }
-    Assert-Tools ($Mode -ne 'MainOnly')
+    Assert-Tools ($Mode -ne 'MainOnly' -and !$VerifyOnlySha)
     # Standard build must not inherit an opt-in profiling build flag.
     Remove-Item Env:VITE_GPU_PROFILE -ErrorAction SilentlyContinue
-    $Root=Resolve-Project
+    $Root=Get-PrimaryCheckout (Resolve-Project)
     Set-Location -LiteralPath $Root
     Log "Репозиторий: $Root"
+    Log ('Постоянный HTML: '+(Join-Path $Root 'dist/iScribe.html'))
+    $lockPath=Join-Path $Root '.git/iscribe-update.lock'
+    try { $script:BuildLock=[IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None') }
+    catch { throw 'Не удалось получить блокировку обновления. Проверьте, не запущена ли другая сборка.' }
+    if ($VerifyOnlySha) {
+        if ((Git-Text @('rev-parse','--verify',($VerifyOnlySha+'^{commit}'))) -cne $VerifyOnlySha) { throw 'Не найден проверяемый коммит.' }
+        New-Worktree $VerifyOnlySha
+        Run-LocalCI
+        Assert-Html (Join-Path $Worktree 'dist/iScribe.html') $VerifyOnlySha
+        $ExitCode=0
+        Log 'PASS: локальная проверка завершена. GitHub и рабочий HTML не изменялись.'
+        exit 0
+    }
     $Revision=Sync-Main
     $BaseSha=$Revision
+    $queued=$null
+    if ($Mode -eq 'Auto') {
+        $queued=Get-QueuedHead $BaseSha
+        $localHeads=@(Get-LocalHeads $BaseSha)
+        foreach ($head in $localHeads) {
+            Log ('Локально вне main: '+$head.Name+' '+$head.Sha.Substring(0,12))
+        }
+    }
     Log "Исходный main: $BaseSha"
-    Write-Host 'ИТОГ ЭТАПА: локальный main синхронизирован с GitHub.' -ForegroundColor Green
+    if ((Git-Text @('rev-parse','HEAD')) -eq $BaseSha) { Write-Host 'ИТОГ ЭТАПА: локальный main синхронизирован с GitHub.' -ForegroundColor Green }
     $node=Capture 'node.exe' @('--version'); Log ('Node: '+$node.Text+' (CI использует Node 22)')
     $pr=$null
     if ($Mode -ne 'MainOnly') { Step '2. Поиск интеграционного PR'; $pr=Find-Candidate }
     $route=if ($Mode -in @('Auto','Local')) { 'LocalMain' } else { 'MainOnly' }
-    if ($pr) {
+    if ($Mode -eq 'Auto' -and !$queued -and !$pr -and $localHeads.Count) {
+        $queued=Select-LocalRelease $BaseSha $localHeads $script:OpenHeads
+    }
+    if ($queued -and $pr -and $pr.head.sha -cne $queued) { throw 'Локальный выпуск и готовый PR различаются. Выберите один выпуск явно.' }
+    if ($queued -and !$pr) {
+        if ($script:OpenHeads -contains $queued) { throw 'У локальной ревизии уже есть PR без готового манифеста. Проверьте его статус.' }
+        $PinnedSha=$queued
+        $route='Local'
+        Log ('Локальный выпуск '+$PinnedSha+' будет отправлен через PR только после полного CI.')
+    } elseif ($pr) {
         $SelectedPR=[int]$pr.number
         $PinnedSha=[string]$pr.head.sha
         if ($PinnedSha -notmatch '^[0-9a-f]{40}$') { throw 'GitHub не вернул корректный SHA кандидата.' }
@@ -856,7 +969,10 @@ try {
         $source=Join-Path $Worktree 'dist\iScribe.html'
         Assert-Html $source $Revision
         Step '4. Отправка точного проверенного merge commit в GitHub main'
+        if ($queued -and !$pr) { Publish-LocalCandidate $BaseSha $PinnedSha }
         $null=Assert-CurrentCandidate $true
+        Assert-CleanTracked
+        if ($queued) { Assert-LocalPin $BaseSha $PinnedSha }
         # Normal fast-forward push only. GitHub protection rules are respected.
         # Do NOT use --force, --admin, or bypass required checks.
         Run 'git.exe' @('push','origin',($Revision+':refs/heads/main'))
@@ -893,6 +1009,10 @@ try {
         Assert-Html $source $Revision
     }
     Install-Html $source $Revision
+    if ($queued -and (Test-Ancestor $queued $Revision)) {
+        $removed=Capture 'git.exe' @('update-ref','-d','refs/iscribe/ready',$queued)
+        if ($removed.ExitCode -ne 0) { Log 'Очередь изменилась. Новый выпуск оставлен для следующего запуска.' }
+    }
     $ExitCode=0
     Write-Host 'PASS: HTML обновлён. Обновите вкладку браузера (F5).' -ForegroundColor Green
 } catch {
@@ -911,6 +1031,7 @@ try {
             Run 'git.exe' @('worktree','remove','--force',$Worktree)
         } catch { Write-Warning "Не удалось убрать временный worktree: $Worktree. Основной проект не удалён." }
     }
+    if ($script:BuildLock) { $script:BuildLock.Dispose() }
     $env:VITE_GPU_PROFILE=$PriorGpuProfile
     try { Set-Location -LiteralPath $InitialLocation } catch {}
     if ($LogWriter) { $LogWriter.Dispose(); $LogWriter=$null }
