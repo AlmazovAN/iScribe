@@ -1192,6 +1192,8 @@ export class JobRunner{
    this.patch(id,{stage:'recognizing',status:checkpointLabel(initial),percent:initial.percent,backend:this.manager.capabilities?.active??this.state.backend});
    let previousAttemptEnd:number|undefined,previousInferenceMs=0;
    let webGpuReturnTried=false;
+   const gigaGpu=params.model==='gigaam-v4-rnnt'&&this.manager.gigaGpu;
+   let cpuWindows=0,retryInterval=1;
 
    const decoderGuard=new DecoderStabilityGuard();
    let overlapGuard:SpeakerOverlapGuard|undefined;
@@ -1504,8 +1506,17 @@ export class JobRunner{
     previousInferenceMs=successfulAttemptMs;
     this.traceEvent(id,'checkpoint-committed','checkpoint',{window:index+1,totalWindows:windows.length,committedWindows:index+1,elapsedMs:checkpointMs});
     this.check();
-    if(recoverWebGpu&&!webGpuReturnTried&&index+1<windows.length){
+    // Only switch after a durable commit. Space out probes on machines without WebGPU.
+    const onCpu=(this.manager.capabilities?.active??this.state.backend)==='wasm';
+    if(!onCpu){cpuWindows=0;retryInterval=1}
+    const retryGiga=gigaGpu&&onCpu&&++cpuWindows>=retryInterval&&index+1<windows.length;
+    // Keep the working CPU session if weights cannot be reopened locally.
+    const canReturn=retryGiga&&await this.manager.cached(params.model);
+    this.check();
+    const retryOther=params.model!=='gigaam-v4-rnnt'&&recoverWebGpu&&!webGpuReturnTried;
+    if(canReturn||(index+1<windows.length&&retryOther)){
      webGpuReturnTried=true;
+     cpuWindows=0;
      const fields={window:index+1,totalWindows:windows.length,committedWindows:index+1};
      this.set({operation:'Восстановление WebGPU'});
      const recoveryStarted=benchmarkNow();
@@ -1513,10 +1524,11 @@ export class JobRunner{
      try{
       try{
        const prepared=await this.manager.prepare(params.model,{backend:'webgpu'});this.check();
-       if(prepared.backend!=='webgpu')throw new Error('WebGPU не восстановлен.');
+       if(prepared.backend!=='webgpu'&&!(gigaGpu&&prepared.backend==='wasm'))throw new Error('WebGPU не восстановлен.');
        backend=prepared.backend;
        this.manager.forceSingleWasmThread=false;
-       this.traceEvent(id,'asr-webgpu-return-ready','model',{...fields,backend:'webgpu',elapsedMs:benchmarkNow()-recoveryStarted});
+       if(backend==='webgpu')this.traceEvent(id,'asr-webgpu-return-ready','model',{...fields,backend:'webgpu',elapsedMs:benchmarkNow()-recoveryStarted});
+       else this.traceEvent(id,'asr-webgpu-return-fallback','model',{...fields,backend:'webgpu',elapsedMs:benchmarkNow()-recoveryStarted});
       }catch(error){
        this.check();
        if(this.manager.resourceBlocked)throw new WorkerDisposalError();
@@ -1526,6 +1538,7 @@ export class JobRunner{
       }
      }finally{this.perf(id,'workerRecovery',benchmarkNow()-recoveryStarted)}
      this.bench(id,b=>({...b,workerRecoveries:b.workerRecoveries+1}));
+     retryInterval=backend==='wasm'?Math.min(16,retryInterval*2):1;
      this.set({backend,operation:'Распознавание'});this.patch(id,{backend});
      decoderGuard.resetSequence();
      previousAttemptEnd=undefined;
@@ -1588,6 +1601,10 @@ export class JobRunner{
  private async recoverGpuQueue(id:string,params:JobParams,windows:AudioWindow[],audio:Float32Array|StreamedAudio,file:File,session?:StreamSession,firstPcm?:Float32Array,checkpoints?:CheckpointManager){
   const first=this.job(id).nextWindow,signal=this.abort!.signal;
   let gpuReady=false;
+  // A v4 initialization may already have returned a working WASM session.
+  // Avoid a second full reload when lookahead and queue exit both need a backend.
+  const cpuOnly=params.model==='gigaam-v4-rnnt'&&this.manager.gigaGpu===false;
+  let cpuReady=cpuOnly&&this.manager.capabilities?.active==='wasm';
   const createWasm=this.createRecoveryManager??(()=>new ModelManager());
   const totalWindows=windows.length;
   const ensureGpu=async()=>{
@@ -1598,6 +1615,7 @@ export class JobRunner{
     this.check();
     this.traceEvent(id,'model-ready','model',{backend:traceBackend(prepared.backend),elapsedMs:benchmarkNow()-started,
      modelCacheBefore:prepared.cachedBefore,modelCacheAfter:prepared.cached,modelHttpRequests:prepared.httpRequests});
+    cpuReady=params.model==='gigaam-v4-rnnt'&&prepared.backend==='wasm';
     if(prepared.backend!=='webgpu')throw new Error('WebGPU не восстановлен.');
     gpuReady=true;
    }
@@ -1605,6 +1623,7 @@ export class JobRunner{
   const cursor=await recoverAsrQueue({
    windows,first,prior:this.job(id).asrQueue,check:()=>this.check(),
    canAhead:async i=>{
+    if(cpuOnly||cpuReady)return false;
     try{await ensureGpu();return true}
     catch(error){
      this.check();if(this.manager.resourceBlocked)throw new WorkerDisposalError();
@@ -1647,7 +1666,7 @@ export class JobRunner{
     this.check();
    },
    infer:async(i,pcm,attempt,ahead)=>{
-    const wasm=attempt%2===0,backend=wasm?'wasm':'webgpu';
+    const wasm=cpuOnly||cpuReady||attempt%2===0,backend=wasm?'wasm':'webgpu';
     const fields={window:i+1,totalWindows,attempt,backend} as const;
     const worker=wasm?createWasm():this.manager;
     if(wasm)this.recoveryManager=worker;
@@ -1706,11 +1725,11 @@ export class JobRunner{
   });
   const pending=this.job(id).asrQueue;
   if(pending)throw new MissingAsrWindows(Object.values(pending).filter(r=>r.gap).length);
-  if(cursor<totalWindows&&!gpuReady){
+  if(cursor<totalWindows&&!gpuReady&&!cpuReady){
    try{await ensureGpu()}
    catch{
     this.check();if(this.manager.resourceBlocked)throw new WorkerDisposalError();
-    await this.manager.recover(params.model,true);
+    if(!cpuReady)await this.manager.recover(params.model,true);
    }
   }
   const backend=gpuReady?'webgpu':'wasm';

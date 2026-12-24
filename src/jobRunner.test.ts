@@ -1513,7 +1513,8 @@ it('streams speaker audio after durable ASR and can retry a legacy completed str
  expect(read).toHaveBeenCalledOnce();expect(close).toHaveBeenCalledOnce();
 });
 
-it('keeps eight out-of-order results across cancellation and retries the failed WASM window on GPU after reload',async()=>{
+it.each(['whisper-small','gigaam-v4-rnnt'] as const)('%s keeps eight out-of-order results across cancellation and retries the failed WASM window on GPU after reload',async model=>{
+
  const {fake,store}=setup(),wasm=setup().fake;
  const fault=Object.assign(new Error('Worker crashed'),{code:'worker-failed'});
  const options={store,manager:fake as unknown as ModelManager,createRecoveryManager:()=>wasm as unknown as ModelManager,
@@ -1524,7 +1525,7 @@ it('keeps eight out-of-order results across cancellation and retries the failed 
  fake.transcribe.mockImplementation(async()=>[{start:3,end:4,text:String(++index)}]);
  wasm.transcribe.mockImplementationOnce(()=>new Promise(()=>{}));
  const runner=new JobRunner(options);
- await runner.init();await runner.add([new File(['a'],'resume.wav')],{model:'whisper-small',language:'ru',diarize:false});
+ await runner.init();await runner.add([new File(['a'],'resume.wav')],{model,language:'ru',diarize:false});
  const id=runner.snapshot().jobs.at(-1)!.id;
  const live:unknown[]=[];
  const unsubscribe=runner.subscribe(()=>live.push(runner.snapshot().activeWindows));
@@ -1709,4 +1710,43 @@ it.each(['gigaam-v4-rnnt','gigaam-multilingual-v2'] as const)('groups word rows 
  await runner.export(job.id,'time');
  expect(download.mock.calls[0][0]).toBe('[00:00] Раз два.\r\n');
  expect(job.segments).toHaveLength(2);
+});
+
+it.each([true,false])('GigaAM v4 retries only automatic CPU fallback at committed boundaries (GPU %s)',async gpu=>{
+ const {fake,store,decode,runner}=setup();
+ Object.assign(fake,{gigaGpu:gpu,cached:vi.fn(async()=>true)});
+ decode.mockResolvedValue(new Float32Array(105*16000));
+ const boundaries:number[]=[];
+ fake.prepare.mockImplementation(async model=>{
+  fake.active=model;
+  boundaries.push(runner.snapshot().jobs[0].nextWindow);
+  return {cached:true,backend:boundaries.length===3?'webgpu':'wasm'};
+ });
+ await runner.init();
+ await runner.add([new File(['a'],'fallback.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);await finished(runner);
+ const job=(await store.get(id,false))!;
+ expect(job.nextWindow).toBe(4);
+ expect(boundaries).toEqual(gpu?[0,1,3]:[0]);
+ expect(fake.recover).not.toHaveBeenCalled();
+ expect(job.trace?.filter(e=>e.code==='window-dispatch').map(e=>e.backend)).toEqual(['wasm','wasm','wasm',gpu?'webgpu':'wasm']);
+});
+
+it('GigaAM v4 returns after failed GPU lookahead without reloading the working fallback',async()=>{
+ const {fake,store,decode}=setup(),wasm=setup().fake;
+ Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,createRecoveryManager:()=>wasm as unknown as ModelManager,decode,download:()=>{}});
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
+ fake.transcribe.mockRejectedValueOnce(Object.assign(new Error('encoder failed'),{code:'transcribe-failed'}));
+ fake.recover.mockResolvedValueOnce({cached:true,backend:'wasm'});
+ await runner.init();
+ await runner.add([new File(['a'],'lookahead.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);await finished(runner);
+ const job=(await store.get(id,false))!;
+ expect(job.nextWindow).toBe(3);
+ expect(fake.recover).toHaveBeenCalledOnce();
+ expect(wasm.transcribe).toHaveBeenCalledOnce();
+ expect(job.trace?.filter(e=>e.code==='window-dispatch').map(e=>[e.window,e.backend])).toEqual([[1,'webgpu'],[1,'wasm'],[2,'wasm'],[3,'webgpu']]);
 });

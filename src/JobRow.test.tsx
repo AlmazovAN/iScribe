@@ -94,3 +94,10 @@ it('keeps Whisper during recovery without window numbers',()=>{
  expect(html).not.toContain('Без пропусков');
  expect(html).not.toContain('промежуточный текст');
 });
+
+it('distinguishes active GigaAM windows from committed progress',()=>{
+ const job={...createJob(new File(['a'],'meeting.wav'),{model:'gigaam-v4-rnnt',language:'ru',diarize:false}),stage:'recognizing' as const,duration:5959,size:150000000,nextWindow:48};
+ const html=renderToStaticMarkup(<JobRow job={job} active activeWindows={{wasm:49,webgpu:50}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
+ expect(html).toContain('WASM №49 · WebGPU №50');
+ expect(html).toContain('48/239');
+});

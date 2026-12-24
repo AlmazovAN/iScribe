@@ -100,10 +100,16 @@ export class ModelManager{
     worker.removeEventListener('error',failed);
     this.cancelGiga=undefined;
    };
-   const failed=()=>{cleanup();reject(new Error('Ошибка рабочего потока GigaAM'))};
+   const failed=()=>{cleanup();reject(Object.assign(new Error('Ошибка рабочего потока GigaAM'),{code:'worker-failed'}))};
    const receive=({data}:MessageEvent)=>{
     if(data?.type==='giga-progress')progress?.(data.loaded,data.total,data.requests);
-    if(data?.type==='giga-error'){cleanup();reject(new Error(data.message))}
+    if(data?.type==='giga-error'){
+     cleanup();
+     const error=new Error(data.message);
+     // Keep initialization, cache and download errors out of the window retry queue.
+     reject(this.lifecycle.phase==='transcribing'&&this.capabilities?.active==='webgpu'
+      ?Object.assign(error,{code:'transcribe-failed'}):error);
+    }
     if(data?.type==='giga-result'){cleanup();resolve(data)}
    };
    this.cancelGiga=()=>{cleanup();reject(new Error('Операция отменена.'))};

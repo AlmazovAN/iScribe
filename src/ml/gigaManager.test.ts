@@ -5,6 +5,10 @@ const calls=vi.hoisted(()=>({gpu:[] as boolean[],stall:false,fallback:false}));
 vi.mock('./worker?worker',()=>({default:class extends EventTarget{
  terminate(){}
  postMessage(data:{type:string;gpu:boolean}){
+  if(data.type==='giga-run'){
+   this.dispatchEvent(new MessageEvent('message',{data:{type:'giga-error',message:'ORT kernel failure'}}));
+   return;
+  }
   if(data.type!=='giga-init')return;
   calls.gpu.push(data.gpu);
   if(data.gpu&&calls.stall){
@@ -41,4 +45,10 @@ it('replaces a stalled GPU worker once after weights arrive',async()=>{
  await vi.advanceTimersByTimeAsync(61000);
  expect((await pending).backend).toBe('wasm');
  expect(calls.gpu).toEqual([true,false]);
+});
+
+it('classifies GigaAM WebGPU runtime errors for per-window recovery',async()=>{
+ const manager=new ModelManager();
+ await manager.prepare(v4);
+ await expect(manager.transcribe(new Float32Array(16000),false,()=>{})).rejects.toMatchObject({code:'transcribe-failed'});
 });

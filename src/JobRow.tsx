@@ -1,7 +1,7 @@
 import {modes,type Enhancement} from './enhance';
 import {memo,useMemo} from 'react';
 import type {Job} from './jobs';
-import type {SpeakerOverlapProgress} from './jobRunner';
+import type {ActiveWindows,SpeakerOverlapProgress} from './jobRunner';
 import {isRunning,audioWindows} from './jobs';
 import {checkpointProgress} from './recognitionProgress';
 import {validateSpeechPlan} from './speechSegmentation';
@@ -21,7 +21,7 @@ function ExportIcon({variant}:{variant:'plain'|'time'|'speakers'}){
   </svg>}
  </span>;
 }
-export const JobRow=memo(function JobRow({job,canResume,countdown,rowNumber,active,speakerOverlap,onStart,onExport,onTrash,queuePosition,onPriority,onEnhancement}:{job:Job;onEnhancement?:(id:string,value:Enhancement)=>void;canResume?:boolean;countdown?:boolean;rowNumber?:number;active:boolean;speakerOverlap?:SpeakerOverlapProgress;onStart:(id:string)=>void;onExport:(id:string,variant:'plain'|'time'|'speakers')=>void;onTrash:(id:string)=>void;queuePosition?:number;onPriority?:(id:string,priority:QueuePriority)=>void}){
+export const JobRow=memo(function JobRow({job,canResume,countdown,rowNumber,active,activeWindows,speakerOverlap,onStart,onExport,onTrash,queuePosition,onPriority,onEnhancement}:{job:Job;onEnhancement?:(id:string,value:Enhancement)=>void;canResume?:boolean;countdown?:boolean;rowNumber?:number;active:boolean;activeWindows?:ActiveWindows;speakerOverlap?:SpeakerOverlapProgress;onStart:(id:string)=>void;onExport:(id:string,variant:'plain'|'time'|'speakers')=>void;onTrash:(id:string)=>void;queuePosition?:number;onPriority?:(id:string,priority:QueuePriority)=>void}){
  const queued=queuePosition!==undefined&&!active,running=isRunning(job.stage);
  const textSegments=job.volatileSegments??job.segments;
  const queuedResults=Object.values(job.asrQueue??{});
@@ -53,7 +53,9 @@ export const JobRow=memo(function JobRow({job,canResume,countdown,rowNumber,acti
  const totalTimeCodes=timeCodesComplete?savedTimeCodes
   :savedTimeCodes>0&&progress&&progress.seconds>0?Math.ceil(savedTimeCodes*progress.totalSeconds/progress.seconds):'—';
  const timeCodePercent=typeof totalTimeCodes==='number'&&totalTimeCodes>0?100*savedTimeCodes/totalTimeCodes:null;
- const backend=job.backend==='webgpu'?'WebGPU':job.backend==='wasm'?'WASM':job.backend;
+ const live=active&&job.params.model==='gigaam-v4-rnnt'&&activeWindows;
+ const backend=live&&live.wasm&&live.webgpu?`WASM №${live.wasm} · WebGPU №${live.webgpu}`:
+  live&&live.wasm?'WASM':live&&live.webgpu?'WebGPU':job.backend==='webgpu'?'WebGPU':job.backend==='wasm'?'WASM':job.backend;
  const notes=[job.fullFrameRecoveryExpectedSamples!==undefined&&'восстановление кадров',job.windowPlan&&'адаптивные окна'].filter(Boolean).join(' · ');
  const timeCodesTitle=timeCodesComplete?'Итоговое число сохранённых фрагментов и последняя временная метка'
   :totalTimeCodes==='—'?'Общее число фрагментов пока неизвестно'

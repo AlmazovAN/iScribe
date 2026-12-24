@@ -4,7 +4,7 @@ import {openWeights} from './gigaStorage';
 import {gigaSize,type GigaId} from './giga';
 import {gigaFiles} from './gigaFiles';
 
-type Device=InferenceSession.WebGpuExecutionProviderOption['device'];
+type Device=InferenceSession.WebGpuExecutionProviderOption['device']&{lost:Promise<unknown>};
 type Adapter={info?:{isFallbackAdapter?:boolean};requestDevice():Promise<Device>};
 const cpuSession=(bytes:Uint8Array)=>InferenceSession.create(bytes,{
  executionProviders:['wasm'],graphOptimizationLevel:'basic',enableCpuMemArena:false
@@ -17,10 +17,12 @@ async function loadEncoder(bytes:Uint8Array,gpu:boolean){
    // An adapter can be visible even when the driver cannot create a device.
    if(adapter&&!adapter.info?.isFallbackAdapter){
     const device=await adapter.requestDevice();
+    let lost=false;
+    void device.lost.then(()=>{lost=true});
     const encoder=await InferenceSession.create(bytes,{
      executionProviders:[{name:'webgpu',device}],graphOptimizationLevel:'all',enableCpuMemArena:false
     });
-    return {encoder,backend:'webgpu' as const};
+    return {encoder,backend:'webgpu' as const,checkDevice:()=>{if(lost)throw new Error('GPU device lost')}};
    }
   }catch{ /* Reuse verified bytes on CPU if the device or graph is unsupported. */ }
  }
@@ -66,7 +68,7 @@ export async function loadGiga(id:GigaId,gpu:boolean){
  const blank=vocab.indexOf('<blk>');
  if(blank<0)throw new Error('GigaAM: отсутствует словарь');
  const decoder=await cpuSession(await read('decoder')),joint=await cpuSession(await read('joint'));
- const {encoder,backend}=await loadEncoder(await read('encoder'),gpu&&id==='gigaam-v4-rnnt');
+ const {encoder,backend,checkDevice}=await loadEncoder(await read('encoder'),gpu&&id==='gigaam-v4-rnnt');
  const multi=id==='gigaam-multilingual-v2';
  const int=(x:number,dims:number[])=>new Tensor('int64',BigInt64Array.of(BigInt(x)),dims);
  const state=()=>new Tensor('float32',new Float32Array(320),[1,1,320]);
@@ -78,7 +80,9 @@ export async function loadGiga(id:GigaId,gpu:boolean){
    const vector=new Float32Array(32);vector[language==='en'?2:1]=1;
    inputs.language_vector=new Tensor('float32',vector,[1,32]);
   }
+  checkDevice?.();
   const {encoded,encoded_len}=await encoder.run(inputs);
+  checkDevice?.();
   const width=encoded.dims[1],stride=encoded.dims[2],frame=new Float32Array(width);
   const enc=new Tensor('float32',frame,[1,width,1]);
   const tokens:{piece:string,time:number}[]=[];
