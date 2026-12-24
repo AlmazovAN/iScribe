@@ -54,8 +54,8 @@ export const JobRow=memo(function JobRow({job,canResume,countdown,rowNumber,acti
   :savedTimeCodes>0&&progress&&progress.seconds>0?Math.ceil(savedTimeCodes*progress.totalSeconds/progress.seconds):'—';
  const timeCodePercent=typeof totalTimeCodes==='number'&&totalTimeCodes>0?100*savedTimeCodes/totalTimeCodes:null;
  const live=active&&job.params.model==='gigaam-v4-rnnt'&&activeWindows;
- const backend=live&&live.wasm&&live.webgpu?`WASM №${live.wasm} · WebGPU №${live.webgpu}`:
-  live&&live.wasm?'WASM':live&&live.webgpu?'WebGPU':job.backend==='webgpu'?'WebGPU':job.backend==='wasm'?'WASM':job.backend;
+ const devices=live?[live.wasm&&'WASM №'+live.wasm,live.wasm2&&'WASM №'+live.wasm2,live.webgpu&&'WebGPU №'+live.webgpu].filter(Boolean):[];
+ const backend=devices.length>1?devices.join(' · '):live&&(live.wasm||live.wasm2)?'WASM':live&&live.webgpu?'WebGPU':job.backend==='webgpu'?'WebGPU':job.backend==='wasm'?'WASM':job.backend;
  const notes=[job.fullFrameRecoveryExpectedSamples!==undefined&&'восстановление кадров',job.windowPlan&&'адаптивные окна'].filter(Boolean).join(' · ');
  const timeCodesTitle=timeCodesComplete?'Итоговое число сохранённых фрагментов и последняя временная метка'
   :totalTimeCodes==='—'?'Общее число фрагментов пока неизвестно'

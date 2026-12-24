@@ -38,17 +38,17 @@ export function assertQueueForward(old:Pick<Job,'asrQueue'>|undefined,next:Job){
  }
 }
 
-type Host={
+export type QueueHost={
  windows:AudioWindow[];first:number;prior?:AsrQueue;
  read:(index:number)=>Promise<Float32Array>;
  save:(queue:AsrQueue)=>Promise<void>;
  publish:(index:number,result:SavedResult,remaining:AsrQueue)=>Promise<void>;
- infer:(index:number,pcm:Float32Array,attempt:number,ahead:boolean)=>Promise<{segments:TranscriptSegment[];elapsedMs:number}|undefined>;
+ infer:(index:number,pcm:Float32Array,attempt:number,ahead:boolean,lane?:import('./gigaPool').GigaLane)=>Promise<{segments:TranscriptSegment[];elapsedMs:number}|undefined>;
  check:()=>void;canAhead:(i:number)=>Promise<boolean>;
 };
 // Only publish contiguous windows to append-only ASR chunks. A completed
 // out-of-order result is durable before scheduling another GPU window.
-export async function recoverAsrQueue(host:Host){
+export async function recoverAsrQueue(host:QueueHost){
  const {windows,first,prior}=host;
  let queue:AsrQueue={...prior},cursor=first;
  const entry=(i:number,attempts:number):Entry=>({start:windows[i].start,end:windows[i].end,attempts});

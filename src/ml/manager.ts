@@ -107,7 +107,7 @@ export class ModelManager{
      cleanup();
      const error=new Error(data.message);
      // Keep initialization, cache and download errors out of the window retry queue.
-     reject(this.lifecycle.phase==='transcribing'&&this.capabilities?.active==='webgpu'
+     reject(this.lifecycle.phase==='transcribing'&&this.active==='gigaam-v4-rnnt'
       ?Object.assign(error,{code:'transcribe-failed'}):error);
     }
     if(data?.type==='giga-result'){cleanup();resolve(data)}

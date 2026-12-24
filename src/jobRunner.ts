@@ -1,5 +1,6 @@
 import {enhance,type Enhancement} from './enhance';
-import {recoverAsrQueue,partialTranscript} from './asrQueue';
+import {runGigaPool,type GigaLane,type GigaPool} from './gigaPool';
+import {recoverAsrQueue,partialTranscript,type QueueHost} from './asrQueue';
 import {memoryMark,setMemoryLogging} from './performance/memoryProfiler';
 import {comparisonText,type BackendComparison,type ComparedBackend} from './performance/backendComparison';
 import {mergeGpuProfile} from './performance/gpuProfile';
@@ -49,7 +50,7 @@ import {ALIGNMENT_CONTRACT,ALIGNMENT_MAX_SEGMENTS,alignmentInputs,alignmentMatch
 import {executionProfile,boundaryPauseMs,observeResourcePause,observeWindowPolicy} from './performance/resourcePolicy';
 import type {PerformanceMode,ResourcePolicy} from './performance/types';
 export type SpeakerOverlapProgress={state:'running'|'ready'|'fallback';percent:number|null;reason?:string};
-export type ActiveWindows={wasm?:number;webgpu?:number};
+export type ActiveWindows={wasm?:number;wasm2?:number;webgpu?:number};
 export type RunnerSnapshot={autoResumePending:boolean;logging:boolean;activeWindows?:ActiveWindows;speakerOverlap?:SpeakerOverlapProgress;jobs:Job[];busy:boolean;ready:boolean;activeId:string|null;notice:string;backend:string;enginePhase:EnginePhase;operation:string;queueCount:number;queuePaused:boolean;queuePausePending:boolean;speakerDownload:'idle'|'pending'|'loading';performanceMode:PerformanceMode;activeResourcePolicy:ResourcePolicy|null};
 type StreamSession={audio:StreamedAudio;raw:StreamedAudio;reads:StreamReadQueue;windows:number;rotations:number;closed:boolean};
 type SplitPart={part:number;totalParts:number};
@@ -99,6 +100,7 @@ export class JobRunner{
  private readonly overlapRequest:ReturnType<typeof readOverlapRequest>;
  private overlapManager:ModelManager|null=null;
  private readonly createRecoveryManager?:()=>ModelManager;
+ private readonly gigaWorkers=new Map<GigaLane,ModelManager>();
  private recoveryManager:ModelManager|null=null;
  private overlapTask:Promise<OverlapResult>|null=null;
  private overlapRetirementFailed=false;
@@ -168,10 +170,10 @@ export class JobRunner{
   this.state={...this.state,...patch};this.listeners.forEach(fn=>fn());
  }
  private markWindow(backend:string,window?:number){
-  if(backend!=='webgpu'&&backend!=='wasm')return;
+  if(backend!=='webgpu'&&backend!=='wasm'&&backend!=='wasm2')return;
   const activeWindows={...this.state.activeWindows};
   if(window===undefined)delete activeWindows[backend];else activeWindows[backend]=window;
-  this.set({activeWindows:activeWindows.wasm||activeWindows.webgpu?activeWindows:undefined});
+  this.set({activeWindows:activeWindows.wasm||activeWindows.wasm2||activeWindows.webgpu?activeWindows:undefined});
  }
  private patch(id:string,patch:Partial<Job>){this.set({jobs:this.state.jobs.map(j=>j.id===id?{...j,...patch,updated:Date.now()}:j)})}
  private job(id:string){const job=this.state.jobs.find(j=>j.id===id);if(!job)throw new Error('Задание не найдено.');return job}
@@ -1194,6 +1196,7 @@ export class JobRunner{
    let webGpuReturnTried=false;
    const gigaGpu=params.model==='gigaam-v4-rnnt'&&this.manager.gigaGpu;
    let cpuWindows=0,retryInterval=1;
+   let allowPool=params.model==='gigaam-v4-rnnt'&&Boolean(this.createRecoveryManager)&&typeof this.manager.gigaGpu==='boolean';
 
    const decoderGuard=new DecoderStabilityGuard();
    let overlapGuard:SpeakerOverlapGuard|undefined;
@@ -1239,6 +1242,60 @@ export class JobRunner{
      this.traceEvent(id,'speaker-overlap-stop','speaker',{overlapStopReason:'policy',window:index+1});await this.stopSpeakerOverlap('смена режима');this.check();
     }
     this.bench(id,b=>({...b,resources:observeWindowPolicy(b.resources,policy)}));
+    const mainBackend=this.manager.capabilities?.active??this.state.backend;
+    const previous=this.job(id).recoveryLedger?.operations.asr;
+    if(allowPool&&policy.effective!=='eco'&&windows.length-index>=2&&(!previous||previous.done)&&
+     (mainBackend==='webgpu'||!gigaGpu||retryInterval-cpuWindows>2)){
+     await pipeline?.dispose();pipeline=session?newPipeline():undefined;
+     this.check();
+     const limit=mainBackend==='wasm'&&gigaGpu?Math.min(windows.length,index+retryInterval-cpuWindows-1):windows.length;
+     const count=mainBackend==='webgpu'?Math.min(2,limit-index-1):1;
+     const lanes:GigaLane[]=[mainBackend==='webgpu'?'webgpu':'wasm'];
+     try{
+      // Start one session at a time to bound simultaneous weight staging.
+      if(await this.manager.cached(params.model)){
+       for(let n=0;n<count;n++){
+        this.check();
+        const lane=lanes.includes('wasm')?'wasm2':'wasm';
+        const auxiliary=this.createRecoveryManager!();
+        this.gigaWorkers.set(lane,auxiliary);
+        auxiliary.forceSingleWasmThread=true;
+        this.set({operation:'Подготовка GigaAM · CPU '+(lane==='wasm'?1:2)});
+        try{
+         const prepared=await auxiliary.prepare(params.model,{wasmOnly:true});
+         this.check();
+         if(prepared.backend!=='wasm')break;
+         lanes.push(lane);
+        }catch{
+         this.check();
+         if(auxiliary.resourceBlocked)throw new WorkerDisposalError();
+         this.set({notice:'Не удалось запустить дополнительный CPU Worker. Продолжаем с доступными устройствами.'});
+         break;
+        }
+       }
+      }
+      this.check();
+      if(lanes.length>1){
+       const pool:GigaPool={lanes,end:limit,canStart:()=>this.resources.policy().effective!=='eco'};
+       const cursor=await this.recoverGpuQueue(id,params,windows,audio,file,session,undefined,checkpoints,pool);
+       if(mainBackend==='wasm')cpuWindows+=cursor-index;
+       index=cursor-1;
+      }else allowPool=false;
+     }finally{
+      let blocked=false;
+      for(const auxiliary of this.gigaWorkers.values()){auxiliary.cancel();blocked||=auxiliary.resourceBlocked}
+      this.gigaWorkers.clear();
+      if(blocked){this.blockResources();throw new WorkerDisposalError()}
+     }
+     if(lanes.length>1){
+      if(this.job(id).asrQueue){
+       index=await this.recoverGpuQueue(id,params,windows,audio,file,session,undefined,checkpoints)-1;
+       this.resources.restrictAfterRecovery();
+      }
+      previousAttemptEnd=undefined;asrWallBoundary=undefined;
+      continue windowsLoop;
+     }
+    }
     if(this.manager.needsWasmThreadRefresh?.()){
      this.set({operation:'Настройка потоков WASM'});
      const started=benchmarkNow();
@@ -1598,9 +1655,9 @@ export class JobRunner{
    if(this.overlapTask)this.overlapAsrEndAt=benchmarkNow();
    await this.commit(id,{asrComplete:true,percent:100,status:'Текст готов и сохранён'});this.check();
  }
- private async recoverGpuQueue(id:string,params:JobParams,windows:AudioWindow[],audio:Float32Array|StreamedAudio,file:File,session?:StreamSession,firstPcm?:Float32Array,checkpoints?:CheckpointManager){
+ private async recoverGpuQueue(id:string,params:JobParams,windows:AudioWindow[],audio:Float32Array|StreamedAudio,file:File,session?:StreamSession,firstPcm?:Float32Array,checkpoints?:CheckpointManager,pool?:GigaPool){
   const first=this.job(id).nextWindow,signal=this.abort!.signal;
-  let gpuReady=false;
+  let gpuReady=pool?.lanes.includes('webgpu')??false;
   // A v4 initialization may already have returned a working WASM session.
   // Avoid a second full reload when lookahead and queue exit both need a backend.
   const cpuOnly=params.model==='gigaam-v4-rnnt'&&this.manager.gigaGpu===false;
@@ -1620,7 +1677,8 @@ export class JobRunner{
     gpuReady=true;
    }
   };
-  const cursor=await recoverAsrQueue({
+  let lastCommit:number|undefined;
+  const host:QueueHost={
    windows,first,prior:this.job(id).asrQueue,check:()=>this.check(),
    canAhead:async i=>{
     if(cpuOnly||cpuReady)return false;
@@ -1637,7 +1695,8 @@ export class JobRunner{
     if(audio instanceof Float32Array)return audio.subarray(w.start,w.end);
     if(!session)throw new CheckpointIntegrityError();
     if(session.windows>=this.streamRotateWindows)await this.replaceStream(id,session,file,'rotation');
-    const {pcm}=await this.readCheckedStreamWindow(id,session.audio,w,i,totalWindows);
+    const {pcm}=pool?await this.readRecoverableStreamWindow(id,session,file,w,i,totalWindows)
+     :await this.readCheckedStreamWindow(id,session.audio,w,i,totalWindows);
     session.windows++;
     return pcm;
    },
@@ -1658,24 +1717,27 @@ export class JobRunner{
     await this.commit(id,{asrQueue:Object.keys(remaining).length?remaining:undefined,
      nextWindow:i+1,segments,recoveryLedger,error:undefined,percent:after.percent,status:checkpointLabel(after),
      asrQuality:addAsrQuality(job.asrQuality,quality)},segments);
-    const ms=benchmarkNow()-started;
-    this.bench(id,b=>recordWindowCommit(b,i+1,result.elapsedMs,ms,(w.end-(i?windows[i-1].end:0))/16000));
-    if(i!==first)this.traceEvent(id,'asr-lookahead-reused','asr',{window:i+1,totalWindows});
+    const now=benchmarkNow(),ms=now-started;
+    const delta=pool&&lastCommit!==undefined?now-lastCommit:undefined;
+    lastCommit=now;
+    this.bench(id,b=>recordWindowCommit(b,i+1,result.elapsedMs,ms,(w.end-(i?windows[i-1].end:0))/16000,delta));
+    if(pool)this.traceEvent(id,'asr-quality','asr',{window:i+1,totalWindows,asrQuality:quality});
+    if(!pool&&i!==first)this.traceEvent(id,'asr-lookahead-reused','asr',{window:i+1,totalWindows});
     this.traceEvent(id,'checkpoint-committed','checkpoint',{window:i+1,totalWindows,committedWindows:i+1,elapsedMs:ms});
     if(session&&checkpoints&&i===first)try{await checkpoints.discardWindow(this.checkpointProfile(id),w.start,w.end)}catch{this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'window-pcm',artifactState:'cleanup-failed',window:i+1})}
     this.check();
    },
-   infer:async(i,pcm,attempt,ahead)=>{
-    const wasm=cpuOnly||cpuReady||attempt%2===0,backend=wasm?'wasm':'webgpu';
+   infer:async(i,pcm,attempt,ahead,lane)=>{
+    const wasm=lane?lane!=='webgpu':cpuOnly||cpuReady||attempt%2===0,backend=wasm?'wasm':'webgpu';
     const fields={window:i+1,totalWindows,attempt,backend} as const;
-    const worker=wasm?createWasm():this.manager;
-    if(wasm)this.recoveryManager=worker;
+    const worker=lane?this.gigaWorkers.get(lane)??this.manager:wasm?createWasm():this.manager;
+    if(wasm&&!lane)this.recoveryManager=worker;
     let started:number|undefined;
     try{
      if(attempt>1)this.traceEvent(id,'window-retry','asr',fields);
      this.traceEvent(id,'window-attempt','asr',fields);
      this.set({operation:(ahead?'Опережающее распознавание':'Распознавание')+' · окно '+(i+1)+'/'+totalWindows+' · '+backend+' · '+attempt+'/4'});
-     if(wasm){
+     if(wasm&&!lane){
       worker.forceSingleWasmThread=true;
       const modelStarted=benchmarkNow();
       const prepared=await worker.prepare(params.model,{wasmOnly:true,recovery:true});
@@ -1684,14 +1746,15 @@ export class JobRunner{
        modelCacheBefore:prepared.cachedBefore,modelCacheAfter:prepared.cached,modelHttpRequests:prepared.httpRequests});
       if(prepared.backend!=='wasm')throw new Error('Резервный WASM не инициализирован.');
       this.bench(id,b=>({...b,workerRecoveries:b.workerRecoveries+1}));
-     }else await ensureGpu();
+     }else if(!wasm)await ensureGpu();
      this.check();
      this.traceEvent(id,ahead?'asr-lookahead-dispatch':'window-dispatch','asr',fields);
-     this.bench(id,b=>({...b,profiler:observeBackend(b.profiler??emptyPerformanceProfile(),backend,backend)}));
+     this.bench(id,b=>({...b,profiler:observeBackend(b.profiler??emptyPerformanceProfile(),backend,backend),
+      ...(wasm&&worker.wasmThreadConfiguration?{wasmThreads:observeWasmThreads(b.wasmThreads,worker.wasmThreadConfiguration)}:{})}));
      started=benchmarkNow();
      const segments=await withActivityWatchdog(heartbeat=>{
-      this.markWindow(backend,i+1);
-      if(wasm)worker.onProgress=heartbeat;else this.asrHeartbeat=heartbeat;
+      this.markWindow(lane??backend,i+1);
+      if(worker===this.manager)this.asrHeartbeat=heartbeat;else worker.onProgress=heartbeat;
       return worker.transcribe(enhance(pcm.slice(),params.enhancement),false,()=>{},params.language);
      },{signal,timeoutMs:this.asrIdleMs,pollMs:Math.min(1000,Math.max(5,this.asrIdleMs/4)),foregroundLimitMs:wasm?undefined:WEBGPU_WINDOW_LIMIT_MS,wallLimitMs:wasm?undefined:WEBGPU_WINDOW_WALL_LIMIT_MS,onTimeout:()=>worker.cancel()});
      this.check();
@@ -1715,14 +1778,28 @@ export class JobRunner{
      if(started!==undefined)this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',benchmarkNow()-started!),attempts:b.attempts+1,failedAttempts:b.failedAttempts+1}));
      if(!isRetryableAsrError(error)&&!(!wasm&&started===undefined&&error instanceof Error&&/WebGPU (не восстановлен|unavailable)/i.test(error.message)))throw error;
     }finally{
-     this.markWindow(backend);
-     if(wasm){
+     this.markWindow(lane??backend);
+     if(wasm&&!lane){
       worker.cancel();this.recoveryManager=null;
       if(worker.resourceBlocked){this.blockResources();throw new WorkerDisposalError()}
-     }else this.asrHeartbeat=null;
+     }else if(worker===this.manager)this.asrHeartbeat=null;
     }
    }
-  });
+  };
+  if(pool){
+   const canStart=pool.canStart;
+   try{
+    const cursor=await runGigaPool(host,{...pool,canStart:()=>canStart()&&(!pool.lanes.includes('webgpu')||!cpuReady)});
+    // The failed GPU may have had no later window on which to restart.
+    if(!gpuReady&&!cpuReady&&pool.lanes.includes('webgpu')){
+     if(cursor===totalWindows)this.manager.cancel();
+     else if(!this.job(id).asrQueue)await ensureGpu();
+    }
+    return cursor;
+   }
+   catch(error){this.manager.cancel();throw error}
+  }
+  const cursor=await recoverAsrQueue(host);
   const pending=this.job(id).asrQueue;
   if(pending)throw new MissingAsrWindows(Object.values(pending).filter(r=>r.gap).length);
   if(cursor<totalWindows&&!gpuReady&&!cpuReady){
@@ -1866,7 +1943,7 @@ export class JobRunner{
    if(wordResult){await this.commit(id,{...patch,wordSpeakerStats:wordResult.wordStats});this.check()}
    else this.patch(id,patch);
  }
- cancel(){if(!this.state.busy)return;const audioCheck=this.state.operation.startsWith('Проверка аудио');this.cancelled=true;this.abort?.abort();this.overlapManager?.cancel();this.recoveryManager?.cancel();if(!audioCheck)this.manager.cancel();if(!audioCheck)this.set({backend:'Не инициализировано'});if(this.manager.resourceBlocked||this.recoveryManager?.resourceBlocked)this.blockResources()}
+ cancel(){if(!this.state.busy)return;const audioCheck=this.state.operation.startsWith('Проверка аудио');this.cancelled=true;this.abort?.abort();this.overlapManager?.cancel();this.recoveryManager?.cancel();for(const worker of this.gigaWorkers.values())worker.cancel();if(!audioCheck)this.manager.cancel();if(!audioCheck)this.set({backend:'Не инициализировано'});if(this.manager.resourceBlocked||this.recoveryManager?.resourceBlocked)this.blockResources()}
  async clearModel(model:AsrModelId,name:string){
   if(this.state.busy||this.state.speakerDownload!=='idle')return;
   this.set({busy:true,operation:'Очистка кэша',notice:''});

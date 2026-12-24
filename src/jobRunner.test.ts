@@ -1733,14 +1733,14 @@ it.each([true,false])('GigaAM v4 retries only automatic CPU fallback at committe
  expect(job.trace?.filter(e=>e.code==='window-dispatch').map(e=>e.backend)).toEqual(['wasm','wasm','wasm',gpu?'webgpu':'wasm']);
 });
 
-it('GigaAM v4 returns after failed GPU lookahead without reloading the working fallback',async()=>{
+it('GigaAM v4 eco returns after failed GPU lookahead without reloading the working fallback',async()=>{
  const {fake,store,decode}=setup(),wasm=setup().fake;
  Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
  const runner=new JobRunner({store,manager:fake as unknown as ModelManager,createRecoveryManager:()=>wasm as unknown as ModelManager,decode,download:()=>{}});
  fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
  fake.transcribe.mockRejectedValueOnce(Object.assign(new Error('encoder failed'),{code:'transcribe-failed'}));
  fake.recover.mockResolvedValueOnce({cached:true,backend:'wasm'});
- await runner.init();
+ await runner.init();runner.setPerformanceMode('eco');
  await runner.add([new File(['a'],'lookahead.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
  const id=runner.snapshot().jobs[0].id;
  runner.enqueue(id);await finished(runner);
@@ -1749,4 +1749,86 @@ it('GigaAM v4 returns after failed GPU lookahead without reloading the working f
  expect(fake.recover).toHaveBeenCalledOnce();
  expect(wasm.transcribe).toHaveBeenCalledOnce();
  expect(job.trace?.filter(e=>e.code==='window-dispatch').map(e=>[e.window,e.backend])).toEqual([[1,'webgpu'],[1,'wasm'],[2,'wasm'],[3,'webgpu']]);
+});
+
+it.each([true,false])('v4 runs two persistent WASM workers with optional WebGPU (%s), publishing in order',async gpu=>{
+ const {fake,store,decode}=setup(),cpuA=setup().fake,cpuB=setup().fake;
+ Object.assign(fake,{gigaGpu:gpu,cached:vi.fn(async()=>true)});
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:gpu?'webgpu':'wasm'}});
+ decode.mockResolvedValue(new Float32Array(105*16000));
+ const extras=[cpuA,cpuB];
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,createRecoveryManager:()=>extras.shift() as unknown as ModelManager,decode,download:()=>{}});
+ const segment=(i:number)=>[{start:3,end:4,text:String(i)}];
+ let release=()=>{};
+ fake.transcribe.mockImplementationOnce(()=>new Promise(resolve=>{release=()=>resolve(segment(1))}));
+ cpuA.transcribe.mockResolvedValueOnce(segment(2)).mockResolvedValueOnce(segment(gpu?4:3)).mockResolvedValueOnce(segment(4));
+ cpuB.transcribe.mockResolvedValueOnce(segment(3));
+ const live:unknown[]=[];
+ runner.subscribe(()=>live.push(runner.snapshot().activeWindows));
+ await runner.init();await runner.add([new File(['a'],'pool.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);
+ await vi.waitFor(async()=>expect((await store.get(id,false))?.asrQueue?.[3]?.result).toBeDefined(),{timeout:4000});
+ expect((await store.get(id,false))?.nextWindow).toBe(0);
+ release();await finished(runner);
+ const saved=(await store.get(id,false))!;
+ expect(saved.segments.map(x=>x.text)).toEqual(['1','2','3','4']);
+ expect(saved.nextWindow).toBe(4);
+ expect(saved.asrQueue).toBeUndefined();
+ expect(cpuA.prepare).toHaveBeenCalledOnce();
+ expect(cpuA.cancel).toHaveBeenCalledOnce();
+ expect(cpuB.prepare).toHaveBeenCalledTimes(gpu?1:0);
+ expect(fake.transcribe).toHaveBeenCalledOnce();
+ expect(live).toContainEqual(gpu?{webgpu:1,wasm:2}:{wasm:1,wasm2:2});
+});
+
+it('v4 hands a failed GPU window to a pooled CPU and restarts the GPU for the next window',async()=>{
+ const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake;
+ Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
+ decode.mockResolvedValue(new Float32Array(105*16000));
+ const segment=(i:number)=>[{start:3,end:4,text:String(i)}];
+ const extras=[a,b];
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,createRecoveryManager:()=>extras.shift() as unknown as ModelManager,decode,download:()=>{}});
+ let releaseA=()=>{},releaseB=()=>{};
+ a.transcribe.mockImplementationOnce(()=>new Promise(resolve=>{releaseA=()=>resolve(segment(2))})).mockResolvedValueOnce(segment(1));
+ b.transcribe.mockImplementationOnce(()=>new Promise(resolve=>{releaseB=()=>resolve(segment(3))}));
+ fake.transcribe.mockRejectedValueOnce(Object.assign(new Error('GPU lost'),{code:'worker-failed'})).mockResolvedValueOnce(segment(4));
+ await runner.init();await runner.add([new File(['a'],'failure-pool.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);
+ await vi.waitFor(async()=>expect((await store.get(id,false))?.asrQueue?.[3]?.result).toBeDefined(),{timeout:4000});
+ releaseA();await vi.waitFor(()=>expect(a.transcribe).toHaveBeenCalledTimes(2));releaseB();
+ await finished(runner);
+ const job=(await store.get(id,false))!;
+ expect(job.segments.map(x=>x.text)).toEqual(['1','2','3','4']);
+ expect(fake.recover).toHaveBeenCalledOnce();
+ expect(job.asrQueue).toBeUndefined();
+ expect(job.nextWindow).toBe(4);
+});
+
+it('v4 cancels both CPU workers and resumes without replaying their saved windows',async()=>{
+ const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake;
+ Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
+ const segment=(i:number)=>[{start:3,end:4,text:String(i)}];
+ const extras=[a,b,setup().fake];
+ const options={store,manager:fake as unknown as ModelManager,createRecoveryManager:()=>extras.shift() as unknown as ModelManager,decode,download:()=>{}};
+ const runner=new JobRunner(options);
+ fake.transcribe.mockImplementationOnce(()=>new Promise(()=>{}));
+ a.transcribe.mockResolvedValueOnce(segment(2));
+ b.transcribe.mockResolvedValueOnce(segment(3));
+ extras[2].transcribe.mockResolvedValueOnce(segment(1));
+ await runner.init();await runner.add([new File(['a'],'resume-pool.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);
+ await vi.waitFor(async()=>expect((await store.get(id,false))?.asrQueue?.[2]?.result).toBeDefined(),{timeout:4000});
+ runner.cancel();await finished(runner);
+ expect(a.cancel).toHaveBeenCalled();expect(b.cancel).toHaveBeenCalled();
+ expect(runner.snapshot().activeWindows).toBeUndefined();
+ const resumed=new JobRunner(options);await resumed.init();resumed.enqueue(id);await finished(resumed);
+ const job=(await store.get(id,false))!;
+ expect(job.segments.map(x=>x.text)).toEqual(['1','2','3']);
+ expect(job.asrQueue).toBeUndefined();
+ expect(fake.transcribe).toHaveBeenCalledOnce();
 });

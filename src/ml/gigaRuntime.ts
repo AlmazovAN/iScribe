@@ -68,7 +68,12 @@ export async function loadGiga(id:GigaId,gpu:boolean){
  const blank=vocab.indexOf('<blk>');
  if(blank<0)throw new Error('GigaAM: отсутствует словарь');
  const decoder=await cpuSession(await read('decoder')),joint=await cpuSession(await read('joint'));
- const {encoder,backend,checkDevice}=await loadEncoder(await read('encoder'),gpu&&id==='gigaam-v4-rnnt');
+ const encoderBytes=await read('encoder');
+ const {encoder,backend,checkDevice}=await loadEncoder(encoderBytes,gpu&&id==='gigaam-v4-rnnt');
+ // ORT has copied the verified file into its own memory. Drop the external
+ // staging allocation before another worker starts loading the same weights.
+ const buffer=encoderBytes.buffer as ArrayBuffer&{transfer?:(size:number)=>ArrayBuffer};
+ buffer.transfer?.(0);
  const multi=id==='gigaam-multilingual-v2';
  const int=(x:number,dims:number[])=>new Tensor('int64',BigInt64Array.of(BigInt(x)),dims);
  const state=()=>new Tensor('float32',new Float32Array(320),[1,1,320]);
