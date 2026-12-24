@@ -273,3 +273,6 @@ footer dialog{padding:0;max-width:410px}
 .model .clear-model:disabled{color:#a7afa8;background:transparent}
 .model .clear-model:not(:disabled):hover{background:#e5efe5;border-color:#82a58d}
 @media(max-width:560px){.model-actions{grid-column:1/-1}}
+
+.model .segmented-setting{flex-wrap:nowrap;flex-shrink:0}
+.model .segmented-setting button{margin:0;width:auto;min-width:0;max-width:none;padding:2px 10px}

@@ -9,6 +9,9 @@ test('GigaAM shares one selection with Whisper and occupies the last row',async(
  await expect(radios.nth(3)).toBeChecked();
  for(const width of [1366,768,360]){
   await page.setViewportSize({width,height:900});
+  const [gpu,cpu]=await cards.nth(4).getByRole('group',{name:'Устройство GigaAM v4 RNN-T'}).getByRole('button').evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().toJSON()));
+  expect(cpu.y).toBe(gpu.y);
+  expect(cpu.x).toBeGreaterThanOrEqual(gpu.right);
   const rects=await cards.evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().toJSON()));
   expect(rects[4].y).toBeGreaterThan(rects[3].y);
   if(width<=560)expect(rects[5].y).toBeGreaterThan(rects[4].y);
