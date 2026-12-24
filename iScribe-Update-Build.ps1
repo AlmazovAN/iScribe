@@ -893,8 +893,31 @@ try {
     Log "Репозиторий: $Root"
     Log ('Постоянный HTML: '+(Join-Path $Root 'dist/iScribe.html'))
     $lockPath=Join-Path $Root '.git/iscribe-update.lock'
-    try { $script:BuildLock=[IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None') }
-    catch { throw 'Не удалось получить блокировку обновления. Проверьте, не запущена ли другая сборка.' }
+    # Keep the same lock path for compatibility with older running builds.
+    # An existing file is harmless; only an open exclusive handle blocks access.
+    $script:BuildLock=$null
+    $lockWaitLogged=$false
+    $lockDeadline=[DateTime]::UtcNow.AddMinutes(10)
+    while ($null -eq $script:BuildLock) {
+        try {
+            $script:BuildLock=[IO.File]::Open($lockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        } catch {
+            $cause=$_.Exception.GetBaseException()
+            $nativeCode=$cause.HResult -band 65535
+            if ($cause -isnot [IO.IOException] -or $nativeCode -notin @(32,33)) {
+                throw ("Ошибка доступа к блокировке обновления: "+$cause.Message+" (код "+$nativeCode+"). Путь: "+$lockPath)
+            }
+            if ([DateTime]::UtcNow -ge $lockDeadline) {
+                throw ("Другая сборка удерживает блокировку более 10 минут. Параллельное изменение main запрещено. "+$cause.Message)
+            }
+            if (!$lockWaitLogged) {
+                Log 'Другая сборка удерживает блокировку. Автоматически ожидаем освобождения до 10 минут.'
+                $lockWaitLogged=$true
+            }
+            Start-Sleep -Seconds 2
+        }
+    }
+    Log 'Блокировка обновления получена.'
     if ($VerifyOnlySha) {
         if ((Git-Text @('rev-parse','--verify',($VerifyOnlySha+'^{commit}'))) -cne $VerifyOnlySha) { throw 'Не найден проверяемый коммит.' }
         New-Worktree $VerifyOnlySha
