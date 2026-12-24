@@ -53,9 +53,10 @@ export const JobRow=memo(function JobRow({job,canResume,countdown,rowNumber,acti
  const totalTimeCodes=timeCodesComplete?savedTimeCodes
   :savedTimeCodes>0&&progress&&progress.seconds>0?Math.ceil(savedTimeCodes*progress.totalSeconds/progress.seconds):'—';
  const timeCodePercent=typeof totalTimeCodes==='number'&&totalTimeCodes>0?100*savedTimeCodes/totalTimeCodes:null;
- const live=active&&job.params.model==='gigaam-v4-rnnt'&&activeWindows;
- const devices=live?[live.wasm&&'WASM №'+live.wasm,live.wasm2&&'WASM №'+live.wasm2,live.webgpu&&'WebGPU №'+live.webgpu].filter(Boolean):[];
- const backend=devices.length>1?devices.join(' · '):live&&(live.wasm||live.wasm2)?'WASM':live&&live.webgpu?'WebGPU':job.backend==='webgpu'?'WebGPU':job.backend==='wasm'?'WASM':job.backend;
+ const showWindows=active&&job.stage==='recognizing'&&job.params.model==='gigaam-v4-rnnt';
+ const devices=[activeWindows?.wasm&&'WASM №'+activeWindows.wasm,activeWindows?.wasm2&&'WASM №'+activeWindows.wasm2,
+  activeWindows?.webgpu&&'WebGPU №'+activeWindows.webgpu].filter(Boolean);
+ const backend=job.backend==='webgpu'?'WebGPU':job.backend==='wasm'?'WASM':job.backend;
  const notes=[job.fullFrameRecoveryExpectedSamples!==undefined&&'восстановление кадров',job.windowPlan&&'адаптивные окна'].filter(Boolean).join(' · ');
  const timeCodesTitle=timeCodesComplete?'Итоговое число сохранённых фрагментов и последняя временная метка'
   :totalTimeCodes==='—'?'Общее число фрагментов пока неизвестно'
@@ -66,8 +67,10 @@ export const JobRow=memo(function JobRow({job,canResume,countdown,rowNumber,acti
  const detectedSpeakerCount=job.diagnostics?.speakerCount;
  const speakerCount=job.stage!=='speakers'&&job.speakerSegments&&typeof detectedSpeakerCount==='number'&&Number.isSafeInteger(detectedSpeakerCount)&&detectedSpeakerCount>=0?detectedSpeakerCount:'—';
  const percentText=(value:number|null)=>value===null||!Number.isFinite(value)?'—':Math.max(0,Math.min(100,value)).toLocaleString('ru-RU',{maximumFractionDigits:1})+'%';
- const deferred=overlap?.reason??(job.asrQueue?'восстановление распознавания':overlap?.state==='fallback'?'сбой Speakers':null);
- const speakerStatus=!job.params.diarize?'Отключено':overlap?.state==='running'?(job.asrComplete?'CPU · ':'Параллельно · CPU · ')+percentText(speakerPercent):overlap?.state==='ready'?'Готово · 100%':!job.asrComplete?(deferred?'После распознавания · '+deferred:active&&job.nextWindow===0?'Ожидание первого окна':'После распознавания'):null;
+ const recovering=queuedResults.some(r=>!r.result&&(r.attempts>1||r.gap))||Boolean(job.asrQueue&&job.error);
+ const deferred=overlap?.reason?.startsWith('восстановление')||recovering?'восстановление':
+  overlap?.reason??(overlap?.state==='fallback'?'сбой Speakers':null);
+ const speakerStatus=!job.params.diarize?'Отключено':overlap?.state==='running'?(job.asrComplete?'CPU · ':'Параллельно · CPU · ')+percentText(speakerPercent):overlap?.state==='ready'?'Готово · 100%':!job.asrComplete?(deferred?'ожидание · '+deferred:'ожидание'):null;
  const detail=job.stage==='recognizing'?(job.error?'Восстановление Worker · повтор окна':overlap?.state==='running'?'Whisper + Speakers параллельно':overlap?.state==='ready'?'Speakers готов · ожидание текста':null):
   queued&&job.status==='В очереди'?null:job.status;
  const recognized=job.asrComplete&&!active&&!queued;
@@ -85,7 +88,7 @@ export const JobRow=memo(function JobRow({job,canResume,countdown,rowNumber,acti
     <span className="file-queue-number" aria-label={'Номер записи: '+number}>{number}</span>
     <strong>{status} · {job.params.language} ·</strong>
     <span className="file-model">{job.params.model.replace('whisper-','Whisper ').replace('gigaam-v4-rnnt','GigaAM v4 RNN-T').replace('gigaam-multilingual-v2','GigaAM Multilingual v2')}</span>
-    {backend&&<span className="file-model file-backend">{backend}</span>}
+    {!showWindows&&backend&&<span className="file-model file-backend">{backend}</span>}
     {queuePosition!==undefined&&job.queuePriority==='high'&&<small>Высокий приоритет</small>}
    </div>
    {job.asrQueue&&<span className="file-state-detail" role="status">Готово окон {job.nextWindow+ready} из {windows.length} · пропусков {gaps}</span>}
@@ -98,6 +101,7 @@ export const JobRow=memo(function JobRow({job,canResume,countdown,rowNumber,acti
   <div className="file-state">
    {hasMeter&&<dl className="file-progress-metrics">
     <dt>{job.params.model.startsWith('gigaam-')?'GigaAM:':'Whisper:'}</dt><dd title="Непрерывная часть текста от начала записи">{progress?`${progress.completedWindows}/${progress.totalWindows} (${timeline(progress.seconds)})`:'—'} <span className="metric-percent">{percentText(progress?.percent??null)}</span></dd>
+    {showWindows&&<><dt>Окна:</dt><dd className="active-windows">{devices.join(' · ')||'—'}</dd></>}
     <dt>Time codes:</dt><dd title={timeCodesTitle}>{savedTimeCodes}/{totalTimeCodes} ({timeline(timeCodeEnd)}) <span className="metric-percent">{percentText(timeCodePercent)}</span></dd>
     <dt>Speakers:</dt><dd title="Число кластеров говорящих после завершения диаризации; до результата неизвестно. Время и процент во время работы — оценка по прогрессу стадий, не измеренная длительность обработанного аудио.">{speakerStatus??<>{speakerCount} ({speakerTime===null?'—':((job.stage==='speakers'||overlap?.state==='running')&&speakerPercent!==null&&speakerPercent>0&&speakerPercent<100?'≈ ':'')+timeline(speakerTime)}) <span className="metric-percent">{percentText(speakerPercent)}</span></>}</dd>
    </dl>}
