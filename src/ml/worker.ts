@@ -315,10 +315,10 @@ receiveGiga(data=>{
     if(!response.ok)throw new Error('WASM не загружен');
     wasm.wasmBinary=await response.arrayBuffer();
    }
-   giga=await loadGiga(data.id);
+   giga=await loadGiga(data.id,data.gpu);
    return [];
   }
   if(!giga)throw new Error('GigaAM не готова');
-  return giga(data.audio,data.language);
- })().then(segments=>postMessage({type:'giga-result',segments}),error=>postMessage({type:'giga-error',message:String(error)}));
+  return giga.run(data.audio,data.language);
+ })().then(segments=>postMessage({type:'giga-result',segments,backend:giga?.backend}),error=>postMessage({type:'giga-error',message:String(error)}));
 });

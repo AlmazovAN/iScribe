@@ -1170,7 +1170,7 @@ export class JobRunner{
   const streamed=!(audio instanceof Float32Array);
   const {windows,initial}=plan;
    this.manager.resourcePolicy=this.resources.policy();
-   const preferred=this.backendPolicy.preferred(params.model,params.language,this.resources.selected,collectDeviceHints(),this.manager.targetWasmThreads??1);
+   const preferred=params.model==='gigaam-v4-rnnt'?undefined:this.backendPolicy.preferred(params.model,params.language,this.resources.selected,collectDeviceHints(),this.manager.targetWasmThreads??1);
    if(this.manager.active!==params.model||(preferred!==undefined&&this.manager.capabilities?.active!==preferred)||this.manager.needsWasmThreadRefresh?.()){
     this.traceEvent(id,'model-start','model');await this.persist(id);
     const modelStarted=Date.now(),modelMeasured=benchmarkNow();

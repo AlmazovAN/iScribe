@@ -4,7 +4,30 @@ import {openWeights} from './gigaStorage';
 import {gigaSize,type GigaId} from './giga';
 import {gigaFiles} from './gigaFiles';
 
-export async function loadGiga(id:GigaId){
+type Device=InferenceSession.WebGpuExecutionProviderOption['device'];
+type Adapter={info?:{isFallbackAdapter?:boolean};requestDevice():Promise<Device>};
+const cpuSession=(bytes:Uint8Array)=>InferenceSession.create(bytes,{
+ executionProviders:['wasm'],graphOptimizationLevel:'basic',enableCpuMemArena:false
+});
+async function loadEncoder(bytes:Uint8Array,gpu:boolean){
+ if(gpu){
+  try{
+   const api=(navigator as Navigator&{gpu?:{requestAdapter():Promise<Adapter|null>}}).gpu;
+   const adapter=await api?.requestAdapter();
+   // An adapter can be visible even when the driver cannot create a device.
+   if(adapter&&!adapter.info?.isFallbackAdapter){
+    const device=await adapter.requestDevice();
+    const encoder=await InferenceSession.create(bytes,{
+     executionProviders:[{name:'webgpu',device}],graphOptimizationLevel:'all',enableCpuMemArena:false
+    });
+    return {encoder,backend:'webgpu' as const};
+   }
+  }catch{ /* Reuse verified bytes on CPU if the device or graph is unsupported. */ }
+ }
+ return {encoder:await cpuSession(bytes),backend:'wasm' as const};
+}
+
+export async function loadGiga(id:GigaId,gpu:boolean){
  env.wasm.numThreads=1;
  env.wasm.proxy=false;
  const files=gigaFiles[id],total=gigaSize(id);
@@ -42,12 +65,12 @@ export async function loadGiga(id:GigaId){
  const vocab=new TextDecoder().decode(await read('vocab')).trimEnd().split(/\r?\n/).map(line=>line.slice(0,line.lastIndexOf(' ')));
  const blank=vocab.indexOf('<blk>');
  if(blank<0)throw new Error('GigaAM: отсутствует словарь');
- const session=async(key:'encoder'|'decoder'|'joint')=>InferenceSession.create(await read(key),{executionProviders:['wasm'],graphOptimizationLevel:'basic',enableCpuMemArena:false});
- const decoder=await session('decoder'),joint=await session('joint'),encoder=await session('encoder');
+ const decoder=await cpuSession(await read('decoder')),joint=await cpuSession(await read('joint'));
+ const {encoder,backend}=await loadEncoder(await read('encoder'),gpu&&id==='gigaam-v4-rnnt');
  const multi=id==='gigaam-multilingual-v2';
  const int=(x:number,dims:number[])=>new Tensor('int64',BigInt64Array.of(BigInt(x)),dims);
  const state=()=>new Tensor('float32',new Float32Array(320),[1,1,320]);
- return async(audio:Float32Array,language:string)=>{
+ const run=async(audio:Float32Array,language:string)=>{
   if(audio.length<320)return [];
   const {frames,data}=features(audio);
   const inputs:Record<string,Tensor>={audio_signal:new Tensor('float32',data,[1,64,frames]),length:int(frames,[1])};
@@ -80,5 +103,6 @@ export async function loadGiga(id:GigaId){
   }
   return words(tokens,audio.length/16000);
  };
+ return {backend,run};
  }finally{cache?.close()}
 }

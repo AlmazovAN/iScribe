@@ -47,6 +47,7 @@ export type EnginePhase='idle'|'initializing'|'ready'|'transcribing'|'recovering
 export type EngineLifecycle={phase:EnginePhase;model:AsrModelId|null;backend:BackendId|null;generation:number};
 export const DEFAULT_MODEL_INIT_IDLE_MS=15*60*1000;
 export const DEFAULT_SPEAKER_IDLE_MS=15*60*1000;
+class GigaGpuInitTimeout extends WorkerStalledError{}
 export class ModelManager{
  readonly initIdleMs:number;
  readonly speakerIdleMs:number;
@@ -90,9 +91,10 @@ export class ModelManager{
  }
  // Always clear references first and terminate the owned Worker even if
  // EngineClient disposal throws. Worker.terminate is idempotent.
+ gigaGpu=true;
  private cancelGiga?:()=>void;
  private gigaRequest(worker:Worker,message:object,progress?:(loaded:number,total:number,requests:number)=>void){
-  return new Promise<TranscriptSegment[]>((resolve,reject)=>{
+  return new Promise<{segments:TranscriptSegment[];backend:'webgpu'|'wasm'}>((resolve,reject)=>{
    const cleanup=()=>{
     worker.removeEventListener('message',receive);
     worker.removeEventListener('error',failed);
@@ -102,7 +104,7 @@ export class ModelManager{
    const receive=({data}:MessageEvent)=>{
     if(data?.type==='giga-progress')progress?.(data.loaded,data.total,data.requests);
     if(data?.type==='giga-error'){cleanup();reject(new Error(data.message))}
-    if(data?.type==='giga-result'){cleanup();resolve(data.segments)}
+    if(data?.type==='giga-result'){cleanup();resolve(data)}
    };
    this.cancelGiga=()=>{cleanup();reject(new Error('Операция отменена.'))};
    worker.addEventListener('error',failed);
@@ -161,6 +163,9 @@ export class ModelManager{
   let prepared:PreparedModel;
   try{prepared=await this.prepareOnce(id,options)}
   catch(error){
+   if(error instanceof GigaGpuInitTimeout&&this.generation===before+1&&!this.resourceBlocked&&!this.busy){
+    return this.prepareOnce(id,{...options,wasmOnly:true});
+   }
    if(!canRetry()||this.lifecycle.phase!=='error')throw error;
    this.computeDisabled=true;this.gpuInitFallbacks++;
    memoryMark('compute-encoder-init-fallback');
@@ -179,7 +184,9 @@ export class ModelManager{
  private async prepareOnce(id:AsrModelId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean}={}):Promise<PreparedModel>{
   this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
-  const required=isGiga(id)||options.wasmOnly?'wasm':options.backend;
+  const required=options.wasmOnly?'wasm':isGiga(id)
+   ?id==='gigaam-v4-rnnt'&&this.gigaGpu&&options.backend!=='wasm'?'webgpu':'wasm'
+   :options.backend;
   const targetThreads=isGiga(id)?1:this.targetWasmThreads;
   // Selecting the already active model must not dispose its ONNX session.
   if(this.active===id&&(this.client||(isGiga(id)&&this.asrWorker))&&this.capabilities?.active&&(!required||this.capabilities.active===required)&&(this.capabilities.active!=='wasm'||this.sessionWasmThreads===targetThreads)){
@@ -212,18 +219,25 @@ export class ModelManager{
    this.onProgress(cachedBefore?'Инициализация модели из сохранённых файлов…':'Подготовка и проверка файлов модели…',null);
    if(isGiga(id)){
     const worker=createEngineWorker(this.retirement);this.asrWorker=worker;
-    await withActivityWatchdog(heartbeat=>this.gigaRequest(worker,{type:'giga-init',id},(n,total,count)=>{
-     heartbeat();loadedBytes=n;totalBytes=total;requests=count;
+    let startingGpu=false;
+    const {backend}=await withActivityWatchdog((heartbeat,beginStage)=>this.gigaRequest(worker,{type:'giga-init',id,gpu:required==='webgpu'},(n,total,count)=>{
+     startingGpu=n===total&&required==='webgpu';
+     if(startingGpu)beginStage(Math.min(this.initIdleMs,60000));
+     else heartbeat();
+     loadedBytes=n;totalBytes=total;requests=count;
      progress(n===total?'initializing':'loading');
      this.onProgress(n===total?'Инициализация GigaAM…':'Подготовка GigaAM…',100*n/total);
-    }),{timeoutMs:this.initIdleMs,pollMs:1000,onTimeout:()=>{if(generation===this.generation)this.disposeAsr()}});
+    }),{timeoutMs:this.initIdleMs,pollMs:1000,
+     timeoutError:()=>startingGpu?new GigaGpuInitTimeout():new WorkerStalledError(),
+     onTimeout:()=>{if(generation===this.generation)this.disposeAsr()}
+    });
     const cached=await this.cached(id);
     if(generation!==this.generation)throw new Error('Операция отменена.');
     this.active=id;
-    this.capabilities={active:'wasm',detected:{wasm:true,webnn:false,webgpu:false},isMobile:false,deviceMemoryGb:null};
+    this.capabilities={active:backend,detected:{wasm:true,webnn:false,webgpu:backend==='webgpu'},isMobile:false,deviceMemoryGb:null};
     this.wasmThreadConfiguration={requested:1,configured:1};
-    progress('ready',undefined,cached);this.phase('ready',id,'wasm');
-    return {cached,backend:'wasm',httpRequests:requests,cachedBefore};
+    progress('ready',undefined,cached);this.phase('ready',id,backend);
+    return {cached,backend,httpRequests:requests,cachedBefore};
    }
    client=new EngineClient(()=>{
     const worker=createEngineWorker(this.retirement);this.asrWorker=worker;
@@ -384,7 +398,7 @@ export class ModelManager{
   this.lastDecoderSnapshot=null;
   if(isGiga(this.active)){
    try{
-    const segments=await this.gigaRequest(this.asrWorker!,{type:'giga-run',audio,language});
+    const {segments}=await this.gigaRequest(this.asrWorker!,{type:'giga-run',audio,language});
     if(generation!==this.generation)throw new Error('Операция отменена.');
     this.phase('ready');return segments;
    }catch(error){if(generation===this.generation)this.phase('error');throw error}

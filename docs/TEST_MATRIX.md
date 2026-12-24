@@ -517,3 +517,7 @@ GigaAM TXT grouping is covered by formatTranscript and jobRunner tests and tests
 ## Настройки вкладки
 
 tests/offline/tab-preferences.spec.mjs проверяет значения при открытии локального HTML, повторное обновление страницы с изменёнными настройками и повторное открытие файла после закрытия вкладки.
+
+## GigaAM v4 RNN-T · WebGPU
+
+В tests/offline/tab-preferences.spec.mjs проверяются GPU по умолчанию, выбор CPU, обновление и новая вкладка. Аппаратная проверка требует фактических команд WebGPU при обработке окна, затем переключения на CPU и повторного запуска из кэша.
