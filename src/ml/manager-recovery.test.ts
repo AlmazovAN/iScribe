@@ -1,4 +1,5 @@
 import {afterEach,expect,it,vi} from 'vitest';
+import * as gpuChoice from '../performance/gpuChoice';
 const state=vi.hoisted(()=>({
  backends:['webgpu','wasm'] as string[],
  preferences:[] as string[][],
@@ -225,13 +226,14 @@ it('collects optional GPU telemetry without changing the transcription result',a
 });
 
 it('requests high-performance adapter only when creating a maximum-mode session',async()=>{
+ const probe=vi.spyOn(gpuChoice,'chooseGpu').mockResolvedValue({model:'whisper-small',high:true,reason:'preferred'});
  state.powerRequests=[];state.backends=['webgpu','webgpu'];
  const manager=new ModelManager();
  manager.resourcePolicy={requested:'max',effective:'max',targetWasmThreads:1,targetPrefetchWindows:1,pauseRatio:0,maxPauseMs:0,reasons:[]};
  await manager.prepare('whisper-small');
  await manager.prepare('whisper-small');
  expect(state.powerRequests).toEqual(['high-performance']);
- manager.cancel();manager.resourcePolicy=null;
+ probe.mockRestore();manager.resourcePolicy=null;
  await manager.prepare('whisper-small');
  expect(state.powerRequests).toEqual(['high-performance']);manager.cancel();
 });

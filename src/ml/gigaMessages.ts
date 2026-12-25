@@ -1,5 +1,5 @@
 import type {GigaId} from './giga';
-type Request={type:'giga-init',id:GigaId,gpu:boolean}|{type:'giga-run',audio:Float32Array,language:'ru'|'en'};
+type Request={type:'giga-init',id:GigaId,gpu:boolean,high?:boolean}|{type:'giga-run',audio:Float32Array,language:'ru'|'en'};
 let receive:(data:Request)=>void;
 // Register before the generic engine listener so it never logs PCM as invalid input.
 addEventListener('message',(event:MessageEvent<Request>)=>{
