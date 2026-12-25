@@ -55,3 +55,18 @@ export function resourceReport(value:ResourceObservations|undefined,wasmThreadPo
  applied:{boundaryPacing:true,wasmThreadPolicy,prefetchPolicy,backendSelectionPolicy:true},
  limitation:'WASM thread policy is confirmed only for observed WASM attempts with a Worker configuration message; prefetch is confirmed when at least one streamed window was scheduled. Counts refer to windows admitted to processing, including interrupted windows. Pause time is observed wall time; not measured CPU/GPU utilization. Adaptive prefetch trials use host readiness and wait observations; no measured memory pressure or guaranteed speedup.'};
 }
+
+ // PERF-05: conservative admission for additional ASR sessions.
+ // Memory hints are device capacity estimates, not measured free memory.
+ export function whisperAuxiliaryLimit(model:string,policy:ResourcePolicy,hints:DeviceHints,backend:string):number{
+  if(!['whisper-base','whisper-small','whisper-large-v3'].includes(model))return 0;
+  if(backend!=='webgpu'&&backend!=='wasm')return 0;
+  const memory=hints.deviceMemoryGiB??0;
+  const cores=hints.logicalProcessors??0;
+  if(!Number.isFinite(memory)||!Number.isFinite(cores)||cores<4)return 0;
+  const minimum=model==='whisper-large-v3'?16:model==='whisper-small'?8:4;
+  if(memory<minimum)return 0;
+  if(policy.effective==='eco')return policy.requested==='eco'&&backend==='webgpu'?1:0;
+  if(backend==='wasm')return cores>policy.targetWasmThreads?1:0;
+  return model==='whisper-base'&&memory>=8&&cores>=6&&policy.effective==='max'?2:1;
+ }
