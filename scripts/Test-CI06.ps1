@@ -509,6 +509,22 @@ Check 'Sync summary handles mixed sources and excludes duplicate PR steps' {
     Equal ($empty.Contains('-> main')) $false
     Equal (Format-SyncText ("one"+[char]27+"two")) 'one two'
 }
+Check 'Main route shows separate counters, cyan heading and green steps' {
+    $script:outputRows=@()
+    function Write-Host($Object,$ForegroundColor) {
+        $script:outputRows+=@{text=[string]$Object;color=$ForegroundColor}
+    }
+    Show-AutoRoute @() @() @() ('a'*40) $false
+    $rows=$script:outputRows
+    Equal ($rows[1].text.EndsWith(' 0')) $true
+    Equal ($rows[2].text.EndsWith('CI: 1')) $true
+    Equal ($rows[3].text.EndsWith('CD: 1')) $true
+    Equal $rows[5].text ''
+    Equal $rows[6].color 'Cyan'
+    Equal $rows[7].text ''
+    Equal $rows[8].color 'Green'
+    Equal ($rows[8].text -match '\[main aaaaaaaa\].*\[ CI \].*\[ CD \]') $true
+}
 Check 'Main alone needs CI and CD once, completed work stays visible' {
     $base='a'*40
     $lines=Show-AutoRoute @() @() @() $base $false 6>&1 | Out-String
