@@ -1,4 +1,4 @@
-﻿# iScribe Update & Build v7.5 auto queue — guarded updater conflict resolution — Windows PowerShell 5.1 / PowerShell 7
+﻿# iScribe Update & Build v7.6 auto queue — guarded updater conflict resolution — Windows PowerShell 5.1 / PowerShell 7
 # Auto: preserve tracked local work, integrate local heads then open PRs without publishing orphan remote branches.
 # Only an updater-only conflict on a local candidate may select the local candidate's file.
 # Online remains an explicit command-line mode; ordinary BAT never selects it.
@@ -580,6 +580,25 @@ function Get-AutoQueueReason($Pr) {
     if (Test-AutoPRBlocked $Pr) { return 'draft / label' }
     return 'ready'
 }
+function Assert-AutoPR($Pr,[string]$Head,[string]$Base) {
+    if ($Pr.state -ne 'open' -or (Test-AutoPRBlocked $Pr) -or $Pr.base.ref -cne 'main' -or $Pr.head.repo.full_name -ne $Repository) {
+        throw ('PR #'+$Pr.number+': изменились статус, метки, репозиторий или целевая ветка.')
+    }
+    if ($Pr.head.sha -cne $Head) { throw ('PR #'+$Pr.number+': изменился HEAD. Проверен '+$Head+', API: '+$Pr.head.sha) }
+    # The PR resource can still report an older base. Check both live refs together.
+    $pullRef='refs/pull/'+[int]$Pr.number+'/head'
+    $refs=Git-Text @('ls-remote','origin','refs/heads/main',$pullRef)
+    $live=@{}
+    foreach ($line in ($refs -split '\r?\n')) {
+        if ($line -cmatch '^([0-9a-f]{40})\s+(refs/\S+)$') { $live[$Matches[2]]=$Matches[1] }
+    }
+    if ($live['refs/heads/main'] -cne $Base) { throw ('Remote main changed or missing. Expected '+$Base+', Git: '+$live['refs/heads/main']) }
+    if ($live[$pullRef] -cne $Head) { throw ('PR head changed or missing. Expected '+$Head+', Git: '+$live[$pullRef]) }
+    if ($Pr.base.sha -cne $Base) {
+        if ($Pr.base.sha -cnotmatch '^[0-9a-f]{40}$' -or !(Test-Ancestor $Pr.base.sha $Base)) { throw 'Unexpected PR base history.' }
+        Log ('PR #'+$Pr.number+': API указывает старую базу '+$Pr.base.sha+'. Git подтвердил проверенный main '+$Base)
+    }
+}
 function Invoke-AutoQueue {
     $installed=$null
     Set-Location -LiteralPath $script:Root
@@ -705,7 +724,7 @@ function Invoke-AutoQueue {
         if ($item.IsLocal -and (Git-Text @('rev-parse',('refs/heads/'+$item.Name))) -cne $head) { throw 'Локальная ветка изменилась во время CI.' }
         if ($item.PR) {
             $fresh=Get-PR $item.PR
-            if ($fresh.state -ne 'open' -or (Test-AutoPRBlocked $fresh) -or $fresh.head.sha -cne $head -or $fresh.base.sha -cne $base -or $fresh.base.ref -ne 'main' -or $fresh.head.repo.full_name -ne $Repository) { throw 'PR changed during CI.' }
+            Assert-AutoPR $fresh $head $base
         } else {
             if (!$item.IsLocal) { throw 'Для удалённой ветки требуется открытый PR.' }
             # Re-read open PRs before creating. POST must not use the GET helper.
@@ -725,14 +744,14 @@ function Invoke-AutoQueue {
                 if ($created.ExitCode -ne 0) { throw ('Не удалось подтвердить создание PR: '+$created.Kind+'. Повторный запуск проверит открытые PR.') }
                 $pr=$created.Text | ConvertFrom-Json
             }
-            if ($pr.state -ne 'open' -or (Test-AutoPRBlocked $pr) -or $pr.head.sha -cne $head -or $pr.base.sha -cne $base -or $pr.base.ref -ne 'main' -or $pr.head.repo.full_name -ne $Repository) { throw 'Созданный или найденный PR не соответствует проверенной ревизии.' }
+            Assert-AutoPR $pr $head $base
             $script:SelectedPR=[int]$pr.number
         }
         Set-Location -LiteralPath $script:Root
         Assert-CleanTracked
         if ((Fetch-Main) -cne $base) { throw 'Remote main changed before push.' }
         $fresh=Get-PR $script:SelectedPR
-        if ($fresh.state -ne 'open' -or (Test-AutoPRBlocked $fresh) -or $fresh.head.sha -cne $head -or $fresh.base.sha -cne $base -or $fresh.base.ref -ne 'main' -or $fresh.head.repo.full_name -ne $Repository) { throw 'PR changed before push.' }
+        Assert-AutoPR $fresh $head $base
         Run 'git.exe' @('push','origin',($merge+':refs/heads/main'))
         $script:RemoteChanged=$true
         if ((Fetch-Main) -cne $merge) { throw 'Remote main differs from tested merge.' }
@@ -1123,7 +1142,7 @@ if ($Mode -in @('DiagnosticsSetup','DiagnosticsCheck')) {
 
 try {
     $LogWriter=[IO.StreamWriter]::new($FullLog,$false,[Text.UTF8Encoding]::new($false))
-    Write-Host 'iScribe Update & Build v7.5 | Обновление, проверка и сборка' -ForegroundColor Cyan
+    Write-Host 'iScribe Update & Build v7.6 | Обновление, проверка и сборка' -ForegroundColor Cyan
     Write-Host ("Запрошенный режим: $Mode. Auto всегда выполняет полный локальный CI.")
     Step '1. Подготовка и синхронизация исходного main'
     if ($Mode -eq 'MainOnly' -and ($PullRequest -gt 0 -or $IntegrationBranch -or $ExpectedHeadSha -or $Integrate)) { throw 'MainOnly не принимает параметры интеграции.' }

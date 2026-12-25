@@ -37,7 +37,7 @@ if ($errors.Count -ne 0) {
 }
 Write-Host 'PASS PowerShell parser'
 $script:Pass++
-$wanted=@('Get-AutoQueueReason','Test-AutoPRBlocked','Invoke-AutoQueue','Get-LocalHeads','Get-QueuedHead','Select-LocalRelease','Get-PrimaryCheckout','Publish-LocalCandidate','Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
+$wanted=@('Assert-AutoPR','Get-AutoQueueReason','Test-AutoPRBlocked','Invoke-AutoQueue','Get-LocalHeads','Get-QueuedHead','Select-LocalRelease','Get-PrimaryCheckout','Publish-LocalCandidate','Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
 # Load only named top-level function definitions, never the main script.
 foreach ($name in $wanted) {
     $nodes=@($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name })
@@ -465,6 +465,29 @@ Check 'Auto filters drafts, labels, stacked PRs and forks' {
     $pr.head.repo.full_name='fork/repo'
     Equal (Get-AutoQueueReason $pr) 'fork'
 }
+Check 'Auto accepts a stale ancestor only with matching live main and PR refs' {
+    $old='a'*40
+    $main='b'*40
+    $tip='c'*40
+    $pr=@{number=134;state='open';head=@{sha=$tip;repo=@{full_name=$Repository}};base=@{ref='main';sha=$old};labels=@()}
+    function Log {}
+    function Test-Ancestor($a,$b) { return ($a -ceq $old -and $b -ceq $main) }
+    function Git-Text($argv) {
+        Equal ($argv -join ' ') 'ls-remote origin refs/heads/main refs/pull/134/head'
+        return $response
+    }
+    $response="$main`trefs/heads/main`n$tip`trefs/pull/134/head"
+    Assert-AutoPR $pr $tip $main
+    $pr.base.sha='d'*40
+    Throws { Assert-AutoPR $pr $tip $main } 'Unexpected PR base'
+    $pr.base.sha=$old
+    $response="$old`trefs/heads/main`n$tip`trefs/pull/134/head"
+    Throws { Assert-AutoPR $pr $tip $main } 'Remote main changed'
+    $response="$main`trefs/heads/main`n$old`trefs/pull/134/head"
+    Throws { Assert-AutoPR $pr $tip $main } 'PR head changed'
+    $response="$main`trefs/heads/main"
+    Throws { Assert-AutoPR $pr $tip $main } 'PR head changed'
+}
 Check 'Auto installs each tested merge once and drains two PRs' {
     $script:Root=(Get-Location).Path
     $script:Worktree=$script:Root
@@ -484,6 +507,10 @@ Check 'Auto installs each tested merge once and drains two PRs' {
     }
     function Get-AutoPulls { foreach ($n in 1,2) { if ($n -gt $script:installedCount) { Get-PR $n } } }
     function Git-Text($argv) {
+        if ($argv[0] -eq 'ls-remote') {
+            $n=$argv[3].Split('/')[2]
+            return "$script:remote`trefs/heads/main`n$($n*40)`t$($argv[3])"
+        }
         if ($argv[0] -eq 'rev-parse') {
             if ($argv[1] -eq 'FETCH_HEAD') { return "$($p.number)"*40 }
             if ($argv[1] -eq 'HEAD') { return $script:merged }
