@@ -1252,8 +1252,12 @@ export class JobRunner{
     this.bench(id,b=>({...b,resources:observeWindowPolicy(b.resources,policy)}));
     const mainBackend=this.manager.capabilities?.active??this.state.backend;
     const previous=this.job(id).recoveryLedger?.operations.asr;
-    if(allowPool&&(policy.effective!=='eco'||(policy.requested==='eco'&&mainBackend==='webgpu'))&&windows.length-index>=2&&(!previous||previous.done)&&
-     (mainBackend==='webgpu'||!gigaGpu||retryInterval-cpuWindows>2)){
+    const poolReason:TraceEvent['poolReason']=!allowPool?'model-or-factory':
+     !(policy.effective!=='eco'||(policy.requested==='eco'&&mainBackend==='webgpu'))?'mode':
+     windows.length-index<2?'remaining-windows':previous&&!previous.done?'recovery':
+     !(mainBackend==='webgpu'||!gigaGpu||retryInterval-cpuWindows>2)?'retry-interval':'allowed';
+    this.traceEvent(id,'pool-admission','asr',{window:index+1,poolReason});
+    if(poolReason==='allowed'){
      await pipeline?.dispose();pipeline=session?newPipeline():undefined;
      this.check();
      const limit=mainBackend==='wasm'&&gigaGpu?Math.min(windows.length,index+retryInterval-cpuWindows-1):windows.length;
@@ -1261,27 +1265,31 @@ export class JobRunner{
      const lanes:GigaLane[]=[mainBackend==='webgpu'?'webgpu':'wasm'];
      try{
       // Start one session at a time to bound simultaneous weight staging.
+      this.traceEvent(id,'pool-admission','asr',{window:index+1,poolReason:'allowed',poolRequestedAuxiliaries:count});
       if(await this.manager.cached(params.model)){
        for(let n=0;n<count;n++){
         this.check();
         const lane=lanes.includes('wasm')?'wasm2':'wasm';
         const auxiliary=this.createRecoveryManager!();
         this.gigaWorkers.set(lane,auxiliary);
+        this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'registered'});
         auxiliary.forceSingleWasmThread=true;
         this.set({operation:'Подготовка GigaAM · CPU '+(lane==='wasm'?1:2)});
         try{
          const prepared=await auxiliary.prepare(params.model,{wasmOnly:true});
          this.check();
-         if(prepared.backend!=='wasm')break;
+         if(prepared.backend!=='wasm'){this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'failed'});break}
          lanes.push(lane);
+         this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'ready'});
         }catch{
          this.check();
+         this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'failed'});
          if(auxiliary.resourceBlocked)throw new WorkerDisposalError();
          this.set({notice:'Не удалось запустить дополнительный CPU Worker. Продолжаем с доступными устройствами.'});
          break;
         }
        }
-      }
+      }else this.traceEvent(id,'pool-admission','asr',{window:index+1,poolReason:'cache-unavailable'});
       this.check();
       if(lanes.length>1){
        const pool:GigaPool={lanes,end:limit,canStart:()=>{
@@ -1294,7 +1302,7 @@ export class JobRunner{
       }else allowPool=false;
      }finally{
       let blocked=false;
-      for(const auxiliary of this.gigaWorkers.values()){auxiliary.cancel();blocked||=auxiliary.resourceBlocked}
+      for(const [lane,auxiliary] of this.gigaWorkers){auxiliary.cancel();blocked||=auxiliary.resourceBlocked;if(lane!=='webgpu')this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'cancel-requested'})}
       this.gigaWorkers.clear();
       if(blocked){this.blockResources();throw new WorkerDisposalError()}
      }
