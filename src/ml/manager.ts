@@ -291,7 +291,7 @@ export class ModelManager{
     const trialGpu=this.computeTrial&&supportsWhisperOptimizations(id)&&!this.encoderCapture&&required!=='wasm'&&(required==='webgpu'||typeof navigator!=='undefined'&&'gpu' in navigator);
     if(!this.computeDisabled&&!this.forceSingleWasmThread&&(this.encoderGpuOutput||this.encoderCapture||trialGpu))try{worker.postMessage?.({type:'iscribe:encoder-experiment',gpuOutput:this.encoderGpuOutput||trialGpu})}catch{/* Optional experiment; never combine both modes. */}
     if(this.gpuProfilingEnabled)try{worker.postMessage?.({type:'iscribe:gpu-profile-enable'})}catch{/* Optional telemetry. */}
-    if(this.gpuChoice?.high)try{worker.postMessage?.({type:'iscribe:gpu-power-preference',preference:'high-performance'})}catch{/* Optional adapter hint. */}
+    if(required!=='wasm')try{worker.postMessage?.({type:'iscribe:gpu-power-preference',preference:this.gpuChoice?.high?'high-performance':'low-power'})}catch{/* Optional adapter hint. */}
     worker.postMessage?.({type:'iscribe:wasm-threads',requested:targetThreads});
     return worker;
    });
