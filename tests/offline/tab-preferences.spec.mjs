@@ -17,7 +17,8 @@ test('model and logging survive F5 only within the current standalone tab',async
  await expect(page.getByRole('group',{name:'Устройство GigaAM v4 RNN-T'})).toHaveCount(0);
  await page.evaluate(()=>{const key='iscribe:preferences:'+location.pathname;const saved=JSON.parse(sessionStorage.getItem(key)??'{}');sessionStorage.setItem(key,JSON.stringify({...saved,gpu:false}));});
  await page.reload();
- expect(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('iscribe:preferences:'+location.pathname)).gpu)).toBeUndefined();
+ // React runs the preference migration in its startup effect, after navigation.
+ await expect.poll(()=>page.evaluate(()=>JSON.parse(sessionStorage.getItem('iscribe:preferences:'+location.pathname)??'{}').gpu)).toBeUndefined();
  await check(page,'GigaAM v4 RNN-T',false,true);
  await page.getByRole('radio',{name:'Whisper Small'}).check();
  await page.reload();
