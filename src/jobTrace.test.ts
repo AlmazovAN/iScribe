@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {appendTrace,diagnosticReport,MAX_TRACE_EVENTS,traceBackend,traceErrorKind} from './jobTrace';
+import {combinedDiagnostics,appendTrace,diagnosticReport,MAX_TRACE_EVENTS,traceBackend,traceErrorKind} from './jobTrace';
 import {createJob} from './jobs';
 
 it('keeps a bounded ring of structured trace events',()=>{
@@ -80,4 +80,18 @@ it('PIPE-14 exports cumulative observations without private fields or fabricated
  expect(report.pipelineObservability?.asrAttemptsByInitializedBackend.wasm).toBe(2);
  expect(report.pipelineObservability?.resourceMeasurementLimits.gpuUtilizationPercent).toBeNull();
  expect(JSON.stringify(report)).not.toContain('SECRET');
+});
+
+it('PERF-03 preserves pool decisions and worker lifecycle in combined JSON',()=>{
+ const j=createJob(new File(['private audio'],'private.wav'),{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ const report=combinedDiagnostics([diagnosticReport({...j,trace:[
+  {at:1,phase:'asr',code:'pool-admission',window:1,poolReason:'allowed',poolRequestedAuxiliaries:2},
+  {at:2,phase:'asr',code:'pool-worker-state',poolLane:'wasm',poolWorkerState:'registered'},
+  {at:3,phase:'asr',code:'pool-worker-state',poolLane:'wasm',poolWorkerState:'ready'},
+  {at:4,phase:'asr',code:'pool-worker-state',poolLane:'wasm',poolWorkerState:'cancel-requested'}
+ ]},false)]);
+ expect(report.recordings[0].modelCapabilities?.parallelWasm).toBe(true);
+ expect(report.events[0]).toMatchObject({recording:1,poolReason:'allowed',poolRequestedAuxiliaries:2});
+ expect(report.events.slice(1).map(e=>e.poolWorkerState)).toEqual(['registered','ready','cancel-requested']);
+ expect(JSON.stringify(report)).not.toContain('private');
 });
