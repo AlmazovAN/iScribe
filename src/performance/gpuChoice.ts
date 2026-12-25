@@ -25,7 +25,7 @@ export async function chooseGpu(model:string,gpu:GPU|undefined,refresh=false):Pr
  const controller=new AbortController();
  const signal=controller.signal;
  const probe=async()=>{
-  const base=await gpu.requestAdapter().catch(()=>null);
+  const base=await gpu.requestAdapter({powerPreference:'low-power'}).catch(()=>null);
   if(base)choice.standard=describeGpu(base);
   signal.throwIfAborted();
   const high=await gpu.requestAdapter({powerPreference:'high-performance'});
