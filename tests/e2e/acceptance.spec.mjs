@@ -212,7 +212,11 @@ test('durable FIFO restores three jobs after a reload; countdown resumes only un
  });
  expect(fill).toEqual(['resume-fill','10s']);
  const actions=row(page).first().locator('.file-actions');
- expect(await actions.evaluate(bar=>new Set([...bar.querySelectorAll('button')].map(b=>Math.round(b.getBoundingClientRect().top))).size)).toBe(1);
+ // Buttons have different heights but share a flex row when vertically centered.
+ expect(await actions.evaluate(bar=>{
+  const rects=[...bar.querySelectorAll('button')].map(b=>b.getBoundingClientRect()).filter(r=>r.width>0&&r.height>0);
+  return rects.length>0&&Math.max(...rects.map(r=>r.top))<Math.min(...rects.map(r=>r.bottom));
+ })).toBe(true);
  const pausedCalls=await page.evaluate(()=>localStorage.getItem('iscribe-e2e:transcribeCount'));
  await page.waitForTimeout(150);
  expect(await page.evaluate(()=>localStorage.getItem('iscribe-e2e:transcribeCount'))).toBe(pausedCalls);
