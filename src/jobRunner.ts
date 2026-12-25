@@ -25,7 +25,7 @@ import {checkpointProgress,checkpointLabel,currentWindowLabel,type AudioWindow,t
 import {PipelineOrchestrator} from './pipelineOrchestrator';
 import {CheckpointManager,sourceFingerprint,decoderProfile,CheckpointIntegrityError,ARTIFACT_CONTRACT} from './checkpointManager';
 import {isRetryableAsrError,MAX_ASR_WINDOW_ATTEMPTS,shouldRetryAsrWindow,preferWasmAfterFailure,isRetryableFullDecodeError,isRetryableStreamError,advanceStreamRecovery,STREAM_SUBWINDOW_SAMPLES,DEFAULT_STREAM_ROTATE_WINDOWS} from './ml/recoveryPolicy';
-import {initialLedger,reserveOperation,finishOperation,RecoveryExhaustedError,type RecoveryOperation} from './recoveryManager';
+import {initialLedger,validLedger,reconcileCommitted,reserveOperation,finishOperation,RecoveryExhaustedError,type RecoveryOperation} from './recoveryManager';
 import {DEFAULT_ASR_IDLE_MS,DEFAULT_STREAM_OPEN_IDLE_MS,DEFAULT_STREAM_DECODE_IDLE_MS,DEFAULT_STREAM_RESAMPLE_IDLE_MS,DEFAULT_STREAM_PCM_IDLE_MS,WEBGPU_WINDOW_LIMIT_MS,WEBGPU_WINDOW_WALL_LIMIT_MS,StreamDecodeStalledError,WorkerDisposalError,withActivityWatchdog} from './ml/activityWatchdog';
 import {ModelManager,type EnginePhase,type AsrModelId} from './ml/manager';
 import {alignSpeakers,alignWordSpeakers,wordSpeakerSummary,diagnoseSpeakerTurns} from './ml/speakers';
@@ -234,12 +234,19 @@ export class JobRunner{
  init({logging,autoResume=false}:{logging?:boolean;autoResume?:boolean}={}){return this.initialization??=(async()=>{
   try{
    const disk=await this.store.list(false),exit=consumePageExit();
-   const jobs=disk.map(j=>recoverJob(j,exit?.jobId===j.id?exit.event:null));
+   const jobs=disk.map(j=>recoverJob({...j},exit?.jobId===j.id?exit.event:null));
    // Only explicitly enqueued work is automatically restored; in-flight ASR
    // becomes interrupted but retains its position for one-click resume.
+   this.nextQueueOrder=disk.reduce((max,j)=>validQueueOrder(j.queueOrder)?Math.max(max,j.queueOrder):max,0);
+   for(const job of jobs){
+    // Older builds removed stalled jobs from FIFO on this specific ledger error.
+    if(job.stage!=='error'||job.error!=='Предыдущее окно не завершено.'||!validLedger(job.recoveryLedger)||job.asrComplete)continue;
+    if(reconcileCommitted(job.recoveryLedger,job.nextWindow)===job.recoveryLedger)continue;
+    job.stage='interrupted';job.error=undefined;job.status='Восстановлено с контрольной точки';
+    if(!validQueueOrder(job.queueOrder))job.queueOrder=this.nextQueueOrder=nextQueueOrder(this.nextQueueOrder);
+   }
    const ordered=orderQueue(jobs.filter(j=>j.stage==='queued'||j.stage==='interrupted'));
    this.queue=ordered.map(j=>j.id);
-   this.nextQueueOrder=disk.reduce((max,j)=>validQueueOrder(j.queueOrder)?Math.max(max,j.queueOrder):max,0);
    for(const job of disk)this.committedWindows.set(job.id,job.nextWindow);
    if(logging!==true){
     try{this.frozenLog=await this.store.pausedDiagnostics(jobs)}catch{this.frozenLog=new Map();this.set({notice:'Не удалось загрузить настройку журнала.'})}
@@ -625,7 +632,7 @@ export class JobRunner{
  private async execute(id:string){
   const disk=await this.store.get(id);this.check();
   if(disk&&(disk.asrComplete||disk.nextWindow>this.job(id).nextWindow||disk.decoderIdentity!==undefined||disk.fullDecodeRecoveries!==undefined||disk.sourceFingerprint!==undefined||disk.recoveryLedger!==undefined||disk.windowPlan!==undefined||disk.asrQuality!==undefined||disk.alignmentCheckpoint!==undefined||disk.wordSpeakerStats!==undefined||disk.finalizationPending!==undefined||disk.finalQuality!==undefined||disk.pipelineObservations!==undefined)){
-   this.patch(id,{...disk,stage:'queued'});this.committedWindows.set(id,disk.nextWindow);
+   this.patch(id,{...disk,stage:'queued',recoveryLedger:disk.recoveryLedger&&reconcileCommitted(disk.recoveryLedger,disk.nextWindow)});this.committedWindows.set(id,disk.nextWindow);
   }
   const resumed=this.job(id).nextWindow>0||this.job(id).asrComplete;
   const jobAtStart=this.job(id);
@@ -1710,8 +1717,8 @@ export class JobRunner{
     const job=this.job(id),w=windows[i];
     const quality=inspectOwnedAsr(result.quality,result.segments,job.segments,w.end-w.start);
     const segments=[...job.segments,...result.segments];
-    const ledger=job.recoveryLedger,record=ledger?.operations.asr;
-    const recoveryLedger=ledger&&record?.unit===i+1&&!record.done?finishOperation(ledger,'asr',i+1):ledger;
+    const ledger=job.recoveryLedger;
+    const recoveryLedger=ledger&&reconcileCommitted(ledger,i+1);
     const after=checkpointProgress(windows,i+1);
     const started=benchmarkNow();
     await this.commit(id,{asrQueue:Object.keys(remaining).length?remaining:undefined,

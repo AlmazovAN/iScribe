@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {initialLedger,reserveOperation,finishOperation,assertRecoveryForward,recoveryReport,validLedger,MAX_JOB_RECOVERIES,RecoveryExhaustedError} from './recoveryManager';
+import {reconcileCommitted,initialLedger,reserveOperation,finishOperation,assertRecoveryForward,recoveryReport,validLedger,MAX_JOB_RECOVERIES,RecoveryExhaustedError} from './recoveryManager';
 describe('PIPE-05 durable recovery ledger',()=>{
  it('consumes an interrupted reservation across JSON reload and rejects the third dispatch',()=>{
   let x=reserveOperation(initialLedger(),'asr',41);
@@ -58,4 +58,15 @@ describe('PIPE-05 durable recovery ledger',()=>{
   expect(JSON.stringify(recoveryReport(extra))).not.toContain('PRIVATE');
   expect(recoveryReport({...x,revision:9})).toBeNull();
  });
+});
+
+it('reconciles only contiguous commits and preserves the next outstanding reservation',()=>{
+ const ledger=reserveOperation(reserveOperation(initialLedger(),'asr',126),'stream-window',127);
+ const repaired=reconcileCommitted(ledger,126);
+ assertRecoveryForward(ledger,repaired);
+ expect(repaired.operations.asr?.done).toBe(true);
+ expect(repaired.operations['stream-window']?.done).toBe(false);
+ expect(reconcileCommitted(repaired,126)).toBe(repaired);
+ expect(()=>reserveOperation(repaired,'stream-window',128)).toThrow('Предыдущее окно не завершено.');
+ expect(reserveOperation(repaired,'stream-window',127).operations['stream-window']?.attempts).toBe(2);
 });

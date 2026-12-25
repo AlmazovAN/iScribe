@@ -1832,3 +1832,19 @@ it('v4 cancels both CPU workers and resumes without replaying their saved window
  expect(job.asrQueue).toBeUndefined();
  expect(fake.transcribe).toHaveBeenCalledOnce();
 });
+
+it('restores a stalled committed stream window into the countdown without losing transcript or retry budget',async()=>{
+ const {runner,store}=setup(),file=new File(['a'],'resume.wav');
+ const job=createJob(file,{model:'whisper-small',language:'ru',diarize:false});
+ const ledger=reserveOperation(reserveOperation(initialLedger(),'stream-window',1),'stream-window',1);
+ await store.save({...job,stage:'error',error:'Предыдущее окно не завершено.',nextWindow:1,duration:60,
+  segments:[{start:3,end:4,text:'saved'}],recoveryLedger:ledger},file);
+ await runner.init({autoResume:true});
+ expect(runner.snapshot()).toMatchObject({autoResumePending:true,queueCount:1});
+ expect(await store.get(job.id,false)).toMatchObject({stage:'interrupted',queueOrder:1});
+ runner.resumeRestoredQueue(job.id);
+ await vi.waitFor(()=>expect(runner.snapshot().jobs[0].stage).toBe('done'));
+ const saved=(await store.get(job.id,false))!;
+ expect(saved.segments[0].text).toBe('saved');
+ expect(saved.recoveryLedger).toMatchObject({totalRecoveries:1,operations:{'stream-window':{unit:1,attempts:2,done:true}}});
+});

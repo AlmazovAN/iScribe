@@ -363,3 +363,5 @@ WebGPU может выполнять часть операций INT8 на CPU. 
 Наличие окон в параллельной очереди само по себе не означает сбой. Статус восстановления появляется при повторной попытке, пропуске или ошибке очереди.
 
 - Auto stops on local CI failure. PR #134 failed Playwright at acceptance.spec.mjs line 376 on the WASM label. The desktop BAT loads the updater from remote main.
+
+- Unconfirmed windows still require a retry within the existing attempt limits. Reload respects a paused queue. Recovery on the original device and recording is unverified.
