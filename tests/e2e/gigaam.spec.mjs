@@ -4,6 +4,7 @@ test('GigaAM shares one selection with Whisper and uses five responsive tiles',a
  await page.goto('/tests/e2e/harness.html');
  const cards=page.locator('.models .model');
  await expect(cards).toHaveCount(5);
+ await expect(cards.last()).toHaveClass(/\bspeakers\b/);
  const radios=page.getByRole('radio');
  await expect(radios).toHaveCount(4);
  await expect(radios.nth(2)).toBeChecked();
