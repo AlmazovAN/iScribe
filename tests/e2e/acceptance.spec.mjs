@@ -3,7 +3,7 @@ import {open,readFile,rm,writeFile} from 'node:fs/promises';
 
 const HARNESS='/tests/e2e/harness.html';
 const row=page=>page.locator('.file-row');
-const small=page=>page.locator('.model-panel .model').nth(1);
+const small=page=>page.locator('.model-panel article.model').filter({has:page.getByRole('radio',{name:'Whisper Small',exact:true})});
 const diagnostics=page=>page.locator('.diagnostics-panel');
 const openLog=async page=>page.locator('footer .diagnostics-link').click();
 const enableLog=async page=>{
@@ -429,33 +429,30 @@ test('PIPE-12 restores a paused queue and high-priority order without automatic 
  expect((await snapshot(page)).every(j=>j.nextWindow===3&&j.segments.length===3&&j.queueOrder===undefined)).toBe(true);
 });
 
-test('Base replaces Tiny, downloads separately from Small and remains available after reload',async({page})=>{
- const base=page.locator('.model-panel article.model').filter({hasText:'Whisper Base'});
+test('Base and Tiny are hidden; Small remains selectable and cached after reload',async({page})=>{
  await expect(page.getByRole('radio',{name:'Whisper Tiny'})).toHaveCount(0);
+ await expect(page.getByRole('radio',{name:'Whisper Base'})).toHaveCount(0);
  await expect(page.getByRole('radio',{name:'GigaAM v4 RNN-T'})).toBeChecked();
- await base.getByRole('button',{name:'Скачать',exact:true}).click();
- await expect(base.locator('.download-status')).toContainText('Готово');
- await expect(page.getByRole('radio',{name:'Whisper Base'})).toBeChecked();
- await add(page,'base-60s.wav');
- await expect.poll(async()=>(await snapshot(page))[0]?.params?.model).toBe('whisper-base');
+ await loadFixture(page);
+ await expect(page.getByRole('radio',{name:'Whisper Small'})).toBeChecked();
+ await add(page,'small-60s.wav');
+ await expect.poll(async()=>(await snapshot(page))[0]?.params?.model).toBe('whisper-small');
  await page.reload();
- await expect(page.getByRole('radio',{name:'Whisper Base'})).toBeChecked();
- await expect(base.locator('.download-status')).toContainText('В кэше');
- await expect(small(page).locator('.download-status')).toContainText('Не в кэше');
+ await expect(page.getByRole('radio',{name:'Whisper Small'})).toBeChecked();
+ await expect(small(page).locator('.download-status')).toContainText('В кэше');
  const paths=await page.evaluate(async()=> (await (await caches.open('transformers-cache')).keys()).map(r=>new URL(r.url).pathname));
  expect(paths.length).toBeGreaterThan(0);
- expect(paths.every(p=>p.startsWith('/onnx-community/whisper-base/resolve/main/'))).toBe(true);
+ expect(paths.every(p=>p.startsWith('/onnx-community/whisper-small/resolve/main/'))).toBe(true);
 });
 
-test('Base radio waits for a busy tab then starts without a second click',async({page})=>{
+test('Small download waits for a busy tab then starts without a second click',async({page})=>{
  await page.evaluate(()=>new Promise(ready=>{
   void navigator.locks.request('iscribe-processing-v1',()=>new Promise(release=>{
    window.releaseTestLock=release;ready();
   }));
  }));
- const base=page.locator('article.model').filter({hasText:'Whisper Base'});
- await base.getByRole('radio').check();
- await expect(base).toContainText('Ожидание вкладки');
+ await small(page).getByRole('button',{name:'Скачать',exact:true}).click();
+ await expect(small(page)).toContainText('Ожидание вкладки');
  await page.evaluate(()=>window.releaseTestLock());
- await expect(base).toContainText('Готово');
+ await expect(small(page)).toContainText('Готово');
 });
