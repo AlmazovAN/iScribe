@@ -283,3 +283,11 @@ footer dialog{padding:0;max-width:410px}
 @media(max-width:355px){
  .active-windows{min-height:2lh}
 }
+
+/* Five compact tiles on desktop; retain responsive layout on narrow screens. */
+@media(min-width:1001px){
+ .model-panel .models{grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+ .model-panel .model{padding:10px}
+ .model-panel .model-name{font-size:12px}
+ .model-panel .ratings{gap:8px}
+}
