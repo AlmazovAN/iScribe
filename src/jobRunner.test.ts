@@ -1784,7 +1784,7 @@ it('GigaAM eco runs one GPU and one CPU lane, preserving ordered commits',async(
  expect(live.some(value=>value&&typeof value==='object'&&'wasm2' in value)).toBe(false);
 });
 
-it.each([true,false])('v4 runs two persistent WASM workers with optional WebGPU (%s), publishing in order',async gpu=>{
+it.each([['gigaam-v4-rnnt',true],['gigaam-v4-rnnt',false],['gigaam-multilingual-v2',false]] as const)('%s runs two persistent WASM workers with optional WebGPU (%s), publishing in order',async (model,gpu)=>{
  const {fake,store,decode}=setup(),cpuA=setup().fake,cpuB=setup().fake;
  Object.assign(fake,{gigaGpu:gpu,cached:vi.fn(async()=>true)});
  fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:gpu?'webgpu':'wasm'}});
@@ -1798,7 +1798,7 @@ it.each([true,false])('v4 runs two persistent WASM workers with optional WebGPU 
  cpuB.transcribe.mockResolvedValueOnce(segment(3));
  const live:unknown[]=[];
  runner.subscribe(()=>live.push(runner.snapshot().activeWindows));
- await runner.init();await runner.add([new File(['a'],'pool.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ await runner.init();await runner.add([new File(['a'],'pool.wav')],{model,language:'ru',diarize:false});
  const id=runner.snapshot().jobs[0].id;
  runner.enqueue(id);
  await vi.waitFor(async()=>expect((await store.get(id,false))?.asrQueue?.[3]?.result).toBeDefined(),{timeout:4000});
