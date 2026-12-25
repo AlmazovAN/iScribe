@@ -163,7 +163,7 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
   <main>
    <section className="intro"><p className="eyebrow">ИЗ ЗАПИСИ — В ТЕКСТ</p><h1>Лишнее уходит.<span> Нужное остаётся</span></h1><p>Добавьте записи. Получайте текст, время и спикеров — по мере готовности.</p></section>
    <section className="panel model-panel" aria-label="Модели и настройки"><div className="panel-heading"><h2>Модель распознавания</h2><div className="model-settings"><div className="setting-group"><span>Кластеризация:</span><div className="segmented-setting" role="group" aria-label="Кластеризация"><button type="button" aria-pressed={clustering==='js'} onClick={()=>setClustering('js')} title="Проверенная JavaScript-кластеризация">JS</button><button type="button" aria-pressed={clustering==='rust'} onClick={()=>setClustering('rust')} title="Экспериментальная Rust/WASM-кластеризация; при ошибке — JS">RUST</button></div></div><div className="setting-group"><span>Производительность:</span><div className="segmented-setting" role="group" aria-label="Производительность">{([{id:'eco',label:'Экономичная'},{id:'medium',label:'Средняя'},{id:'max',label:'Максимальная'}] as const).map(mode=><button type="button" key={mode.id} aria-pressed={performanceMode===mode.id} onClick={()=>runner.setPerformanceMode(mode.id)}>{mode.label}</button>)}</div></div><div className="setting-group"><span>Язык:</span><div className="segmented-setting" role="group" aria-label="Язык"><button type="button" aria-pressed={language==='ru'} onClick={()=>setLanguage('ru')}>RUS</button><button type="button" aria-pressed={language==='en'} onClick={()=>setLanguage('en')}>ENG</button></div></div></div></div>
-    <div className="models">{models.slice(0,2).map(renderModel)}
+    <div className="models">{models.map(renderModel)}
     <article className={'model speakers '+(diarize?'enabled':'')}><label className="model-name"><strong>Разделение говорящих</strong><span className="toggle">
      <input type="checkbox" role="switch" checked={diarize} onChange={e=>setDiarize(e.target.checked)} aria-label="Разделять говорящих"/>
      <span aria-hidden="true"/>
@@ -174,7 +174,6 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
       <button key={mode} type="button" aria-pressed={enhancement===mode} onClick={()=>setEnhancement(mode)}
        title={{off:'Без обработки',auto:'Мягкое подавление шума и гула',max:'Дополнительно выравнивать громкость и сглаживать щелчки'}[mode]}>{modes[mode]}</button>)}</div>
     </div><button className="secondary" disabled={state.speakerDownload!=='idle'||modelState.speakers.ready} onClick={()=>void runner.preloadSpeakers()}>{speakerButton}</button></article>
-    {models.slice(2).map(renderModel)}
     </div>
    </section>
    <section className="panel audio-panel"><div className="panel-heading"><h2>Аудиозаписи <span className="count">{state.jobs.length}</span></h2><div className="heading-actions">
