@@ -6,7 +6,6 @@ import {registerOfflineShell} from './offline';
 import {DiagnosticsPanel} from './DiagnosticsPanel';
 import {orderQueue,validQueueOrder,type QueuePriority} from './queueManager';
 import {JobRunner} from './jobRunner';
-import {performanceLabels} from './performance/profiles';
 import {GoogleDriveImport} from './GoogleDriveImport';
 import {mediaAccept} from './audio';
 import {JobRow} from './JobRow';
@@ -18,7 +17,6 @@ declare const __ISCRIBE_BUILD_SHA__:string;
 const buildRevision=typeof __ISCRIBE_BUILD_SHA__==='string'&&__ISCRIBE_BUILD_SHA__!=='unavailable'?__ISCRIBE_BUILD_SHA__.slice(0,7):'недоступен';
 declare const __ISCRIBE_NOTICES_URL__:string;
 const models=[
- {id:'whisper-base',name:'Whisper Base',description:'Короткие созвоны',speed:3,accuracy:1},
  {id:'whisper-small',name:'Whisper Small',description:'Повседневные совещания',speed:2,accuracy:2},
  {id:'whisper-large-v3',name:'Whisper Large v3',description:'Экспериментальная',speed:1,accuracy:3},
  {id:'gigaam-v4-rnnt',name:'GigaAM v4 RNN-T',description:'Повседневные совещания на русском языке',speed:3,accuracy:4},
@@ -139,7 +137,6 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
  const renderModel=(m:typeof models[number])=><article className={'model '+(selected===m.id?'selected':'')} key={m.id}>
      <label className="model-name"><input type="radio" name="model" checked={selected===m.id} onChange={()=>{
       selectModel(m.id);
-      if(m.id==='whisper-base'&&!modelBusy&&runner.manager.active!==m.id&&!modelState.cached[m.id])void runner.prepare(m.id);
      }}/><strong>{m.name}</strong></label>
      <span className="model-description">{m.description}</span>
      <div className="ratings"><Rating label="Скорость" value={m.speed}/><Rating label="Точность" value={m.accuracy}/></div>
@@ -179,16 +176,8 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
   <header><a className="brand" href="./"><span className="mark">iS</span>iScribe</a><span className="local"><i/>Обработка на вашем устройстве</span></header>
   <main>
    <section className="intro"><p className="eyebrow">ИЗ ЗАПИСИ — В ТЕКСТ</p><h1>Лишнее уходит.<span> Нужное остаётся</span></h1><p>Добавьте записи. Получайте текст, время и спикеров — по мере готовности.</p></section>
-   <section className="panel audio-panel"><div className="panel-heading"><h2>Аудиозаписи <span className="count">{state.jobs.length}</span></h2><div className="heading-actions">
-    {state.busy&&state.activeId===null&&<button type="button" className="trash-button" onClick={openCancel} aria-label="Отменить операцию" title="Отменить операцию"><span className="stop-icon" aria-hidden="true"/></button>} </div></div>
-    <div className={'drop '+(drag?'drag':'')} onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={e=>{e.preventDefault();setDrag(false);if(state.ready)add(e.dataTransfer.files)}}><span className="waveform" aria-hidden="true">{[...waveform,...waveform.slice().reverse()].map((height,index)=><i key={index} style={{height:height+'%'}}/>)}</span><div><h3>Перетащите аудио или видео сюда</h3><p>Или выберите файлы на компьютере</p></div><button className="secondary" disabled={!state.ready} onClick={()=>input.current?.click()}>Выбрать файлы</button><input ref={input} type="file" multiple accept={mediaAccept} aria-label="Выбрать аудиозаписи" onChange={e=>{if(e.target.files)add(e.target.files);e.target.value=''}}/></div>
-    <GoogleDriveImport ready={state.ready} allow={()=>selected!=='whisper-large-v3'||largeAllowed()} add={file=>importFiles([file])}/>
-    {!state.ready&&<p role="status">Восстанавливаем сохранённые задания…</p>}
-    <div className="file-list">{orderedJobs.map((job,index)=><JobRow canResume={resumableId===job.id} countdown={countdownId===job.id} rowNumber={index+1} key={job.id} job={job} active={state.activeId===job.id} activeWindows={state.activeId===job.id?state.activeWindows:undefined} speakerOverlap={state.activeId===job.id?state.speakerOverlap:undefined} onStart={start} onExport={download} onTrash={trash} queuePosition={queuePositions.get(job.id)} onPriority={changePriority} onEnhancement={changeEnhancement}/>)}</div>
-    {!state.jobs.length&&state.ready&&<p className="empty-list">Добавленные записи появятся здесь. До 1 ГБ. Разделение говорящих запускается параллельно с Whisper при наличии ресурсов.</p>}
-   </section>
    <section className="panel model-panel" aria-label="Модели и настройки"><div className="panel-heading"><h2>Модель распознавания</h2><div className="model-settings"><div className="setting-group"><span>Кластеризация:</span><div className="segmented-setting" role="group" aria-label="Кластеризация"><button type="button" aria-pressed={clustering==='js'} onClick={()=>setClustering('js')} title="Проверенная JavaScript-кластеризация">JS</button><button type="button" aria-pressed={clustering==='rust'} onClick={()=>setClustering('rust')} title="Экспериментальная Rust/WASM-кластеризация; при ошибке — JS">RUST</button></div></div><div className="setting-group"><span>Производительность:</span><div className="segmented-setting" role="group" aria-label="Производительность">{([{id:'eco',label:'Экономичная'},{id:'medium',label:'Средняя'},{id:'max',label:'Максимальная'}] as const).map(mode=><button type="button" key={mode.id} aria-pressed={performanceMode===mode.id} onClick={()=>runner.setPerformanceMode(mode.id)}>{mode.label}</button>)}</div></div><div className="setting-group"><span>Язык:</span><div className="segmented-setting" role="group" aria-label="Язык"><button type="button" aria-pressed={language==='ru'} onClick={()=>setLanguage('ru')}>RUS</button><button type="button" aria-pressed={language==='en'} onClick={()=>setLanguage('en')}>ENG</button></div></div></div></div>
-    <div className="models">{models.slice(0,3).map(renderModel)}
+    <div className="models">{models.slice(0,2).map(renderModel)}
     <article className={'model speakers '+(diarize?'enabled':'')}><label className="model-name"><strong>Разделение говорящих</strong><span className="toggle">
      <input type="checkbox" role="switch" checked={diarize} onChange={e=>setDiarize(e.target.checked)} aria-label="Разделять говорящих"/>
      <span aria-hidden="true"/>
@@ -199,9 +188,16 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
       <button key={mode} type="button" aria-pressed={enhancement===mode} onClick={()=>setEnhancement(mode)}
        title={{off:'Без обработки',auto:'Мягкое подавление шума и гула',max:'Дополнительно выравнивать громкость и сглаживать щелчки'}[mode]}>{modes[mode]}</button>)}</div>
     </div><button className="secondary" disabled={state.speakerDownload!=='idle'||modelState.speakers.ready} onClick={()=>void runner.preloadSpeakers()}>{speakerButton}</button></article>
-    {models.slice(3).map(renderModel)}
+    {models.slice(2).map(renderModel)}
     </div>
-     {state.busy&&<p className="next-settings">Модель, язык, спикеры и кластеризация применятся к следующим заданиям. Производительность — на границе следующего окна.{state.activeResourcePolicy&&<> Текущий режим: {performanceLabels[state.activeResourcePolicy.requested]}.{state.activeResourcePolicy.reasons.includes('recovery-cap')?' Ограничен после сбоя Worker/GPU.':''}{state.activeResourcePolicy.requested!==performanceMode?' Новый режим ожидает применения.':''}</>}</p>}
+   </section>
+   <section className="panel audio-panel"><div className="panel-heading"><h2>Аудиозаписи <span className="count">{state.jobs.length}</span></h2><div className="heading-actions">
+    {state.busy&&state.activeId===null&&<button type="button" className="trash-button" onClick={openCancel} aria-label="Отменить операцию" title="Отменить операцию"><span className="stop-icon" aria-hidden="true"/></button>} </div></div>
+    <div className={'drop '+(drag?'drag':'')} onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={e=>{e.preventDefault();setDrag(false);if(state.ready)add(e.dataTransfer.files)}}><span className="waveform" aria-hidden="true">{[...waveform,...waveform.slice().reverse()].map((height,index)=><i key={index} style={{height:height+'%'}}/>)}</span><div><h3>Перетащите аудио или видео сюда</h3><p>Или выберите файлы на компьютере</p></div><button className="secondary" disabled={!state.ready} onClick={()=>input.current?.click()}>Выбрать файлы</button><input ref={input} type="file" multiple accept={mediaAccept} aria-label="Выбрать аудиозаписи" onChange={e=>{if(e.target.files)add(e.target.files);e.target.value=''}}/></div>
+    <GoogleDriveImport ready={state.ready} allow={()=>selected!=='whisper-large-v3'||largeAllowed()} add={file=>importFiles([file])}/>
+    {!state.ready&&<p role="status">Восстанавливаем сохранённые задания…</p>}
+    <div className="file-list">{orderedJobs.map((job,index)=><JobRow canResume={resumableId===job.id} countdown={countdownId===job.id} rowNumber={index+1} key={job.id} job={job} active={state.activeId===job.id} activeWindows={state.activeId===job.id?state.activeWindows:undefined} speakerOverlap={state.activeId===job.id?state.speakerOverlap:undefined} onStart={start} onExport={download} onTrash={trash} queuePosition={queuePositions.get(job.id)} onPriority={changePriority} onEnhancement={changeEnhancement}/>)}</div>
+    {!state.jobs.length&&state.ready&&<p className="empty-list">Добавленные записи появятся здесь. До 1 ГБ. Разделение говорящих запускается параллельно с Whisper при наличии ресурсов.</p>}
    </section>
    {(error||state.notice)&&<p className="notice" role="alert">{error||state.notice}</p>}
    <div className="runtime-bar" role="status"><span className={'activity '+(state.busy?'working':'')}/><strong>{state.busy?(state.activeId?'Обработка записи':state.operation||'Подготовка модели'):'Готов к работе'}</strong></div>
