@@ -53,7 +53,7 @@ export const JobRow=memo(function JobRow({job,canResume,countdown,rowNumber,acti
  const totalTimeCodes=timeCodesComplete?savedTimeCodes
   :savedTimeCodes>0&&progress&&progress.seconds>0?Math.ceil(savedTimeCodes*progress.totalSeconds/progress.seconds):'—';
  const timeCodePercent=typeof totalTimeCodes==='number'&&totalTimeCodes>0?100*savedTimeCodes/totalTimeCodes:null;
- const showWindows=job.params.model==='gigaam-v4-rnnt';
+ const showWindows=job.params.model.startsWith('gigaam-');
  const devices=[activeWindows?.wasm&&'WASM '+activeWindows.wasm,activeWindows?.wasm2&&'WASM '+activeWindows.wasm2,
   activeWindows?.webgpu&&'WebGPU '+activeWindows.webgpu].filter(Boolean);
  const backend=job.backend==='webgpu'?'WebGPU':job.backend==='wasm'?'WASM':job.backend;
@@ -101,7 +101,7 @@ export const JobRow=memo(function JobRow({job,canResume,countdown,rowNumber,acti
   <div className="file-state">
    {(hasMeter||showWindows)&&<dl className="file-progress-metrics">
     <dt>{job.params.model.startsWith('gigaam-')?'GigaAM:':'Whisper:'}</dt><dd title="Непрерывная часть текста от начала записи">{progress?`${progress.completedWindows}/${progress.totalWindows} (${timeline(progress.seconds)})`:'—'} <span className="metric-percent">{percentText(progress?.percent??null)}</span></dd>
-    {showWindows&&<><dt>Окна:</dt><dd className="active-windows">{(active&&job.stage==='recognizing'&&devices.join(' '))||'—'}</dd></>}
+    {showWindows&&<><dt>Окна:</dt><dd className="active-windows">{(active&&job.stage==='recognizing'&&devices.join(' · '))||'—'}</dd></>}
     <dt>Time codes:</dt><dd title={timeCodesTitle}>{savedTimeCodes}/{totalTimeCodes} ({timeline(timeCodeEnd)}) <span className="metric-percent">{percentText(timeCodePercent)}</span></dd>
     <dt>Speakers:</dt><dd title="Число кластеров говорящих после завершения диаризации; до результата неизвестно. Время и процент во время работы — оценка по прогрессу стадий, не измеренная длительность обработанного аудио.">{speakerStatus??<>{speakerCount} ({speakerTime===null?'—':((job.stage==='speakers'||overlap?.state==='running')&&speakerPercent!==null&&speakerPercent>0&&speakerPercent<100?'≈ ':'')+timeline(speakerTime)}) <span className="metric-percent">{percentText(speakerPercent)}</span></>}</dd>
    </dl>}

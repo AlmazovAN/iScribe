@@ -98,7 +98,7 @@ it('keeps Whisper during recovery without window numbers',()=>{
 it('distinguishes active GigaAM windows from committed progress',()=>{
  const job={...createJob(new File(['a'],'meeting.wav'),{model:'gigaam-v4-rnnt',language:'ru',diarize:false}),stage:'recognizing' as const,duration:5959,size:150000000,nextWindow:48};
  const html=renderToStaticMarkup(<JobRow job={job} active activeWindows={{wasm:49,webgpu:50,wasm2:51}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
- expect(html).toContain('<dt>Окна:</dt><dd class="active-windows">WASM 49 WASM 51 WebGPU 50</dd>');
+ expect(html).toContain('<dt>Окна:</dt><dd class="active-windows">WASM 49 · WASM 51 · WebGPU 50</dd>');
  expect(html).not.toContain('file-backend');
  expect(html.indexOf('GigaAM:</dt>')).toBeLessThan(html.indexOf('Окна:</dt>'));
  expect(html.indexOf('Окна:</dt>')).toBeLessThan(html.indexOf('Time codes:</dt>'));
@@ -116,8 +116,27 @@ it('keeps the window line between dispatches and distinguishes normal work from 
  expect(render(2,1)).toContain('>ожидание · восстановление</dd>');
 });
 
-it.each(['waiting','queued','preparing','interrupted','error','speakers','done'] as const)('keeps GigaAM windows visible during %s',stage=>{
+it.each(['waiting','queued','preparing','interrupted','error','speakers','done','partial','cancelled'] as const)('keeps GigaAM windows visible during %s',stage=>{
  const job=createJob(new File(['a'],'meeting.wav'),{model:'gigaam-v4-rnnt',language:'ru',diarize:true});
  const html=renderToStaticMarkup(<JobRow job={{...job,stage}} active={false} activeWindows={{wasm:45}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
  expect(html).toContain('<dt>Окна:</dt><dd class="active-windows">—</dd>');
+});
+
+it('shows actual active windows for GigaAM Multilingual (not committed progress)',()=>{
+ const job={...createJob(new File(['a'],'meeting.wav'),{model:'gigaam-multilingual-v2',language:'ru',diarize:false}),stage:'recognizing' as const,duration:60,nextWindow:1};
+ const render=(activeWindows?:{wasm?:number;wasm2?:number;webgpu?:number},active=true)=>renderToStaticMarkup(<JobRow job={job} active={active} activeWindows={activeWindows} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
+ const running=render({wasm:2});
+ expect(running).toContain('<dt>Окна:</dt><dd class="active-windows">WASM 2</dd>');
+ expect(running.indexOf('GigaAM:</dt>')).toBeLessThan(running.indexOf('Окна:</dt>'));
+ expect(running.indexOf('Окна:</dt>')).toBeLessThan(running.indexOf('Time codes:</dt>'));
+ expect(render()).toContain('<dt>Окна:</dt><dd class="active-windows">—</dd>');
+ expect(render({wasm:2},false)).toContain('<dt>Окна:</dt><dd class="active-windows">—</dd>');
+});
+
+it.each(['waiting','queued','preparing','interrupted','error','speakers','done','partial','cancelled'] as const)('keeps Multilingual windows visible without stale activity during %s',stage=>{
+ const job=createJob(new File(['a'],'meeting.wav'),{model:'gigaam-multilingual-v2',language:'ru',diarize:true});
+ for(const active of [false,true]){
+  const html=renderToStaticMarkup(<JobRow job={{...job,stage}} active={active} activeWindows={{wasm:45}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
+  expect(html).toContain('<dt>Окна:</dt><dd class="active-windows">—</dd>');
+ }
 });

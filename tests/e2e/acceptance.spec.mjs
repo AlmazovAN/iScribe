@@ -377,7 +377,10 @@ test('FIFO rows move above waiting records, allow removal, and schedule speaker 
  await expect(file(records[2]).locator('.file-queue-status')).toContainText('Распознавание · ru ·');
  await expect(file(records[2]).locator('.file-backend')).toHaveCount(0);
  await expect(file(records[2]).locator('.file-progress-metrics dt')).toHaveText(['GigaAM:','Окна:','Time codes:','Speakers:']);
+ await expect(file(records[2]).locator('.active-windows')).toBeVisible();
  await expect(file(records[2]).locator('.active-windows')).toHaveText('WASM 2');
+ await expect(file(records[1]).locator('.active-windows')).toBeVisible();
+ await expect(file(records[1]).locator('.active-windows')).toHaveText('—');
  await expect(file(records[1]).locator('.file-queue-number')).toHaveText('2');
  await expect(file(records[1]).locator('.file-queue-status')).toContainText('Ожидание очереди');
  await expect(file(records[3]).locator('.file-queue-number')).toHaveText('3');
@@ -459,4 +462,23 @@ test('Small download waits for a busy tab then starts without a second click',as
  await expect(small(page)).toContainText('Ожидание вкладки');
  await page.evaluate(()=>window.releaseTestLock());
  await expect(small(page)).toContainText('Готово');
+});
+
+test('GigaAM Multilingual keeps real window activity and the row after completion',async({page})=>{
+ await page.getByRole('radio',{name:'GigaAM Multilingual v2',exact:true}).check();
+ await page.evaluate(()=>localStorage.setItem('iscribe-e2e:pauseAt','2'));
+ await add(page,'multilingual-60s.wav');
+ const metrics=row(page).locator('.file-progress-metrics');
+ const windows=row(page).locator('.active-windows');
+ await expect(metrics.locator('dt')).toHaveText(['GigaAM:','Окна:','Time codes:','Speakers:']);
+ await expect(windows).toBeVisible();
+ await expect(windows).toHaveText('WASM 2');
+ await row(page).getByRole('button',{name:/Убрать из очереди/}).click();
+ await page.getByRole('button',{name:'Отменить задачу'}).click();
+ await expect(windows).toHaveText('—');
+ await page.evaluate(()=>localStorage.removeItem('iscribe-e2e:pauseAt'));
+ await row(page).getByRole('button',{name:'Продолжить',exact:true}).click();
+ await expect(row(page)).toContainText('Распознано');
+ await expect(windows).toBeVisible();
+ await expect(windows).toHaveText('—');
 });

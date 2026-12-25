@@ -369,3 +369,6 @@ WebGPU может выполнять часть операций INT8 на CPU. 
 - The Auto plan is a snapshot. Later changes on GitHub can invalidate it. PR titles and commit subjects are console-only in the summary.
 
 - Auto can list package stages only when the release manifest and stage identities are verifiable. The plan is recalculated after each merge.
+
+## GIGAAM-WINDOWS-UI
+В исходном коммите `3f406328` строка была ограничена GigaAM v4 RNN-T; PR #134 временно отменён `7e3f8d0`, а PR #139 (`ba0d6173`) восстановил постоянный показ только для RNN-T. На текущем main JobRow совпадает с #139; последующее удаление строки для RNN-T не подтверждено. Кандидат распространяет индикацию на Multilingual v2. Реальное исчезновение на конкретной установленной сборке RNN-T требует проверки её SHA. Строка отражает только реально зарегистрированные окна, а не число запланированных воркеров.
