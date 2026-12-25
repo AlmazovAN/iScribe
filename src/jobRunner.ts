@@ -1180,7 +1180,7 @@ export class JobRunner{
   const streamed=!(audio instanceof Float32Array);
   const {windows,initial}=plan;
    this.manager.resourcePolicy=this.resources.policy();
-   const preferred=params.model==='gigaam-v4-rnnt'?undefined:this.backendPolicy.preferred(params.model,params.language,this.resources.selected,collectDeviceHints(),this.manager.targetWasmThreads??1);
+   const preferred=getModelCapabilities(params.model)?.family==='gigaam'?undefined:this.backendPolicy.preferred(params.model,params.language,this.resources.selected,collectDeviceHints(),this.manager.targetWasmThreads??1);
    if(this.manager.active!==params.model||(preferred!==undefined&&this.manager.capabilities?.active!==preferred)||this.manager.needsWasmThreadRefresh?.()){
     this.traceEvent(id,'model-start','model');await this.persist(id);
     const modelStarted=Date.now(),modelMeasured=benchmarkNow();
@@ -1589,7 +1589,7 @@ export class JobRunner{
     // Keep the working CPU session if weights cannot be reopened locally.
     const canReturn=retryGiga&&await this.manager.cached(params.model);
     this.check();
-    const retryOther=params.model!=='gigaam-v4-rnnt'&&recoverWebGpu&&!webGpuReturnTried;
+    const retryOther=getModelCapabilities(params.model)?.family!=='gigaam'&&recoverWebGpu&&!webGpuReturnTried;
     if(canReturn||(index+1<windows.length&&retryOther)){
      webGpuReturnTried=true;
      cpuWindows=0;
@@ -1679,7 +1679,7 @@ export class JobRunner{
   let gpuReady=pool?.lanes.includes('webgpu')??false;
   // A v4 initialization may already have returned a working WASM session.
   // Avoid a second full reload when lookahead and queue exit both need a backend.
-  const cpuOnly=params.model==='gigaam-v4-rnnt'&&this.manager.gigaGpu===false;
+  const cpuOnly=getModelCapabilities(params.model)?.family==='gigaam'&&(!getModelCapabilities(params.model)?.webgpu||this.manager.gigaGpu===false);
   let cpuReady=cpuOnly&&this.manager.capabilities?.active==='wasm';
   const createWasm=this.createRecoveryManager??(()=>new ModelManager());
   const totalWindows=windows.length;
@@ -1691,7 +1691,7 @@ export class JobRunner{
     this.check();
     this.traceEvent(id,'model-ready','model',{backend:traceBackend(prepared.backend),elapsedMs:benchmarkNow()-started,
      modelCacheBefore:prepared.cachedBefore,modelCacheAfter:prepared.cached,modelHttpRequests:prepared.httpRequests});
-    cpuReady=params.model==='gigaam-v4-rnnt'&&prepared.backend==='wasm';
+    cpuReady=getModelCapabilities(params.model)?.family==='gigaam'&&prepared.backend==='wasm';
     if(prepared.backend!=='webgpu')throw new Error('WebGPU не восстановлен.');
     gpuReady=true;
    }
