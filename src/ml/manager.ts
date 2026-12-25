@@ -1,4 +1,4 @@
-import {chooseGpu,type Choice} from '../performance/gpuChoice';
+import {chooseGpu,gpuPowerPreference,type Choice} from '../performance/gpuChoice';
 import {removeGigaFiles,gigaInfo,isGiga,type GigaId} from './giga';
 import {memoryEnabled,memoryMark,memoryWorkerCreated,memoryWorkerMessage} from '../performance/memoryProfiler';
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
@@ -291,7 +291,7 @@ export class ModelManager{
     const trialGpu=this.computeTrial&&supportsWhisperOptimizations(id)&&!this.encoderCapture&&required!=='wasm'&&(required==='webgpu'||typeof navigator!=='undefined'&&'gpu' in navigator);
     if(!this.computeDisabled&&!this.forceSingleWasmThread&&(this.encoderGpuOutput||this.encoderCapture||trialGpu))try{worker.postMessage?.({type:'iscribe:encoder-experiment',gpuOutput:this.encoderGpuOutput||trialGpu})}catch{/* Optional experiment; never combine both modes. */}
     if(this.gpuProfilingEnabled)try{worker.postMessage?.({type:'iscribe:gpu-profile-enable'})}catch{/* Optional telemetry. */}
-    if(required!=='wasm')try{worker.postMessage?.({type:'iscribe:gpu-power-preference',preference:this.gpuChoice?.high?'high-performance':'low-power'})}catch{/* Optional adapter hint. */}
+    if(required!=='wasm')try{worker.postMessage?.({type:'iscribe:gpu-power-preference',preference:gpuPowerPreference(this.gpuChoice?.high)})}catch{/* Optional adapter hint. */}
     worker.postMessage?.({type:'iscribe:wasm-threads',requested:targetThreads});
     return worker;
    });
