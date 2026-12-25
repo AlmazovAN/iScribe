@@ -16,13 +16,24 @@ export function gpuPowerPreference(high=false):GPUPowerPreference{
  return high?'high-performance':'low-power';
 }
 type Info=ReturnType<typeof describeGpu>;
-export type Choice={model:string,high:boolean,reason:string,standard?:Info,candidate?:Info,baseline?:Timing,result?:Timing,cached?:boolean};
+export type AdapterEvidence={physicalIdentity:'unconfirmed',comparison:'unknown'|'matching-reported-info'|'different-reported-info',gpuType:'unknown',lowPowerRequested:true,highPerformanceRequested:boolean};
+export function adapterEvidence(low?:Info,high?:Info,highRequested=false):AdapterEvidence{
+ const fields=(a:Info)=>[a.vendor,a.architecture,a.device,a.description].map(v=>v?.trim()||'');
+ let comparison:AdapterEvidence['comparison']='unknown';
+ if(low&&high){
+  const a=fields(low),b=fields(high);
+  if(a.some((v,i)=>v&&b[i]&&v!==b[i]))comparison='different-reported-info';
+  else if(a.some((v,i)=>v&&v===b[i]))comparison='matching-reported-info';
+ }
+ return {physicalIdentity:'unconfirmed',comparison,gpuType:'unknown',lowPowerRequested:true,highPerformanceRequested:highRequested};
+}
+export type Choice={model:string,high:boolean,reason:string,standard?:Info,candidate?:Info,baseline?:Timing,result?:Timing,cached?:boolean,evidence?:AdapterEvidence};
 export function faster(a:Timing,b:Timing){
  const keys=['matrix','fp32','parallel','copy'] as const;
  return keys.every(k=>Number.isFinite(a[k])&&Number.isFinite(b[k])&&a[k]>0&&b[k]>0&&b[k]<=1.1*a[k])
   &&keys.filter(k=>b[k]<0.85*a[k]).length>=3;
 }
-export async function chooseGpu(model:string,gpu:GPU|undefined,refresh=false):Promise<Choice>{
+export async function chooseGpu(model:string,gpu:GPU|undefined,refresh=false,compareHigh=true):Promise<Choice>{
  const choice:Choice={model,high:false,reason:'unavailable'};
  if(!gpu)return choice;
  const controller=new AbortController();
@@ -31,9 +42,14 @@ export async function chooseGpu(model:string,gpu:GPU|undefined,refresh=false):Pr
   const base=await gpu.requestAdapter({powerPreference:gpuPowerPreference()}).catch(()=>null);
   if(base)choice.standard=describeGpu(base);
   signal.throwIfAborted();
-  const high=await gpu.requestAdapter({powerPreference:gpuPowerPreference(true)});
-  if(!high)return choice;
+  choice.evidence=adapterEvidence(choice.standard);
+  if(!compareHigh)return {...choice,reason:base&&!choice.standard?.fallback?'low-power':'unavailable'};
+  choice.evidence=adapterEvidence(choice.standard,undefined,true);
+  const high=await gpu.requestAdapter({powerPreference:gpuPowerPreference(true)}).catch(()=>null);
+  signal.throwIfAborted();
+  if(!high)return {...choice,reason:base?'high-unavailable':'unavailable'};
   choice.candidate=describeGpu(high);
+  choice.evidence=adapterEvidence(choice.standard,choice.candidate,true);
   if(choice.candidate.fallback)return {...choice,reason:'software'};
   const key='iscribe.gpu.v1.'+model;
   const signature=JSON.stringify([navigator.userAgent,choice.standard,choice.candidate]);
