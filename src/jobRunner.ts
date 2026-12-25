@@ -48,7 +48,7 @@ import {VAD_CONTRACT,SILERO_BLOB,validateVadReport,type VadReport} from './ml/va
 import {buildSpeechWindows,validateSpeechPlan,SEGMENTATION_CONTRACT,type SpeechWindowPlan} from './speechSegmentation';
 import {inspectRawAsr,inspectOwnedAsr,addAsrQuality,AsrQualityError} from './ml/asrQuality';
 import {ALIGNMENT_CONTRACT,ALIGNMENT_MAX_SEGMENTS,alignmentInputs,alignmentMatches,alignmentSummary,alignmentExport,validateAlignmentReport,validateAlignmentCheckpoint,type AlignmentCheckpoint,type AlignmentReport} from './ml/forcedAlignment';
-import {executionProfile,boundaryPauseMs,observeResourcePause,observeWindowPolicy} from './performance/resourcePolicy';
+import {executionProfile,boundaryPauseMs,observeResourcePause,observeWindowPolicy,whisperAuxiliaryLimit} from './performance/resourcePolicy';
 import type {PerformanceMode,ResourcePolicy} from './performance/types';
 export type SpeakerOverlapProgress={state:'running'|'ready'|'fallback';percent:number|null;reason?:string};
 export type ActiveWindows={wasm?:number;wasm2?:number;webgpu?:number};
@@ -1204,7 +1204,8 @@ export class JobRunner{
    let webGpuReturnTried=false;
    const gigaGpu=params.model==='gigaam-v4-rnnt'&&this.manager.gigaGpu;
    let cpuWindows=0,retryInterval=1;
-   let allowPool=getModelCapabilities(params.model)?.parallelWasm===true&&Boolean(this.createRecoveryManager)&&typeof this.manager.gigaGpu==='boolean';
+   const whisperPool=getModelCapabilities(params.model)?.family==='whisper';
+   let allowPool=(whisperPool||getModelCapabilities(params.model)?.parallelWasm===true)&&Boolean(this.createRecoveryManager)&&(whisperPool||typeof this.manager.gigaGpu==='boolean');
 
    const decoderGuard=new DecoderStabilityGuard();
    let overlapGuard:SpeakerOverlapGuard|undefined;
@@ -1252,16 +1253,18 @@ export class JobRunner{
     this.bench(id,b=>({...b,resources:observeWindowPolicy(b.resources,policy)}));
     const mainBackend=this.manager.capabilities?.active??this.state.backend;
     const previous=this.job(id).recoveryLedger?.operations.asr;
+    const auxiliaryLimit=whisperPool?whisperAuxiliaryLimit(params.model,policy,collectDeviceHints(),mainBackend):mainBackend==='webgpu'?(policy.effective==='eco'?1:2):1;
     const poolReason:TraceEvent['poolReason']=!allowPool?'model-or-factory':
      !(policy.effective!=='eco'||(policy.requested==='eco'&&mainBackend==='webgpu'))?'mode':
-     windows.length-index<2?'remaining-windows':previous&&!previous.done?'recovery':
+     auxiliaryLimit===0?'mode':windows.length-index<2?'remaining-windows':previous&&!previous.done?'recovery':
      !(mainBackend==='webgpu'||!gigaGpu||retryInterval-cpuWindows>2)?'retry-interval':'allowed';
     this.traceEvent(id,'pool-admission','asr',{window:index+1,poolReason});
     if(poolReason==='allowed'){
      await pipeline?.dispose();pipeline=session?newPipeline():undefined;
      this.check();
      const limit=mainBackend==='wasm'&&gigaGpu?Math.min(windows.length,index+retryInterval-cpuWindows-1):windows.length;
-     const count=mainBackend==='webgpu'?Math.min(policy.effective==='eco'?1:2,limit-index-1):1;
+     const count=Math.min(auxiliaryLimit,limit-index-1);
+     if(whisperPool&&this.overlapManager){await this.stopSpeakerOverlap('параллельное распознавание Whisper');this.check();if(this.overlapRetirementFailed)throw new WorkerDisposalError()}
      const lanes:GigaLane[]=[mainBackend==='webgpu'?'webgpu':'wasm'];
      try{
       // Start one session at a time to bound simultaneous weight staging.
@@ -1274,7 +1277,7 @@ export class JobRunner{
         this.gigaWorkers.set(lane,auxiliary);
         this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'registered'});
         auxiliary.forceSingleWasmThread=true;
-        this.set({operation:'Подготовка GigaAM · CPU '+(lane==='wasm'?1:2)});
+        this.set({operation:'Подготовка '+(whisperPool?'Whisper':'GigaAM')+' · CPU '+(lane==='wasm'?1:2)});
         try{
          const prepared=await auxiliary.prepare(params.model,{wasmOnly:true});
          this.check();
@@ -1294,7 +1297,7 @@ export class JobRunner{
       if(lanes.length>1){
        const pool:GigaPool={lanes,end:limit,canStart:()=>{
         const current=this.resources.policy();
-        return current.effective!=='eco'||(current.requested==='eco'&&lanes.length===2&&lanes.includes('webgpu'));
+        return (!whisperPool||whisperAuxiliaryLimit(params.model,current,collectDeviceHints(),mainBackend)>=lanes.length-1)&&(current.effective!=='eco'||(current.requested==='eco'&&lanes.length===2&&lanes.includes('webgpu')));
        }};
        const cursor=await this.recoverGpuQueue(id,params,windows,audio,file,session,undefined,checkpoints,pool);
        if(mainBackend==='wasm')cpuWindows+=cursor-index;
@@ -1680,7 +1683,7 @@ export class JobRunner{
   // A v4 initialization may already have returned a working WASM session.
   // Avoid a second full reload when lookahead and queue exit both need a backend.
   const cpuOnly=getModelCapabilities(params.model)?.family==='gigaam'&&(!getModelCapabilities(params.model)?.webgpu||this.manager.gigaGpu===false);
-  let cpuReady=cpuOnly&&this.manager.capabilities?.active==='wasm';
+  let cpuReady=(cpuOnly||Boolean(pool&&!pool.lanes.includes('webgpu')))&&this.manager.capabilities?.active==='wasm';
   const createWasm=this.createRecoveryManager??(()=>new ModelManager());
   const totalWindows=windows.length;
   const ensureGpu=async()=>{
