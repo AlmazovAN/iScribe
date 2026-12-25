@@ -1881,3 +1881,18 @@ it('restores a stalled committed stream window into the countdown without losing
  expect(saved.segments[0].text).toBe('saved');
  expect(saved.recoveryLedger).toMatchObject({totalRecoveries:1,operations:{'stream-window':{unit:1,attempts:2,done:true}}});
 });
+
+it('PERF-04 multilingual eco does not start an auxiliary WASM worker',async()=>{
+ const {fake,store,decode}=setup(),cpu=setup().fake;
+ Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
+ decode.mockResolvedValue(new Float32Array(105*16000));
+ const createRecoveryManager=vi.fn(()=>cpu as unknown as ModelManager);
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,createRecoveryManager,decode,download:()=>{}});
+ await runner.init();runner.setPerformanceMode('eco');
+ await runner.add([new File(['a'],'multi-eco.wav')],{model:'gigaam-multilingual-v2',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);await finished(runner);
+ expect((await store.get(id,false))?.nextWindow).toBe(4);
+ expect(createRecoveryManager).not.toHaveBeenCalled();
+ expect(fake.recover).not.toHaveBeenCalled();
+});
