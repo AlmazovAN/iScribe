@@ -1096,6 +1096,39 @@ function Get-SafeLogExcerpt([string]$LocalLog) {
     return @{status='reconstructed';lines=$items.ToArray();read_lines=$read;omitted_lines=($read-$matched);truncated_matches=($matched-$items.Count)}
 }
 
+# Local convenience only: keep the existing diagnostic upload and CI unchanged.
+function Publish-LocalFailureReport([string]$LocalLog) {
+    try {
+        $excerpt=Get-SafeLogExcerpt $LocalLog
+        $failureEvents=@($script:DiagnosticEvents | Where-Object { $_.kind -eq 'failure' -or ($_.kind -eq 'command-end' -and $_.exit_code -ne 0) })
+        $summary=@('iScribe Update & Build - ошибка',('Этап: '+$script:StepName),('Ревизия: '+(Get-SafeSha $script:Revision)),('PR: '+$script:SelectedPR))
+        foreach ($event in ($failureEvents | Select-Object -Last 8)) {
+            $summary+=('Код: '+$event.code+'; exit: '+$event.exit_code)
+        }
+        foreach ($item in ($excerpt.lines | Select-Object -Last 25)) { $summary+=$item.message }
+        $summary+='Полный локальный журнал содержит необработанный вывод; проверьте его перед отправкой.'
+        $report=$summary -join [Environment]::NewLine
+        Write-Host $report -ForegroundColor Yellow
+        try {
+            Set-Clipboard -Value $report -ErrorAction Stop
+            Write-Host 'Краткая диагностика скопирована. Вставьте в чат Ctrl+V.' -ForegroundColor Green
+        } catch { Write-Warning 'Буфер обмена недоступен. Скопируйте диагностику из окна.' }
+    } catch { Write-Warning 'Не удалось подготовить краткую диагностику.' }
+    try {
+        $downloads=$null
+        $shellKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+        $folders=Get-ItemProperty -LiteralPath $shellKey -ErrorAction SilentlyContinue
+        if ($folders) { $downloads=$folders.'{374DE290-123F-4565-9164-39C4925E467B}' }
+        if ($downloads) { $downloads=[Environment]::ExpandEnvironmentVariables($downloads) }
+        else { $downloads=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Downloads' }
+        New-Item -ItemType Directory -Path $downloads -Force | Out-Null
+        $destination=Join-Path $downloads ('iScribe_Error_'+[IO.Path]::GetFileNameWithoutExtension($LocalLog)+'.txt')
+        Copy-Item -LiteralPath $LocalLog -Destination $destination -ErrorAction Stop
+        Write-Host "Полный журнал в Загрузках: $destination" -ForegroundColor Green
+        Write-Host 'Перед отправкой полного журнала проверьте наличие конфиденциальных данных.'
+    } catch { Write-Warning 'Не удалось скопировать журнал в Загрузки. Исходный журнал сохранён.' }
+}
+
 function Save-DiagnosticJournal([string]$LocalLog,[switch]$SelfTest) {
     $journalPath=[IO.Path]::ChangeExtension($LocalLog,'.diagnostic.json')
     try { $excerpt=Get-SafeLogExcerpt $LocalLog }
@@ -1454,6 +1487,7 @@ try {
             $local=Join-Path $LogRoot ('failure-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,6)+'.log')
             Move-Item -LiteralPath $FullLog -Destination $local
             Write-Host "Локальный журнал ошибки: $local" -ForegroundColor Yellow
+            Publish-LocalFailureReport $local
             try {
                 $journal=Save-DiagnosticJournal $local
                 Write-Host "Локальная диагностическая копия: $journal"
