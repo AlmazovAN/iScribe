@@ -226,11 +226,11 @@ export class ModelManager{
   try{
    this.sessionMax=max;
    this.gpuChoice=null;
-   if(max){
+   {
     const refresh=this.refreshGpu;this.refreshGpu=false;
-    if(required!=='wasm')this.onProgress('Сравнение графических адаптеров…',null);
+    if(max&&required!=='wasm')this.onProgress('Сравнение графических адаптеров…',null);
     const choice=required==='wasm'?{model:id,high:false,reason:'cpu'}:
-     await chooseGpu(id,globalThis.navigator?.gpu,refresh);
+     await chooseGpu(id,globalThis.navigator?.gpu,refresh,max);
     if(generation!==this.generation)throw new Error('Операция отменена.');
     this.gpuChoice=choice;
    }
