@@ -1733,7 +1733,7 @@ it.each([true,false])('GigaAM v4 retries only automatic CPU fallback at committe
  expect(job.trace?.filter(e=>e.code==='window-dispatch').map(e=>e.backend)).toEqual(['wasm','wasm','wasm',gpu?'webgpu':'wasm']);
 });
 
-it('GigaAM v4 eco returns after failed GPU lookahead without reloading the working fallback',async()=>{
+it('GigaAM v4 eco keeps the working CPU fallback after failed GPU lookahead when weights are not cached',async()=>{
  const {fake,store,decode}=setup(),wasm=setup().fake;
  Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>false)});
  const runner=new JobRunner({store,manager:fake as unknown as ModelManager,createRecoveryManager:()=>wasm as unknown as ModelManager,decode,download:()=>{}});
@@ -1748,7 +1748,10 @@ it('GigaAM v4 eco returns after failed GPU lookahead without reloading the worki
  expect(job.nextWindow).toBe(3);
  expect(fake.recover).toHaveBeenCalledOnce();
  expect(wasm.transcribe).toHaveBeenCalledOnce();
- expect(job.trace?.filter(e=>e.code==='window-dispatch').map(e=>[e.window,e.backend])).toEqual([[1,'webgpu'],[1,'wasm'],[2,'wasm'],[3,'webgpu']]);
+ expect(fake.prepare).toHaveBeenCalledOnce();
+ expect(fake.transcribe).toHaveBeenCalledTimes(3);
+ expect(job.asrComplete).toBe(true);
+ expect(job.trace?.filter(e=>e.code==='window-dispatch').map(e=>[e.window,e.backend])).toEqual([[1,'webgpu'],[1,'wasm'],[2,'wasm'],[3,'wasm']]);
 });
 
 it('GigaAM eco runs one GPU and one CPU lane, preserving ordered commits',async()=>{
