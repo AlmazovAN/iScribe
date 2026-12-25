@@ -541,3 +541,8 @@ JobRow проверяет расположение номеров окон, от
 - Update v7.7 | Test-CI06.ps1 | Mixed local/remote plan, control characters, empty queue and sequential integrations.
 
 - Update v7.9 | Test-CI06.ps1 | Main-only check, completed steps, mixed queue, two independent PRs and one verified package with two stages.
+
+## GIGAAM-WINDOWS-UI (candidate)
+- JobRow: порядок GigaAM → Окна → Time codes; реальные номера WASM/WASM2/WebGPU с разделителями, отсутствие №, пустое состояние при отсутствии активных окон, обе модели GigaAM во всех стадиях, без чужих или устаревших окон.
+- Playwright acceptance: видимость на активной и ожидающей записи RNN-T; Multilingual v2 — активное окно WASM, сброс при отмене, сохранение строки после завершения. Синтетическая запись и mock ML, не аппаратная приёмка.
+- Полная локальная проверка и реальная запись — обязательны перед приёмкой.

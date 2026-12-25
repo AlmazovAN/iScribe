@@ -418,3 +418,6 @@ GPU включён по умолчанию для энкодера v4. Деко�
 - Auto v7.7 previews local and GitHub main, eligible PRs and the ordered merge plan before CI. The plan refreshes after each integration.
 
 - Auto v7.9 shows the active, pending and completed steps of the local CI and HTML installation route. Routine Git output goes to the local log.
+
+## GIGAAM-WINDOWS-UI — постоянная индикация окон (candidate)
+Строка «Окна» отображается для обеих моделей GigaAM, включая Multilingual v2, между GigaAM и Time codes. Источник — существующие activeWindows; разделитель — ` · `, пустое состояние — `—`. CPU/GPU-конвейер не изменён. PR #139 сохранился в main, но ограничивал показ моделью RNN-T. Полная локальная приёмка и реальное устройство остаются обязательными.
