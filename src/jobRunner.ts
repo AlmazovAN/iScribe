@@ -1251,12 +1251,12 @@ export class JobRunner{
     this.bench(id,b=>({...b,resources:observeWindowPolicy(b.resources,policy)}));
     const mainBackend=this.manager.capabilities?.active??this.state.backend;
     const previous=this.job(id).recoveryLedger?.operations.asr;
-    if(allowPool&&policy.effective!=='eco'&&windows.length-index>=2&&(!previous||previous.done)&&
+    if(allowPool&&(policy.effective!=='eco'||(policy.requested==='eco'&&mainBackend==='webgpu'))&&windows.length-index>=2&&(!previous||previous.done)&&
      (mainBackend==='webgpu'||!gigaGpu||retryInterval-cpuWindows>2)){
      await pipeline?.dispose();pipeline=session?newPipeline():undefined;
      this.check();
      const limit=mainBackend==='wasm'&&gigaGpu?Math.min(windows.length,index+retryInterval-cpuWindows-1):windows.length;
-     const count=mainBackend==='webgpu'?Math.min(2,limit-index-1):1;
+     const count=mainBackend==='webgpu'?Math.min(policy.effective==='eco'?1:2,limit-index-1):1;
      const lanes:GigaLane[]=[mainBackend==='webgpu'?'webgpu':'wasm'];
      try{
       // Start one session at a time to bound simultaneous weight staging.
@@ -1283,7 +1283,10 @@ export class JobRunner{
       }
       this.check();
       if(lanes.length>1){
-       const pool:GigaPool={lanes,end:limit,canStart:()=>this.resources.policy().effective!=='eco'};
+       const pool:GigaPool={lanes,end:limit,canStart:()=>{
+        const current=this.resources.policy();
+        return current.effective!=='eco'||(current.requested==='eco'&&lanes.length===2&&lanes.includes('webgpu'));
+       }};
        const cursor=await this.recoverGpuQueue(id,params,windows,audio,file,session,undefined,checkpoints,pool);
        if(mainBackend==='wasm')cpuWindows+=cursor-index;
        index=cursor-1;
