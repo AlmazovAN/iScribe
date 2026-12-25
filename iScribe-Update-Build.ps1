@@ -1,5 +1,5 @@
-﻿# iScribe Update & Build v7.4 auto queue — guarded updater conflict resolution — Windows PowerShell 5.1 / PowerShell 7
-# Auto: preserve tracked local work, integrate local heads then open PRs and new remote heads.
+﻿# iScribe Update & Build v7.5 auto queue — guarded updater conflict resolution — Windows PowerShell 5.1 / PowerShell 7
+# Auto: preserve tracked local work, integrate local heads then open PRs without publishing orphan remote branches.
 # Only an updater-only conflict on a local candidate may select the local candidate's file.
 # Online remains an explicit command-line mode; ordinary BAT never selects it.
 # Local: test exact merge commit, then normal push; no Actions dispatch.
@@ -574,7 +574,14 @@ function Merge-AutoCandidate([string]$Head,[bool]$IsLocal) {
         Run 'git.exe' @('commit','--no-edit')
     }
 }
+function Get-AutoQueueReason($Pr) {
+    if ($Pr.head.repo.full_name -ne $Repository) { return 'fork' }
+    if ($Pr.base.ref -ne 'main') { return 'base != main' }
+    if (Test-AutoPRBlocked $Pr) { return 'draft / label' }
+    return 'ready'
+}
 function Invoke-AutoQueue {
+    $installed=$null
     Set-Location -LiteralPath $script:Root
     $base=Fetch-Main
     $script:DiagnosticRoute='Local'
@@ -595,18 +602,43 @@ function Invoke-AutoQueue {
         }
     }
     $untracked=Git-Text @('ls-files','--others','--exclude-standard')
-    if ($untracked) { Log 'Внимание: новые неотслеживаемые файлы не публикуются автоматически.' }
+    if ($untracked) { Log 'Внимание: новые неотслеживаемые файлы не публикуются автоматически. Для включения нового файла используйте git add -- путь.' }
     for ($iteration=0;$iteration -lt 200;$iteration++) {
         Set-Location -LiteralPath $script:Root
         Assert-CleanTracked
         Step '2. Поиск интеграционного PR'
+        $script:SelectedPR=0
         $base=Fetch-Main
         $script:BaseSha=$base
         Run 'git.exe' @('fetch','--prune','origin')
-        $all=@(Get-AutoPulls 'open' | Where-Object {$_.head.repo.full_name -eq $Repository})
-        $closed=@(Get-AutoPulls 'closed' | Where-Object {$_.base.ref -eq 'main' -and $_.head.repo.full_name -eq $Repository})
+        $open=@(Get-AutoPulls 'open')
+        Log ('Открытых PR: '+$open.Count+' | GitHub main: '+$base+' | Локальный main: '+(Git-Text @('rev-parse','refs/heads/main')))
+        foreach ($p in $open) {
+            Log ('PR #'+$p.number+' '+$p.head.ref+' -> '+$p.base.ref+' | '+(Get-AutoQueueReason $p))
+        }
+        $all=@($open | Where-Object {$_.head.repo.full_name -eq $Repository})
+        $closed=@()
+        $current=Git-Text @('branch','--show-current')
+        $ready=Git-Text @('for-each-ref','--format=%(objectname)','refs/iscribe/ready')
+        $localHeads=@(Get-LocalHeads $base | Where-Object {
+            $include=$_.Name -in @('main',$current) -or $_.Name -like 'codex/local-snapshot-*' -or $_.Sha -ceq $ready -or $_.Sha -in @($all | ForEach-Object {$_.head.sha})
+            if (!$include) { Log ('Вне очереди: '+$_.Name+' (неактивная локальная ветка без PR)') }
+            $include
+        })
+        if ($localHeads.Count) {
+            $closed=@(Get-AutoPulls 'closed' | Where-Object {$_.base.ref -eq 'main' -and $_.head.repo.full_name -eq $Repository})
+        }
         $items=@()
-        $localHeads=@(Get-LocalHeads $base | Where-Object {$_.Name -notlike 'iscribe-backup/*'})
+        $excluded=@($all | Where-Object {(Get-AutoQueueReason $_) -ne 'ready'})
+        $localHeads=@($localHeads | Where-Object {
+            $h=$_
+            $blocked=@($excluded | Where-Object {
+                $_.head.ref -eq $h.Name -or $_.head.sha -ceq $h.Sha -or
+                ((Capture 'git.exe' @('cat-file','-t',[string]$_.head.sha)).ExitCode -eq 0 -and (Test-Ancestor ([string]$_.head.sha) $h.Sha))
+            })
+            if ($blocked.Count) { Log ('Пропуск локальной ветки '+$h.Name+' из-за PR #'+$blocked[0].number) }
+            !$blocked.Count
+        })
         # A newer local snapshot includes the previous interrupted snapshot.
         # Integrate only the maximal local heads, rather than replaying parents.
         foreach ($h in $localHeads) {
@@ -623,27 +655,19 @@ function Invoke-AutoQueue {
             $items+= [pscustomobject]@{Sha=$h.Sha;Name=$h.Name;Priority=0;Date=[datetime]$date;PR=$prNumber;IsLocal=$true}
         }
         foreach ($p in $all) {
-            if ($p.base.ref -ne 'main') { continue }
-            Run 'git.exe' @('fetch','origin',('refs/heads/'+$p.head.ref))
+            if ((Get-AutoQueueReason $p) -ne 'ready') { continue }
+            Run 'git.exe' @('fetch','origin',('refs/pull/'+$p.number+'/head'))
             if ((Git-Text @('rev-parse','FETCH_HEAD')) -cne $p.head.sha) { throw 'PR head changed during fetch.' }
             if (!(Test-Ancestor $p.head.sha $base) -and $p.head.sha -notin @($items | ForEach-Object {$_.Sha})) {
                 $items+= [pscustomobject]@{Sha=[string]$p.head.sha;Name=[string]$p.head.ref;Priority=1;Date=[datetime]$p.created_at;PR=[int]$p.number;IsLocal=$false}
             }
         }
-        $refs=Git-Text @('for-each-ref',('--no-merged='+$base),'--format=%(objectname) %(refname:short)','refs/remotes/origin/')
-        foreach ($line in ($refs -split '\r?\n')) {
-            if ($line -match '^([0-9a-f]{40}) origin/(.+)$') {
-                $sha=$Matches[1];$name=$Matches[2]
-                if ($name -in @('HEAD','main') -or $name -like 'iscribe-backup/*' -or $sha -in @($items | ForEach-Object {$_.Sha})) { continue }
-                # Branches for stacked PRs are not promoted to main independently.
-                if (@($all | Where-Object {$_.head.ref -eq $name}).Count) { continue }
-                if (Test-AutoHistorical $sha $base $closed) { Log ('Пропуск исторической удалённой ветки: '+$name); continue }
-                $date=Git-Text @('show','-s','--format=%cI',$sha)
-                $items+= [pscustomobject]@{Sha=$sha;Name=$name;Priority=2;Date=[datetime]$date;PR=0;IsLocal=$false}
-            }
-        }
         if (!$items.Count) {
             $script:Revision=Sync-Main
+            if ($installed -ceq $script:Revision -and (Git-Text @('rev-parse','HEAD')) -ceq $installed) {
+                Log 'Очередь завершена. Проверенный HTML уже установлен для текущего main.'
+                return
+            }
             New-Worktree $script:Revision
             Run-LocalCI
             $source=Join-Path $script:Worktree 'dist/iScribe.html'
@@ -652,6 +676,7 @@ function Invoke-AutoQueue {
             return
         }
         $item=$items | Sort-Object Priority,Date,Sha | Select-Object -First 1
+        Log ('В очереди: '+$items.Count)
         $head=$item.Sha
         $script:PinnedSha=$head
         $script:SelectedPR=$item.PR
@@ -682,12 +707,13 @@ function Invoke-AutoQueue {
             $fresh=Get-PR $item.PR
             if ($fresh.state -ne 'open' -or (Test-AutoPRBlocked $fresh) -or $fresh.head.sha -cne $head -or $fresh.base.sha -cne $base -or $fresh.base.ref -ne 'main' -or $fresh.head.repo.full_name -ne $Repository) { throw 'PR changed during CI.' }
         } else {
-            if (!$item.IsLocal) {
-                Run 'git.exe' @('fetch','origin',('refs/heads/'+$item.Name))
-                if ((Git-Text @('rev-parse','FETCH_HEAD')) -cne $head) { throw 'Удалённая ветка изменилась во время CI.' }
-            }
+            if (!$item.IsLocal) { throw 'Для удалённой ветки требуется открытый PR.' }
             # Re-read open PRs before creating. POST must not use the GET helper.
-            $existing=@(Get-AutoPulls 'open' | Where-Object {$_.head.sha -ceq $head -and $_.base.ref -eq 'main' -and $_.head.repo.full_name -eq $Repository} | Sort-Object created_at,number)
+            $latest=@(Get-AutoPulls 'open' | Where-Object {$_.head.repo.full_name -eq $Repository})
+            foreach ($p in $latest) {
+                if ((Get-AutoQueueReason $p) -ne 'ready' -and ($p.head.sha -ceq $head -or $p.head.ref -eq $item.Name)) { throw ('PR #'+$p.number+' не готов к интеграции.') }
+            }
+            $existing=@($latest | Where-Object {$_.head.sha -ceq $head -and $_.base.ref -eq 'main' -and $_.head.repo.full_name -eq $Repository} | Sort-Object created_at,number)
             if ($existing.Count) { $pr=$existing[0] }
             else {
                 $branch='codex/auto-'+$head.Substring(0,16)
@@ -710,6 +736,11 @@ function Invoke-AutoQueue {
         Run 'git.exe' @('push','origin',($merge+':refs/heads/main'))
         $script:RemoteChanged=$true
         if ((Fetch-Main) -cne $merge) { throw 'Remote main differs from tested merge.' }
+        if (Test-Ancestor (Git-Text @('rev-parse','refs/heads/main')) $merge) {
+            Install-Html (Join-Path $script:Worktree 'dist/iScribe.html') $merge
+            $installed=$merge
+            $script:InstalledRevision=$merge
+        }
         Run 'git.exe' @('worktree','remove','--force',$script:Worktree)
         $script:WorktreeRegistered=$false
         $script:Worktree=$null
@@ -1092,7 +1123,7 @@ if ($Mode -in @('DiagnosticsSetup','DiagnosticsCheck')) {
 
 try {
     $LogWriter=[IO.StreamWriter]::new($FullLog,$false,[Text.UTF8Encoding]::new($false))
-    Write-Host 'iScribe Update & Build v7.4 | Обновление, проверка и сборка' -ForegroundColor Cyan
+    Write-Host 'iScribe Update & Build v7.5 | Обновление, проверка и сборка' -ForegroundColor Cyan
     Write-Host ("Запрошенный режим: $Mode. Auto всегда выполняет полный локальный CI.")
     Step '1. Подготовка и синхронизация исходного main'
     if ($Mode -eq 'MainOnly' -and ($PullRequest -gt 0 -or $IntegrationBranch -or $ExpectedHeadSha -or $Integrate)) { throw 'MainOnly не принимает параметры интеграции.' }
@@ -1247,7 +1278,9 @@ try {
     Write-Host ("ОШИБКА ЭТАПА: $StepName. Диагностика будет выведена отдельно.") -ForegroundColor Red
     if ($RemoteChanged) { Log 'ВНИМАНИЕ: удалённый main уже изменён. Автоматический откат Git запрещён. После исправления повторите синхронизацию/сборку.' }
     else { Log 'Скрипт не подтвердил изменение удалённого main. При сетевой ошибке проверьте его фактический SHA.' }
-    Log 'Предыдущий HTML не считается новым релизом.'
+    if ($SelectedPR) { Log ('Проверьте этап выше для PR #'+$SelectedPR+' https://github.com/'+$Repository+'/pull/'+$SelectedPR) }
+    if ($script:InstalledRevision) { Log ('Последняя установленная сборка: '+$script:InstalledRevision) }
+    else { Log 'Предыдущий HTML не считается новым релизом.' }
 } finally {
     if ($TempHtml -and (Test-Path -LiteralPath $TempHtml)) { Remove-Item -LiteralPath $TempHtml -Force -ErrorAction SilentlyContinue }
     if ($WorktreeRegistered -and $Root) {
