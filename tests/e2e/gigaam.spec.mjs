@@ -9,9 +9,7 @@ test('GigaAM shares one selection with Whisper and uses five responsive tiles',a
  await expect(radios.nth(2)).toBeChecked();
  for(const width of [1366,768,360]){
   await page.setViewportSize({width,height:900});
-  const [gpu,cpu]=await cards.nth(3).getByRole('group',{name:'Устройство GigaAM v4 RNN-T'}).getByRole('button').evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().toJSON()));
-  expect(cpu.y).toBe(gpu.y);
-  expect(cpu.x).toBeGreaterThanOrEqual(gpu.right);
+  await expect(page.getByRole('group',{name:'Устройство GigaAM v4 RNN-T'})).toHaveCount(0);
   const rects=await cards.evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().toJSON()));
   if(width>1000){
    for(const rect of rects)expect(rect.y).toBe(rects[0].y);
@@ -29,4 +27,15 @@ test('GigaAM shares one selection with Whisper and uses five responsive tiles',a
   await expect(page.locator('.models .selected')).toHaveCount(1);
   await expect(radios.nth(i)).toBeChecked();
  }
+});
+
+test('performance is the only user-facing compute control',async({page})=>{
+ await page.goto('/tests/e2e/harness.html');
+ const group=page.getByRole('group',{name:'Производительность'});
+ for(const name of ['Экономичная','Средняя','Максимальная']){
+  const button=group.getByRole('button',{name,exact:true});
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed','true');
+ }
+ await expect(page.getByRole('group',{name:'Устройство GigaAM v4 RNN-T'})).toHaveCount(0);
 });

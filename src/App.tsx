@@ -24,17 +24,17 @@ const models=[
 ] as const;
 const tabKey='iscribe:preferences:'+location.pathname;
 function readTabPreferences(){
- const defaults={model:'gigaam-v4-rnnt' as AsrModelId,logging:false,gpu:true};
+ const defaults={model:'gigaam-v4-rnnt' as AsrModelId,logging:false};
  try{
   // A new tab can inherit a copy of the opener's session storage.
   const navigation=performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming|undefined;
   if(navigation?.type!=='reload')return defaults;
   const saved=JSON.parse(sessionStorage.getItem(tabKey)??'null');
-  return {model:models.find(m=>m.id===saved?.model)?.id??defaults.model,logging:saved?.logging===true,gpu:saved?.gpu!==false};
+  return {model:models.find(m=>m.id===saved?.model)?.id??defaults.model,logging:saved?.logging===true};
  }catch{return defaults}
 }
-function saveTabPreferences(model:AsrModelId,logging:boolean,gpu:boolean){
- try{sessionStorage.setItem(tabKey,JSON.stringify({model,logging,gpu}))}catch{/* Storage may be blocked for local files. */}
+function saveTabPreferences(model:AsrModelId,logging:boolean){
+ try{sessionStorage.setItem(tabKey,JSON.stringify({model,logging}))}catch{/* Storage may be blocked for local files. */}
 }
 function Rating({label,value}:{label:'Скорость'|'Точность';value:number}){
  const title=label+' · '+value+' из 4';
@@ -52,16 +52,8 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
  const state=useSyncExternalStore(runner.subscribe,runner.snapshot,runner.snapshot);
  const [initial]=useState(readTabPreferences);
  const [selected,setSelected]=useState<AsrModelId>(initial.model);
- const [gpu,setGpu]=useState(initial.gpu);
- const changeGpu=(enabled:boolean)=>{
-  if(state.busy||gpu===enabled)return;
-  setGpu(enabled);
-  saveTabPreferences(selected,state.logging,enabled);
-  runner.manager.gigaGpu=enabled;
-  if(runner.manager.active==='gigaam-v4-rnnt')void runner.prepare('gigaam-v4-rnnt');
- };
  const selectModel=(id:AsrModelId)=>{
-  saveTabPreferences(id,state.ready?state.logging:initial.logging,gpu);
+  saveTabPreferences(id,state.ready?state.logging:initial.logging);
   setSelected(id);
  };
  const [language,setLanguage]=useState<'ru'|'en'>('ru');
@@ -80,8 +72,8 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
  const modelBusy=state.busy;
  useProtection(state.busy,state.activeId);
  useEffect(()=>{
-  runner.manager.gigaGpu=initial.gpu;
-  saveTabPreferences(initial.model,initial.logging,initial.gpu);
+  runner.manager.gigaGpu=true;
+  saveTabPreferences(initial.model,initial.logging);
   void runner.init({logging:initial.logging,autoResume:true});
   void registerOfflineShell();
  },[runner,initial]);
@@ -140,13 +132,7 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
      }}/><strong>{m.name}</strong></label>
      <span className="model-description">{m.description}</span>
      <div className="ratings"><Rating label="Скорость" value={m.speed}/><Rating label="Точность" value={m.accuracy}/></div>
-     {m.id==='gigaam-v4-rnnt'?<>
-      <div className="segmented-setting" style={{alignSelf:"flex-start",width:"max-content",maxWidth:"100%",marginBottom:8,gridColumn:"1 / -1"}} role="group" aria-label="Устройство GigaAM v4 RNN-T">
-       <button type="button" aria-pressed={gpu} disabled={modelBusy||!state.ready} onClick={()=>changeGpu(true)} title="WebGPU для энкодера, при недоступности — CPU">GPU</button>
-       <button type="button" aria-pressed={!gpu} disabled={modelBusy||!state.ready} onClick={()=>changeGpu(false)} title="Только CPU (WASM)">CPU</button>
-      </div>
-      {gpu&&runner.manager.active===m.id&&state.backend==='wasm'&&<small>Работает на CPU</small>}
-     </>:m.id==='gigaam-multilingual-v2'?<small>Экспериментальная · CPU</small>:null}
+     {m.id==='gigaam-v4-rnnt'?(runner.manager.active===m.id&&state.backend==='wasm'?<small>Работает на CPU</small>:null):m.id==='gigaam-multilingual-v2'?<small>Экспериментальная · CPU</small>:null}
      <WhisperDownloadStatus name={m.name} size={modelState.sizes[m.id]} cached={modelState.cached[m.id]} active={runner.manager.active===m.id} download={modelState.downloads[m.id]}/>
      {(m.id==='gigaam-v4-rnnt'||m.id==='gigaam-multilingual-v2')&&runner.manager.active===m.id&&modelState.cached[m.id]===false&&<small>Модель доступна до выгрузки. Для работы офлайн проверьте доступ к хранилищу и повторите загрузку.</small>}
      <div className="model-actions">
@@ -204,7 +190,7 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
    {runner.manager.gpuProfilingEnabled&&<p className="next-settings">Диагностический режим WebGPU включён. Замеры могут снижать скорость.</p>}
    <p className="privacy">Аудио и результаты сохраняются в этом браузере на вашем устройстве. Перезагрузка остановит вычисления; сохранённую работу можно продолжить. Не очищайте данные сайта до скачивания результатов.</p>
   </main>
-  <footer><strong>iScribe</strong><span>Локально. Под вашим контролем.</span><span className="release-id" title="Сборка не прошла аппаратную приёмку">Тестовая сборка · {buildRevision}</span><DiagnosticsPanel logging={state.logging} ready={state.ready} canDownload={runner.hasDiagnostics()} onToggle={enabled=>{saveTabPreferences(selected,enabled,gpu);void runner.setLogging(enabled)}} onLog={downloadDiagnostics}/><a href={__ISCRIBE_NOTICES_URL__} target="_blank" rel="noreferrer">Модели и лицензии</a></footer>
+  <footer><strong>iScribe</strong><span>Локально. Под вашим контролем.</span><span className="release-id" title="Сборка не прошла аппаратную приёмку">Тестовая сборка · {buildRevision}</span><DiagnosticsPanel logging={state.logging} ready={state.ready} canDownload={runner.hasDiagnostics()} onToggle={enabled=>{saveTabPreferences(selected,enabled);void runner.setLogging(enabled)}} onLog={downloadDiagnostics}/><a href={__ISCRIBE_NOTICES_URL__} target="_blank" rel="noreferrer">Модели и лицензии</a></footer>
   <dialog ref={cancelDialog} onCancel={()=>setCancelOpen(false)} onClose={()=>setCancelOpen(false)}><h2>{cancelTarget?'Убрать запись из очереди?':'Отменить текущую операцию?'}</h2><p>{cancelTarget?'Обработка остановится. Исходная запись и сохранённый текст останутся доступны.':'Текущая подготовка моделей будет остановлена.'}</p><div className="dialog-actions"><button className="start" autoFocus onClick={()=>setCancelOpen(false)}>Продолжить обработку</button><button className="cancel" onClick={()=>{if(runner.snapshot().activeId===cancelTarget)runner.cancel();else setError('Задача уже завершена. Следующая задача не отменена.');setCancelOpen(false)}}>Отменить задачу</button></div></dialog>
   <dialog ref={removeDialog} onCancel={()=>setRemoveId(null)} onClose={()=>setRemoveId(null)}><h2>Удалить запись и результаты?</h2><p>Исходное аудио и сохранённый текст этой записи будут удалены из браузера.</p><div className="dialog-actions"><button className="secondary" autoFocus onClick={()=>setRemoveId(null)}>Оставить</button><button className="cancel" onClick={()=>{if(removeId)void runner.remove(removeId).catch(e=>setError(e instanceof Error?e.message:'Не удалось удалить запись.'));setRemoveId(null)}}>Удалить</button></div></dialog>
  </div>
