@@ -1,3 +1,4 @@
+import {getModelCapabilities} from './performance/modelCapabilities';
 import type {GpuKernelSample} from './performance/gpuProfile';
 import {summarizeDecoderTrace} from './performance/decoderTrace';
 import {memoryReport} from './performance/memoryProfiler';
@@ -188,6 +189,7 @@ export function diagnosticReport(job:Job,includeMemory=true){
    asrComplete:job.asrComplete,
    backend:traceBackend(job.backend)
   },
+  modelCapabilities:getModelCapabilities(job.params.model),
   decoder:decoderReport(job.decoderIdentity),
   fullDecodeRecoveries:job.fullDecodeRecoveries??0,
   recoveryLedger:recoveryReport(job.recoveryLedger),
