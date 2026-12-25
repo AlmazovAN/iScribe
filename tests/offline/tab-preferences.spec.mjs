@@ -13,15 +13,15 @@ test('model and logging survive F5 only within the current standalone tab',async
   if(change)await toggle.setChecked(!logging);
   await tab.keyboard.press('Escape');
  };
- const device=(tab,name)=>tab.getByRole('group',{name:'Устройство GigaAM v4 RNN-T'}).getByRole('button',{name,exact:true});
  await page.goto(url);
- await expect(device(page,'GPU')).toHaveAttribute('aria-pressed','true');
- await device(page,'CPU').click();
+ await expect(page.getByRole('group',{name:'Устройство GigaAM v4 RNN-T'})).toHaveCount(0);
+ await page.evaluate(()=>{const key='iscribe:preferences:'+location.pathname;const saved=JSON.parse(sessionStorage.getItem(key)??'{}');sessionStorage.setItem(key,JSON.stringify({...saved,gpu:false}));});
+ await page.reload();
+ expect(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('iscribe:preferences:'+location.pathname)).gpu)).toBeUndefined();
  await check(page,'GigaAM v4 RNN-T',false,true);
  await page.getByRole('radio',{name:'Whisper Small'}).check();
  await page.reload();
  await check(page,'Whisper Small',true,true);
- await expect(device(page,'CPU')).toHaveAttribute('aria-pressed','true');
  await page.getByRole('radio',{name:'GigaAM Multilingual v2'}).check();
  await page.reload();
  await check(page,'GigaAM Multilingual v2',false,true);
@@ -30,6 +30,6 @@ test('model and logging survive F5 only within the current standalone tab',async
  await page.close();
  const reopened=await context.newPage();
  await reopened.goto(url);
- await expect(device(reopened,'GPU')).toHaveAttribute('aria-pressed','true');
+ await expect(reopened.getByRole('group',{name:'Устройство GigaAM v4 RNN-T'})).toHaveCount(0);
  await check(reopened,'GigaAM v4 RNN-T',false);
 });
