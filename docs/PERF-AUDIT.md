@@ -1,0 +1,17 @@
+# PERF audit and implementation status
+
+## Confirmed baseline
+- Five ASR IDs: whisper-base, whisper-small, whisper-large-v3, gigaam-v4-rnnt, gigaam-multilingual-v2.
+- Existing GigaAM pool admission was restricted to v4 RNN-T. Auxiliary CPU sessions are initialized sequentially, with cache and recovery guards.
+- Multilingual currently uses WASM; GigaAM runtime configures one WASM thread. A thread is not a worker.
+- executionProfile maps medium to max; recovery caps reduce effective profile.
+- WebGPU adapter preference is not proof of physical GPU identity or simultaneous iGPU/dGPU execution.
+- Diagnostic export already has structured bounded events and resource observations.
+
+## PERF-03 progress
+Central model capability registry, diagnostic export and pool admission lookup added. Existing execution semantics retained. Registry describes current implementation, not theoretical model support.
+
+## Remaining
+Separate requested mode/device intent from effective execution profile without reducing medium CPU throughput; centralize backend admission; record requested/allowed/initialized/active workers and restriction reasons, actual threads and adapter evidence. Do not infer unknown observations. Preserve checkpoint/recovery and privacy.
+PERF-04 GigaAM, PERF-05 Whisper, PERF-06 GPU, PERF-07 adaptive budgets, PERF-08 acceptance.
+Tests authored for registry; local CI not run. No Actions dispatch. No direct merge to main.
