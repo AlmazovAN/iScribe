@@ -6,7 +6,7 @@ import {gigaFiles} from '../../src/ml/gigaFiles.ts';
 test('clear only the selected model, including partial files',async({page})=>{
  await page.goto(pathToFileURL(resolve('dist/iScribe.html')).href);
  const broom=name=>page.getByRole('button',{name:'Очистить кэш '+name,exact:true});
- await expect(page.locator('.clear-model')).toHaveCount(5);
+ await expect(page.locator('.clear-model')).toHaveCount(4);
  await expect(broom('Whisper Small')).toBeDisabled();
  await page.evaluate(async models=>{
   const cache=await caches.open('transformers-cache');
@@ -43,7 +43,8 @@ test('clear only the selected model, including partial files',async({page})=>{
   await expect(broom(name)).toBeDisabled();
  }
  await page.reload();
- await expect(broom('Whisper Base')).toBeEnabled();
+ await expect(broom('Whisper Base')).toHaveCount(0);
+ expect(await page.evaluate(async()=> (await (await caches.open('transformers-cache')).keys()).some(r=>r.url.includes('/whisper-base/')))).toBe(true);
  await expect(broom('Whisper Small')).toBeDisabled();
  expect(await page.evaluate(()=>new Promise(resolve=>{
   const req=indexedDB.open('iscribe-gigaam-1');
