@@ -373,7 +373,7 @@ test('FIFO rows move above waiting records, allow removal, and schedule speaker 
  await expect(file(records[2]).locator('.file-queue-status')).toContainText('Распознавание · ru ·');
  await expect(file(records[2]).locator('.file-backend')).toHaveCount(0);
  await expect(file(records[2]).locator('.file-progress-metrics dt')).toHaveText(['GigaAM:','Окна:','Time codes:','Speakers:']);
- await expect(file(records[2]).locator('.active-windows')).toHaveText('WASM 2');
+ await expect(file(records[2]).locator('.active-windows')).toHaveText('WASM №2');
  await expect(file(records[1]).locator('.file-queue-number')).toHaveText('2');
  await expect(file(records[1]).locator('.file-queue-status')).toContainText('Ожидание очереди');
  await expect(file(records[3]).locator('.file-queue-number')).toHaveText('3');
