@@ -728,7 +728,7 @@ function Get-VerifiedInstalledRevision {
         $html=Join-Path $script:Root 'dist/iScribe.html'
         if (!(Test-Path -LiteralPath $stamp -PathType Leaf) -or !(Test-Path -LiteralPath $html -PathType Leaf)) { return $null }
         $record=Get-Content -LiteralPath $stamp -Raw | ConvertFrom-Json
-) { return $null }
+        if ($record.schema -ne 1 -or $record.revision -cnotmatch '^[0-9a-f]{40}$') { return $null }
         if ($record.hash -cne (Get-FileHash -LiteralPath $html -Algorithm SHA256).Hash) { return $null }
         return [string]$record.revision
     } catch { return $null }
