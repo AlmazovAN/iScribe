@@ -21,8 +21,8 @@ const models=[
  {id:'whisper-base',name:'Whisper Base',description:'Короткие созвоны',speed:3,accuracy:1},
  {id:'whisper-small',name:'Whisper Small',description:'Повседневные совещания',speed:2,accuracy:2},
  {id:'whisper-large-v3',name:'Whisper Large v3',description:'Экспериментальная',speed:1,accuracy:3},
- {id:'gigaam-v4-rnnt',name:'GigaAM v4 RNN-T',description:'Повседневные совещания на русском языке',speed:2,accuracy:3},
- {id:'gigaam-multilingual-v2',name:'GigaAM Multilingual v2',description:'Совещания на разных языках',speed:3,accuracy:4}
+ {id:'gigaam-v4-rnnt',name:'GigaAM v4 RNN-T',description:'Повседневные совещания на русском языке',speed:3,accuracy:4},
+ {id:'gigaam-multilingual-v2',name:'GigaAM Multilingual v2',description:'Совещания на разных языках',speed:2,accuracy:4}
 ] as const;
 const tabKey='iscribe:preferences:'+location.pathname;
 function readTabPreferences(){
@@ -144,7 +144,7 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
      <span className="model-description">{m.description}</span>
      <div className="ratings"><Rating label="Скорость" value={m.speed}/><Rating label="Точность" value={m.accuracy}/></div>
      {m.id==='gigaam-v4-rnnt'?<>
-      <div className="segmented-setting" role="group" aria-label="Устройство GigaAM v4 RNN-T">
+      <div className="segmented-setting" style={{alignSelf:"flex-start",width:"max-content",maxWidth:"100%",marginBottom:8,gridColumn:"1 / -1"}} role="group" aria-label="Устройство GigaAM v4 RNN-T">
        <button type="button" aria-pressed={gpu} disabled={modelBusy||!state.ready} onClick={()=>changeGpu(true)} title="WebGPU для энкодера, при недоступности — CPU">GPU</button>
        <button type="button" aria-pressed={!gpu} disabled={modelBusy||!state.ready} onClick={()=>changeGpu(false)} title="Только CPU (WASM)">CPU</button>
       </div>
