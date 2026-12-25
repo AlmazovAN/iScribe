@@ -37,7 +37,7 @@ if ($errors.Count -ne 0) {
 }
 Write-Host 'PASS PowerShell parser'
 $script:Pass++
-$wanted=@('Assert-AutoPR','Get-AutoQueueReason','Test-AutoPRBlocked','Invoke-AutoQueue','Get-LocalHeads','Get-QueuedHead','Select-LocalRelease','Get-PrimaryCheckout','Publish-LocalCandidate','Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
+$wanted=@('Format-SyncText','Format-SyncCommit','Show-SyncPlan','Assert-AutoPR','Get-AutoQueueReason','Test-AutoPRBlocked','Invoke-AutoQueue','Get-LocalHeads','Get-QueuedHead','Select-LocalRelease','Get-PrimaryCheckout','Publish-LocalCandidate','Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
 # Load only named top-level function definitions, never the main script.
 foreach ($name in $wanted) {
     $nodes=@($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name })
@@ -487,6 +487,24 @@ Check 'Auto accepts a stale ancestor only with matching live main and PR refs' {
     Throws { Assert-AutoPR $pr $tip $main } 'PR head changed'
     $response="$main`trefs/heads/main"
     Throws { Assert-AutoPR $pr $tip $main } 'PR head changed'
+}
+Check 'Sync summary handles mixed sources and excludes duplicate PR steps' {
+    function Git-Text($argv) {
+        if ($argv[0] -eq 'rev-list') { return "2`t3" }
+        return "2026-12-25T10:00:00+03:00`tTitle`nsecond"
+    }
+    $local='a'*40
+    $base='b'*40
+    $pr=@{number=139;title='Change';head=@{ref='feature';repo=@{full_name=$Repository}};base=@{ref='main'};labels=@()}
+    $queue=@(@{IsLocal=$true;Name='work';Sha=$local;PR=0},@{IsLocal=$false;Name='feature';Sha=$base;PR=139})
+    $lines=Show-SyncPlan $local $base $queue @($pr) 6>&1 | Out-String
+    Equal ($lines.Contains('Title second')) $true
+    Equal ($lines.Contains('2. GitHub')) $true
+    Equal ($lines.Contains('-> main')) $true
+    Equal ([regex]::Matches($lines,'139').Count) 3
+    $empty=Show-SyncPlan $base $base @() @() 6>&1 | Out-String
+    Equal ($empty.Contains('-> main')) $false
+    Equal (Format-SyncText ("one"+[char]27+"two")) 'one two'
 }
 Check 'Auto installs each tested merge once and drains two PRs' {
     $script:Root=(Get-Location).Path

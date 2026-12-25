@@ -1,4 +1,4 @@
-﻿# iScribe Update & Build v7.6 auto queue — guarded updater conflict resolution — Windows PowerShell 5.1 / PowerShell 7
+﻿# iScribe Update & Build v7.7 auto queue — guarded updater conflict resolution — Windows PowerShell 5.1 / PowerShell 7
 # Auto: preserve tracked local work, integrate local heads then open PRs without publishing orphan remote branches.
 # Only an updater-only conflict on a local candidate may select the local candidate's file.
 # Online remains an explicit command-line mode; ordinary BAT never selects it.
@@ -173,8 +173,12 @@ function Invoke-GhApiOnce([string[]]$CliArgs) {
     $prior=$ErrorActionPreference
     try {
         $ErrorActionPreference='Continue'
-        $output=& gh.exe @CliArgs 2> $errFile
-        $code=$LASTEXITCODE
+        $encoding=[Console]::OutputEncoding
+        try {
+            [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+            $output=& gh.exe @CliArgs 2> $errFile
+            $code=$LASTEXITCODE
+        } finally { [Console]::OutputEncoding=$encoding }
         $err=''
         if (Test-Path -LiteralPath $errFile -PathType Leaf) { $err=[IO.File]::ReadAllText($errFile) }
         $kind='success'
@@ -599,6 +603,70 @@ function Assert-AutoPR($Pr,[string]$Head,[string]$Base) {
         Log ('PR #'+$Pr.number+': API указывает старую базу '+$Pr.base.sha+'. Git подтвердил проверенный main '+$Base)
     }
 }
+function Format-SyncText([string]$Value) {
+    $line=($Value -replace '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]',' ').Trim()
+    if ($line.Length -gt 140) { return $line.Substring(0,137)+'...' }
+    return $line
+}
+function Format-SyncCommit([string]$Sha) {
+    $short=$Sha.Substring(0,8)
+    try {
+        $info=Git-Text @('show','-s','--no-show-signature',('--encoding='+[Console]::OutputEncoding.WebName),'--format=%cI%x09%s',$Sha)
+        $date,$subject=$info -split "`t",2
+        if ($subject -match "^Merge commit '[0-9a-f]{40}' into HEAD$") {
+            $merged=Git-Text @('show','-s','--no-show-signature',('--encoding='+[Console]::OutputEncoding.WebName),'--format=%s',($Sha+'^2'))
+            $subject='Слияние: '+$merged
+        }
+        $local=[datetimeoffset]::Parse($date).ToLocalTime().ToString('dd.MM.yyyy HH:mm:ss')
+        return ($short+'  '+$local+'  «'+(Format-SyncText $subject)+'»')
+    } catch { return $short }
+}
+function Show-SyncPlan([string]$Local,[string]$Base,[object[]]$Queue,[object[]]$Open) {
+    # Human-readable subjects stay on the console, outside diagnostic journals.
+    Write-Host 'Сравнение версий main (время компьютера)' -ForegroundColor Cyan
+    Write-Host ('  На компьютере: '+(Format-SyncCommit $Local))
+    if ($Local -ceq $Base) {
+        Write-Host ('  На GitHub:     '+$Base.Substring(0,8)+'  — обе ветки main совпадают.')
+    } else {
+        Write-Host ('  На GitHub:     '+(Format-SyncCommit $Base))
+        $counts=Git-Text @('rev-list','--left-right','--count',($Local+'...'+$Base))
+        $ahead,$behind=$counts -split '\s+'
+        Write-Host ("  Коммитов только в локальном main: $ahead. Только в main на GitHub: $behind.")
+        foreach ($side in @('local','online')) {
+            if ($side -eq 'local') { $range=$Base+'..'+$Local; $count=$ahead; $name='на компьютере' }
+            else { $range=$Local+'..'+$Base; $count=$behind; $name='на GitHub' }
+            if ([int]$count -eq 0) { continue }
+            Write-Host ('  Последние коммиты только '+$name+' (до пяти):')
+            $hashes=Git-Text @('rev-list','--max-count=5',$range)
+            foreach ($hash in ($hashes -split '\r?\n')) {
+                if ($hash -cmatch '^[0-9a-f]{40}$') { Write-Host ('    '+(Format-SyncCommit $hash)) }
+            }
+        }
+        if ($ahead -eq '0') { Write-Host '  Изменения из main на GitHub будут получены при синхронизации.' }
+    }
+    Write-Host ('Открытых PR на GitHub: '+$Open.Count)
+    foreach ($pr in $Open) {
+        $reason=switch (Get-AutoQueueReason $pr) {
+            'ready' { 'допущен к проверке' }
+            'fork' { 'пропуск: другой репозиторий' }
+            'base != main' { 'пропуск: цель не main' }
+            default { 'пропуск: черновик или блокирующая метка' }
+        }
+        Write-Host ('  PR №'+$pr.number+' «'+(Format-SyncText $pr.title)+'»  '+$pr.head.ref+' -> '+$pr.base.ref+' | '+$reason)
+    }
+    if (!$Queue.Count) { Write-Host 'Нет новых доработок для слияния. Сверяем main и сборку.'; return }
+    Write-Host 'План слияния после локальных проверок' -ForegroundColor Cyan
+    Write-Host 'Сначала локальные ветки по дате коммита, затем остальные PR по дате создания. После каждого слияния план обновляется.'
+    $path=@()
+    foreach ($entry in $Queue) {
+        $source=if ($entry.IsLocal) { 'Компьютер' } else { 'GitHub' }
+        $label=if ($entry.PR) { 'PR №'+$entry.PR } else { 'Коммит '+$entry.Sha.Substring(0,8)+' (PR после проверки)' }
+        $path+=$label
+        Write-Host ('  '+$path.Count+'. '+$source+' | '+$label+' | '+$entry.Name)
+        Write-Host ('     Последний коммит: '+(Format-SyncCommit $entry.Sha))
+    }
+    Write-Host ('Путь: '+($path -join ' -> ')+' -> main') -ForegroundColor Green
+}
 function Invoke-AutoQueue {
     $installed=$null
     Set-Location -LiteralPath $script:Root
@@ -625,16 +693,12 @@ function Invoke-AutoQueue {
     for ($iteration=0;$iteration -lt 200;$iteration++) {
         Set-Location -LiteralPath $script:Root
         Assert-CleanTracked
-        Step '2. Поиск интеграционного PR'
+        Log 'Сверяем ветки и заявки на слияние с GitHub...'
         $script:SelectedPR=0
         $base=Fetch-Main
         $script:BaseSha=$base
         Run 'git.exe' @('fetch','--prune','origin')
         $open=@(Get-AutoPulls 'open')
-        Log ('Открытых PR: '+$open.Count+' | GitHub main: '+$base+' | Локальный main: '+(Git-Text @('rev-parse','refs/heads/main')))
-        foreach ($p in $open) {
-            Log ('PR #'+$p.number+' '+$p.head.ref+' -> '+$p.base.ref+' | '+(Get-AutoQueueReason $p))
-        }
         $all=@($open | Where-Object {$_.head.repo.full_name -eq $Repository})
         $closed=@()
         $current=Git-Text @('branch','--show-current')
@@ -681,6 +745,10 @@ function Invoke-AutoQueue {
                 $items+= [pscustomobject]@{Sha=[string]$p.head.sha;Name=[string]$p.head.ref;Priority=1;Date=[datetime]$p.created_at;PR=[int]$p.number;IsLocal=$false}
             }
         }
+        $plan=@($items | Sort-Object Priority,Date,Sha)
+        try { Show-SyncPlan (Git-Text @('rev-parse','refs/heads/main')) $base $plan $open }
+        catch { Log 'Подробная сводка недоступна. Проверки Git и GitHub продолжатся.' }
+        Step '2. Поиск интеграционного PR'
         if (!$items.Count) {
             $script:Revision=Sync-Main
             if ($installed -ceq $script:Revision -and (Git-Text @('rev-parse','HEAD')) -ceq $installed) {
@@ -694,7 +762,7 @@ function Invoke-AutoQueue {
             Install-Html $source $script:Revision
             return
         }
-        $item=$items | Sort-Object Priority,Date,Sha | Select-Object -First 1
+        $item=$plan[0]
         Log ('В очереди: '+$items.Count)
         $head=$item.Sha
         $script:PinnedSha=$head
@@ -1142,7 +1210,7 @@ if ($Mode -in @('DiagnosticsSetup','DiagnosticsCheck')) {
 
 try {
     $LogWriter=[IO.StreamWriter]::new($FullLog,$false,[Text.UTF8Encoding]::new($false))
-    Write-Host 'iScribe Update & Build v7.6 | Обновление, проверка и сборка' -ForegroundColor Cyan
+    Write-Host 'iScribe Update & Build v7.7 | Обновление, проверка и сборка' -ForegroundColor Cyan
     Write-Host ("Запрошенный режим: $Mode. Auto всегда выполняет полный локальный CI.")
     Step '1. Подготовка и синхронизация исходного main'
     if ($Mode -eq 'MainOnly' -and ($PullRequest -gt 0 -or $IntegrationBranch -or $ExpectedHeadSha -or $Integrate)) { throw 'MainOnly не принимает параметры интеграции.' }
@@ -1151,8 +1219,14 @@ try {
     Remove-Item Env:VITE_GPU_PROFILE -ErrorAction SilentlyContinue
     $Root=Get-PrimaryCheckout (Resolve-Project)
     Set-Location -LiteralPath $Root
-    Log "Репозиторий: $Root"
-    Log ('Постоянный HTML: '+(Join-Path $Root 'dist/iScribe.html'))
+    Log "Репозиторий на компьютере: $Root"
+    Log ('Постоянный HTML на компьютере: '+(Join-Path $Root 'dist/iScribe.html'))
+    Log ('Репозиторий на GitHub: https://github.com/'+$Repository)
+    Log 'Постоянный HTML на GitHub не предусмотрен. BAT собирает файл на компьютере.'
+    if ($Mode -eq 'Auto') {
+        Write-Host 'Коммит — сохранённая версия изменений. Короткий код рядом с датой помогает её найти.'
+        Write-Host 'PR — заявка на слияние ветки с основной веткой main. В одном PR может быть несколько коммитов.'
+    }
     $lockPath=Join-Path $Root '.git/iscribe-update.lock'
     $deadline=[DateTime]::UtcNow.AddMinutes(10)
     $script:BuildLock=$null

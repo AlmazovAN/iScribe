@@ -414,3 +414,5 @@ GPU включён по умолчанию для энкодера v4. Деко�
 - Auto v7.5 installs each verified fast-forwardable main after push and reuses that result within the run.
 
 - Reload restores a stalled queue entry when its saved checkpoint proves the pending window completed. GigaAM keeps the windows row visible between dispatches.
+
+- Auto v7.7 previews local and GitHub main, eligible PRs and the ordered merge plan before CI. The plan refreshes after each integration.
