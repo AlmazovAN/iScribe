@@ -537,3 +537,5 @@ JobRow проверяет расположение номеров окон, от
 - Auto v7.5 | scripts/Test-CI06.ps1 | Mocked PR eligibility and two sequential merges with one local CI and HTML installation per merge.
 
 - Recovery and GigaAM windows | recoveryManager, jobRunner, JobRow and acceptance tests cover committed vs pending reservations, restored FIFO, countdown and window labels.
+
+- Update v7.7 | Test-CI06.ps1 | Mixed local/remote plan, control characters, empty queue and sequential integrations.

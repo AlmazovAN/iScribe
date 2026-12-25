@@ -365,3 +365,5 @@ WebGPU может выполнять часть операций INT8 на CPU. 
 - Auto stops on local CI failure. PR #134 failed Playwright at acceptance.spec.mjs line 376 on the WASM label. The desktop BAT loads the updater from remote main.
 
 - Unconfirmed windows still require a retry within the existing attempt limits. Reload respects a paused queue. Recovery on the original device and recording is unverified.
+
+- The Auto plan is a snapshot. Later changes on GitHub can invalidate it. PR titles and commit subjects are console-only in the summary.
