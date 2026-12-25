@@ -1,3 +1,4 @@
+import {getModelCapabilities} from './performance/modelCapabilities';
 import {enhance,type Enhancement} from './enhance';
 import {runGigaPool,type GigaLane,type GigaPool} from './gigaPool';
 import {recoverAsrQueue,partialTranscript,type QueueHost} from './asrQueue';
@@ -1203,7 +1204,7 @@ export class JobRunner{
    let webGpuReturnTried=false;
    const gigaGpu=params.model==='gigaam-v4-rnnt'&&this.manager.gigaGpu;
    let cpuWindows=0,retryInterval=1;
-   let allowPool=params.model==='gigaam-v4-rnnt'&&Boolean(this.createRecoveryManager)&&typeof this.manager.gigaGpu==='boolean';
+   let allowPool=getModelCapabilities(params.model)?.parallelWasm===true&&Boolean(this.createRecoveryManager)&&typeof this.manager.gigaGpu==='boolean';
 
    const decoderGuard=new DecoderStabilityGuard();
    let overlapGuard:SpeakerOverlapGuard|undefined;
