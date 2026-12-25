@@ -12,6 +12,9 @@ export function describeGpu(a:GPUAdapter){
   fallback:info?.isFallbackAdapter??(a as {isFallbackAdapter?:boolean}).isFallbackAdapter,features,limits,fp16:features.includes('shader-f16'),
   subgroups:features.includes('subgroups'),timestamp:features.includes('timestamp-query')};
 }
+export function gpuPowerPreference(high=false):GPUPowerPreference{
+ return high?'high-performance':'low-power';
+}
 type Info=ReturnType<typeof describeGpu>;
 export type Choice={model:string,high:boolean,reason:string,standard?:Info,candidate?:Info,baseline?:Timing,result?:Timing,cached?:boolean};
 export function faster(a:Timing,b:Timing){
@@ -25,10 +28,10 @@ export async function chooseGpu(model:string,gpu:GPU|undefined,refresh=false):Pr
  const controller=new AbortController();
  const signal=controller.signal;
  const probe=async()=>{
-  const base=await gpu.requestAdapter({powerPreference:'low-power'}).catch(()=>null);
+  const base=await gpu.requestAdapter({powerPreference:gpuPowerPreference()}).catch(()=>null);
   if(base)choice.standard=describeGpu(base);
   signal.throwIfAborted();
-  const high=await gpu.requestAdapter({powerPreference:'high-performance'});
+  const high=await gpu.requestAdapter({powerPreference:gpuPowerPreference(true)});
   if(!high)return choice;
   choice.candidate=describeGpu(high);
   if(choice.candidate.fallback)return {...choice,reason:'software'};
