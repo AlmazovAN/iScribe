@@ -3,6 +3,10 @@ import type {DeviceHints} from './profiler';
 import type {PerformanceMode,ResourcePolicy,ResourceObservations} from './types';
 // Both buttons share the existing fast pipeline. The former medium profile
 // remains the first recovery step, never promoted back to max within a run.
+// Device intent is independent of CPU throughput and recovery pacing.
+export function gpuIntent(mode:PerformanceMode):'integrated-preferred'|'discrete-eligible'{
+ return mode==='max'?'discrete-eligible':'integrated-preferred';
+}
 export function executionProfile(mode:PerformanceMode):PerformanceMode{
  return mode==='medium'?'max':mode;
 }
@@ -45,9 +49,24 @@ export function resourceReport(value:ResourceObservations|undefined,wasmThreadPo
  const p=value.lastPolicy;
  return {version:1,windowCounts:{eco:value.windowCounts.eco,medium:value.windowCounts.medium,max:value.windowCounts.max},
  requestedWindowCounts:{eco:value.requestedWindowCounts.eco,medium:value.requestedWindowCounts.medium,max:value.requestedWindowCounts.max},
- lastPolicy:{requested:p.requested,effective:p.effective,targetWasmThreads:p.targetWasmThreads,targetPrefetchWindows:p.targetPrefetchWindows,
+ lastPolicy:{requested:p.requested,effective:p.effective,gpuIntent:gpuIntent(p.requested),targetWasmThreads:p.targetWasmThreads,targetPrefetchWindows:p.targetPrefetchWindows,
  pauseRatio:p.pauseRatio,maxPauseMs:p.maxPauseMs,reasons:p.reasons,prefetchAdaptation:p.prefetchAdaptation??null,maxPrefetchTrial:p.maxPrefetchTrial??null},
  pauseCount:value.pauseCount,pauseMs:Math.round(value.pauseMs*100)/100,
  applied:{boundaryPacing:true,wasmThreadPolicy,prefetchPolicy,backendSelectionPolicy:true},
  limitation:'WASM thread policy is confirmed only for observed WASM attempts with a Worker configuration message; prefetch is confirmed when at least one streamed window was scheduled. Counts refer to windows admitted to processing, including interrupted windows. Pause time is observed wall time; not measured CPU/GPU utilization. Adaptive prefetch trials use host readiness and wait observations; no measured memory pressure or guaranteed speedup.'};
 }
+
+ // PERF-05: conservative admission for additional ASR sessions.
+ // Memory hints are device capacity estimates, not measured free memory.
+ export function whisperAuxiliaryLimit(model:string,policy:ResourcePolicy,hints:DeviceHints,backend:string):number{
+  if(!['whisper-base','whisper-small','whisper-large-v3'].includes(model))return 0;
+  if(backend!=='webgpu'&&backend!=='wasm')return 0;
+  const memory=hints.deviceMemoryGiB??0;
+  const cores=hints.logicalProcessors??0;
+  if(!Number.isFinite(memory)||!Number.isFinite(cores)||cores<4)return 0;
+  const minimum=model==='whisper-large-v3'?16:model==='whisper-small'?8:4;
+  if(memory<minimum)return 0;
+  if(policy.effective==='eco')return policy.requested==='eco'&&backend==='webgpu'?1:0;
+  if(backend==='wasm')return cores>policy.targetWasmThreads?1:0;
+  return model==='whisper-base'&&memory>=8&&cores>=6&&policy.effective==='max'?2:1;
+ }

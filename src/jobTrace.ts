@@ -1,3 +1,4 @@
+import {getModelCapabilities} from './performance/modelCapabilities';
 import type {GpuKernelSample} from './performance/gpuProfile';
 import {summarizeDecoderTrace} from './performance/decoderTrace';
 import {memoryReport} from './performance/memoryProfiler';
@@ -19,6 +20,7 @@ import {decoderReport,FfmpegDecoderError,type AudioDecoderKind,type DecoderRoute
 // raw exception messages, audio buffers and browser/device identifiers.
 export type TracePhase='job'|'audio'|'model'|'asr'|'checkpoint'|'speaker';
 export type TraceCode=
+ 'pool-admission'|'pool-worker-state'|
  'pipeline-stage'|'checkpoint-artifact'|'vad-result'|'vad-fallback'|'segmentation-plan'|'asr-quality'|'alignment-result'|'alignment-fallback'|'recovery-reserved'|'recovery-exhausted'|
  'decoder-selected'|'decoder-full-retry'|'decoder-frame-recovered'|'decoder-duration-estimate-mismatch'|'decoder-full-error'|'decoder-open-error'|'job-start'|'audio-start'|'audio-ready'|'audio-check-start'|'audio-check-pass'|'audio-check-error'|'model-start'|'model-ready'|
  'window-inspection-start'|'window-inspection-pass'|'window-inspection-error'|'window-inspection-cancelled'|
@@ -38,6 +40,10 @@ export type TraceErrorKind='worker'|'timeout'|'inference'|'network'|'storage'|'c
 export type TraceBackend='webgpu'|'webnn'|'wasm'|'unknown';
 export type StreamStage='open'|'decode'|'resample'|'pcm-check';
 export type TraceEvent={
+ poolReason?:'model-or-factory'|'mode'|'remaining-windows'|'recovery'|'retry-interval'|'allowed'|'cache-unavailable';
+ poolLane?:'wasm'|'wasm2';
+ poolWorkerState?:'registered'|'ready'|'failed'|'cancel-requested';
+ poolRequestedAuxiliaries?:number;
  modelCacheBefore?:boolean;modelCacheAfter?:boolean;modelHttpRequests?:number;
  at:number;
  phase:TracePhase;
@@ -188,6 +194,7 @@ export function diagnosticReport(job:Job,includeMemory=true){
    asrComplete:job.asrComplete,
    backend:traceBackend(job.backend)
   },
+  modelCapabilities:getModelCapabilities(job.params.model),
   decoder:decoderReport(job.decoderIdentity),
   fullDecodeRecoveries:job.fullDecodeRecoveries??0,
   recoveryLedger:recoveryReport(job.recoveryLedger),
