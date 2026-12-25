@@ -1,3 +1,4 @@
+import {gpuPowerPreference} from '../performance/gpuChoice';
 import {InferenceSession,Tensor,env} from 'onnxruntime-web/webgpu';
 import {features,words} from './gigaFeatures';
 import {openWeights} from './gigaStorage';
@@ -14,7 +15,7 @@ async function loadEncoder(bytes:Uint8Array,gpu:boolean,high:boolean){
   try{
    const api=(navigator as Navigator&{gpu?:{requestAdapter():Promise<Adapter|null>}}).gpu;
    let adapter:Adapter|null|undefined;
-   try{adapter=await navigator.gpu.requestAdapter({powerPreference:high?'high-performance':'low-power'})}catch{/* Retry default. */}
+   try{adapter=await navigator.gpu.requestAdapter({powerPreference:gpuPowerPreference(high)})}catch{/* Retry default. */}
    if(!adapter||adapter.info?.isFallbackAdapter)adapter=await api?.requestAdapter();
    // An adapter can be visible even when the driver cannot create a device.
    if(adapter&&!adapter.info?.isFallbackAdapter){
