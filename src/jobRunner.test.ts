@@ -1735,7 +1735,7 @@ it.each([true,false])('GigaAM v4 retries only automatic CPU fallback at committe
 
 it('GigaAM v4 eco returns after failed GPU lookahead without reloading the working fallback',async()=>{
  const {fake,store,decode}=setup(),wasm=setup().fake;
- Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
+ Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>false)});
  const runner=new JobRunner({store,manager:fake as unknown as ModelManager,createRecoveryManager:()=>wasm as unknown as ModelManager,decode,download:()=>{}});
  fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
  fake.transcribe.mockRejectedValueOnce(Object.assign(new Error('encoder failed'),{code:'transcribe-failed'}));
@@ -1749,6 +1749,36 @@ it('GigaAM v4 eco returns after failed GPU lookahead without reloading the worki
  expect(fake.recover).toHaveBeenCalledOnce();
  expect(wasm.transcribe).toHaveBeenCalledOnce();
  expect(job.trace?.filter(e=>e.code==='window-dispatch').map(e=>[e.window,e.backend])).toEqual([[1,'webgpu'],[1,'wasm'],[2,'wasm'],[3,'webgpu']]);
+});
+
+it('GigaAM eco runs one GPU and one CPU lane, preserving ordered commits',async()=>{
+ const {fake,store,decode}=setup(),cpu=setup().fake;
+ Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
+ decode.mockResolvedValue(new Float32Array(105*16000));
+ const createRecoveryManager=vi.fn(()=>cpu as unknown as ModelManager);
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,createRecoveryManager,decode,download:()=>{}});
+ let release=()=>{};
+ fake.transcribe.mockImplementationOnce(()=>new Promise(resolve=>{release=()=>resolve([{start:3,end:4,text:'1'}])}));
+ cpu.transcribe.mockResolvedValueOnce([{start:3,end:4,text:'2'}]).mockResolvedValueOnce([{start:3,end:4,text:'3'}]).mockResolvedValueOnce([{start:3,end:4,text:'4'}]);
+ const live:unknown[]=[];
+ runner.subscribe(()=>live.push(runner.snapshot().activeWindows));
+ await runner.init();runner.setPerformanceMode('eco');
+ await runner.add([new File(['a'],'eco-pool.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);
+ await vi.waitFor(async()=>expect((await store.get(id,false))?.asrQueue?.[3]?.result).toBeDefined(),{timeout:4000});
+ expect((await store.get(id,false))?.nextWindow).toBe(0);
+ release();await finished(runner);
+ const saved=(await store.get(id,false))!;
+ expect(saved.segments.map(x=>x.text)).toEqual(['1','2','3','4']);
+ expect(saved.nextWindow).toBe(4);
+ expect(saved.asrQueue).toBeUndefined();
+ expect(createRecoveryManager).toHaveBeenCalledOnce();
+ expect(cpu.prepare).toHaveBeenCalledOnce();
+ expect(cpu.cancel).toHaveBeenCalledOnce();
+ expect(live).toContainEqual({webgpu:1,wasm:2});
+ expect(live.some(value=>value&&typeof value==='object'&&'wasm2' in value)).toBe(false);
 });
 
 it.each([true,false])('v4 runs two persistent WASM workers with optional WebGPU (%s), publishing in order',async gpu=>{
