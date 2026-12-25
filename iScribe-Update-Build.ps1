@@ -722,10 +722,22 @@ function Show-AutoRoute([object[]]$Queue,[object[]]$Open,[string[]]$Done,[string
     }
     if ($rows.Count) { Write-Host ('Текущий этап: '+($Done.Count+1)+' из '+$total+' — '+$rows[0].Label) -ForegroundColor Cyan }
 }
+function Get-VerifiedInstalledRevision {
+    try {
+        $stamp=Join-Path $script:Root '.git/iscribe-verified-html.json'
+        $html=Join-Path $script:Root 'dist/iScribe.html'
+        if (!(Test-Path -LiteralPath $stamp -PathType Leaf) -or !(Test-Path -LiteralPath $html -PathType Leaf)) { return $null }
+        $record=Get-Content -LiteralPath $stamp -Raw | ConvertFrom-Json
+        if ($record.schema -ne 1 -or $record.revision -cnotmatch '^[0-9a-f]{40}$') { return $null }
+        if ($record.hash -cne (Get-FileHash -LiteralPath $html -Algorithm SHA256).Hash) { return $null }
+        return [string]$record.revision
+    } catch { return $null }
+}
 function Invoke-AutoQueue {
     $completed=@()
     $installed=$null
     Set-Location -LiteralPath $script:Root
+    $installed=Get-VerifiedInstalledRevision
     $base=Fetch-Main
     $script:DiagnosticRoute='Local'
     if (Git-Text @('ls-files','-u')) { throw 'В основной папке есть незавершённое слияние. Изменения сохранены; интеграция остановлена.' }
@@ -903,6 +915,8 @@ function New-Worktree([string]$Commit) {
     Set-Location -LiteralPath $script:Worktree
 }
 function Run-LocalCI {
+    $script:VerifiedCiRevision=$null
+    Remove-Item -LiteralPath (Join-Path $script:Root '.git/iscribe-verified-html.json') -Force -ErrorAction SilentlyContinue
     Step 'Локальный CI: зависимости, типы, линтер, Vitest'
     Write-Host 'Проверяем зависимости, TypeScript, линтер и модульные тесты.'
     Run 'npm.cmd' @('ci')
@@ -925,6 +939,7 @@ function Run-LocalCI {
         Run 'npm.cmd' @('run','release:check')
     } finally { $env:CI=$priorCI }
     Assert-CleanTracked
+    $script:VerifiedCiRevision=Git-Text @('rev-parse','HEAD')
     Log 'LOCAL CI PASS (проверки текущего CI на Windows; не аппаратная приёмка).'
 }
 function Build-Only {
@@ -994,6 +1009,11 @@ function Install-Html([string]$Source,[string]$Commit) {
         Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
     } else { [IO.File]::Move($script:TempHtml,$destination) }
     $script:TempHtml=$null
+    $stamp=Join-Path $script:Root '.git/iscribe-verified-html.json'
+    Remove-Item -LiteralPath $stamp -Force -ErrorAction SilentlyContinue
+    if ($script:VerifiedCiRevision -ceq $Commit) {
+        @{schema=1;revision=$Commit;hash=$hash} | ConvertTo-Json -Compress | Set-Content -LiteralPath $stamp -Encoding UTF8
+    }
     Log "BUILD OK: $destination"
     Log "main=$Commit; HTML SHA256=$hash; bytes=$((Get-Item -LiteralPath $destination).Length)"
     Log 'Аппаратная приёмка Whisper/WebGPU и публикация сайта не выполнялись.'
@@ -1302,8 +1322,8 @@ if ($Mode -in @('DiagnosticsSetup','DiagnosticsCheck')) {
 
 try {
     $LogWriter=[IO.StreamWriter]::new($FullLog,$false,[Text.UTF8Encoding]::new($false))
-    Write-Host 'iScribe Update & Build v7.10 | Обновление, проверка и сборка' -ForegroundColor Cyan
-    Write-Host ("Запрошенный режим: $Mode. Auto всегда выполняет полный локальный CI.")
+    Write-Host 'iScribe Update & Build v7.11 | Обновление, проверка и сборка' -ForegroundColor Cyan
+    Write-Host ("Запрошенный режим: $Mode. Auto пропускает CI и сборку для уже проверенного main с неизменённым HTML.")
     Step '1. Подготовка и синхронизация исходного main'
     if ($Mode -eq 'MainOnly' -and ($PullRequest -gt 0 -or $IntegrationBranch -or $ExpectedHeadSha -or $Integrate)) { throw 'MainOnly не принимает параметры интеграции.' }
     Assert-Tools ($Mode -ne 'MainOnly' -and !$VerifyOnlySha)
