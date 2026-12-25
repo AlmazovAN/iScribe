@@ -37,7 +37,7 @@ if ($errors.Count -ne 0) {
 }
 Write-Host 'PASS PowerShell parser'
 $script:Pass++
-$wanted=@('Get-LocalHeads','Get-QueuedHead','Select-LocalRelease','Get-PrimaryCheckout','Publish-LocalCandidate','Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
+$wanted=@('Get-AutoQueueReason','Test-AutoPRBlocked','Invoke-AutoQueue','Get-LocalHeads','Get-QueuedHead','Select-LocalRelease','Get-PrimaryCheckout','Publish-LocalCandidate','Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
 # Load only named top-level function definitions, never the main script.
 foreach ($name in $wanted) {
     $nodes=@($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name })
@@ -451,6 +451,55 @@ Check 'changed local pin prevents any remote write' {
     $script:Calls.Clear()
     Throws { Publish-LocalCandidate ('a'*40) ('b'*40) } 'stale'
     Equal $script:Calls.Count 0
+}
+Check 'Auto filters drafts, labels, stacked PRs and forks' {
+    $pr=@{head=@{repo=@{full_name=$Repository}};base=@{ref='main'};labels=@();draft=$false}
+    Equal (Get-AutoQueueReason $pr) 'ready'
+    $pr.draft=$true
+    Equal (Get-AutoQueueReason $pr) 'draft / label'
+    $pr.draft=$false
+    $pr.labels=@(@{name='on-hold'})
+    Equal (Get-AutoQueueReason $pr) 'draft / label'
+    $pr.base.ref='stage'
+    Equal (Get-AutoQueueReason $pr) 'base != main'
+    $pr.head.repo.full_name='fork/repo'
+    Equal (Get-AutoQueueReason $pr) 'fork'
+}
+Check 'Auto installs each tested merge once and drains two PRs' {
+    $script:Root=(Get-Location).Path
+    $script:Worktree=$script:Root
+    $script:ciCount=0
+    $script:installedCount=0
+    $script:remote='a'*40
+    function Log {}
+    function Step {}
+    function Capture { @{ExitCode=0} }
+    function Assert-CleanTracked {}
+    function Get-LocalHeads {}
+    function Fetch-Main { $script:remote }
+    function Sync-Main { $script:remote }
+    function Run($exe,$argv) { if ($argv[0] -eq 'push') { $script:remote=$script:merged } }
+    function Get-PR($n) {
+        @{number=$n;head=@{ref="feature$n";sha=("$n"*40);repo=@{full_name=$Repository}};base=@{ref='main';sha=$script:remote};labels=@();state='open';created_at="2026-01-0$n"}
+    }
+    function Get-AutoPulls { foreach ($n in 1,2) { if ($n -gt $script:installedCount) { Get-PR $n } } }
+    function Git-Text($argv) {
+        if ($argv[0] -eq 'rev-parse') {
+            if ($argv[1] -eq 'FETCH_HEAD') { return "$($p.number)"*40 }
+            if ($argv[1] -eq 'HEAD') { return $script:merged }
+            return $script:remote
+        }
+    }
+    function Test-Ancestor($a,$b) { return ($b -eq $script:merged -and ($a -eq $script:remote -or $a.Substring(1) -eq $b.Substring(1))) }
+    function Save-AutoBackup {}
+    function New-Worktree { $script:Worktree=$script:Root }
+    function Merge-AutoCandidate($sha) { $script:merged='f'+$sha.Substring(1) }
+    function Run-LocalCI { $script:ciCount++ }
+    function Assert-Html {}
+    function Install-Html($path,$sha) { Equal $sha $script:remote; $script:installedCount++ }
+    Invoke-AutoQueue
+    Equal $script:ciCount 2
+    Equal $script:installedCount 2
 }
 Write-Host "CI-06 OFFLINE: $script:Pass passed, $script:Fail failed"
 if ($script:Fail -ne 0) { exit 1 }
