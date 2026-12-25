@@ -539,3 +539,5 @@ JobRow проверяет расположение номеров окон, от
 - Recovery and GigaAM windows | recoveryManager, jobRunner, JobRow and acceptance tests cover committed vs pending reservations, restored FIFO, countdown and window labels.
 
 - Update v7.7 | Test-CI06.ps1 | Mixed local/remote plan, control characters, empty queue and sequential integrations.
+
+- Update v7.9 | Test-CI06.ps1 | Main-only check, completed steps, mixed queue, two independent PRs and one verified package with two stages.

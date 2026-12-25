@@ -37,7 +37,7 @@ if ($errors.Count -ne 0) {
 }
 Write-Host 'PASS PowerShell parser'
 $script:Pass++
-$wanted=@('Format-SyncText','Format-SyncCommit','Show-SyncPlan','Assert-AutoPR','Get-AutoQueueReason','Test-AutoPRBlocked','Invoke-AutoQueue','Get-LocalHeads','Get-QueuedHead','Select-LocalRelease','Get-PrimaryCheckout','Publish-LocalCandidate','Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
+$wanted=@('Format-SyncText','Format-SyncCommit','Show-SyncPlan','Show-AutoRoute','Assert-AutoPR','Get-AutoQueueReason','Test-AutoPRBlocked','Invoke-AutoQueue','Get-LocalHeads','Get-QueuedHead','Select-LocalRelease','Get-PrimaryCheckout','Publish-LocalCandidate','Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
 # Load only named top-level function definitions, never the main script.
 foreach ($name in $wanted) {
     $nodes=@($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name })
@@ -499,12 +499,37 @@ Check 'Sync summary handles mixed sources and excludes duplicate PR steps' {
     $queue=@(@{IsLocal=$true;Name='work';Sha=$local;PR=0},@{IsLocal=$false;Name='feature';Sha=$base;PR=139})
     $lines=Show-SyncPlan $local $base $queue @($pr) 6>&1 | Out-String
     Equal ($lines.Contains('Title second')) $true
-    Equal ($lines.Contains('2. GitHub')) $true
+    $route=Show-AutoRoute $queue @($pr) @() $base $false 6>&1 | Out-String
+    Equal ($route.Contains('GitHub | Change')) $true
+    Equal ([regex]::Matches($route,'Merge').Count) 3
+    Equal ($route.IndexOf('aaaaaaaa') -lt $route.IndexOf('139')) $true
     Equal ($lines.Contains('-> main')) $true
-    Equal ([regex]::Matches($lines,'139').Count) 3
+    Equal ([regex]::Matches($lines,'139').Count) 1
     $empty=Show-SyncPlan $base $base @() @() 6>&1 | Out-String
     Equal ($empty.Contains('-> main')) $false
     Equal (Format-SyncText ("one"+[char]27+"two")) 'one two'
+}
+Check 'Main alone needs CI and CD once, completed work stays visible' {
+    $base='a'*40
+    $lines=Show-AutoRoute @() @() @() $base $false 6>&1 | Out-String
+    Equal ($lines.Contains('main aaaaaaaa')) $true
+    $lines=Show-AutoRoute @() @() @('PR #15') $base $true 6>&1 | Out-String
+    Equal ($lines.Contains('PR #15')) $true
+    Equal ($lines.Contains('main aaaaaaaa')) $false
+}
+Check 'One integration route lists verified stage titles without extra cycles' {
+    function Test-Ancestor { return $true }
+    function Get-PR($n) {
+        @{title="stage-$n";state='open';head=@{sha='b'*40;repo=@{full_name=$Repository}};base=@{repo=@{full_name=$Repository}}}
+    }
+    $base='a'*40
+    $tip='c'*40
+    $data=@{schema=1;release_id='bundle';base_sha=$base;head_sha=$tip;stages=@(@{id='one';pr=41;sha='b'*40},@{id='two';pr=42;sha='b'*40})}
+    $pr=@{number=43;title='bundle';base=@{sha=$base};head=@{sha=$tip};body='<!-- iscribe-release: '+($data|ConvertTo-Json -Compress -Depth 5)+' -->'}
+    $lines=Show-AutoRoute @(@{PR=43;Sha=$tip}) @($pr) @() $base $false 6>&1 | Out-String
+    Equal ($lines.Contains('stage-41')) $true
+    Equal ($lines.Contains('stage-42')) $true
+    Equal ([regex]::Matches($lines,'Merge').Count) 2
 }
 Check 'Auto installs each tested merge once and drains two PRs' {
     $script:Root=(Get-Location).Path
