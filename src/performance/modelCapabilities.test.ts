@@ -4,7 +4,7 @@ describe('model capability registry',()=>{
  it('covers the five current ASR models',()=>{
   expect(Object.keys(modelCapabilities)).toHaveLength(5);
   expect(getModelCapabilities('gigaam-v4-rnnt')?.parallelWasm).toBe(true);
-  expect(getModelCapabilities('gigaam-multilingual-v2')?.parallelWasm).toBe(false);
+  expect(getModelCapabilities('gigaam-multilingual-v2')?.parallelWasm).toBe(true);
   expect(getModelCapabilities('gigaam-multilingual-v2')?.webgpu).toBe(false);
   for(const id of ['whisper-base','whisper-small','whisper-large-v3']){
    expect(getModelCapabilities(id)?.family).toBe('whisper');
