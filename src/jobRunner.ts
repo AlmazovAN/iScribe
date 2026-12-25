@@ -2049,7 +2049,14 @@ export class JobRunner{
   const sample=this.manager.lastDecoderSnapshot;
   const live=this.state.logging&&recording&&window&&sample?{recording,window,sample}:undefined;
   const report=combinedDiagnostics(ordered.map(([,report])=>report),live);
-  this.diagnosticDownload({...report,...(this.manager.gpuChoice?{lastGpuProbe:{...this.manager.gpuChoice,backend:this.manager.capabilities?.active}}:{})},'iscribe_diagnostics_'+report.generatedAt.replace(/\D/g,'')+'.json');
+  const liveResources=this.state.logging&&recording?{
+   recording,requestedMode:this.resources.selected,effectivePolicy:this.state.activeResourcePolicy,
+   activeWindows:{...this.state.activeWindows},
+   registeredAuxiliaryLanes:[...this.gigaWorkers.keys()],
+   mainBackend:this.manager.capabilities?.active??null,
+   limitation:'Live snapshot only; registered lanes are not proof of initialized workers.'
+  }:undefined;
+  this.diagnosticDownload({...report,...(liveResources?{liveResources}:{}),...(this.manager.gpuChoice?{lastGpuProbe:{...this.manager.gpuChoice,backend:this.manager.capabilities?.active}}:{})},'iscribe_diagnostics_'+report.generatedAt.replace(/\D/g,'')+'.json');
  }
  // Explicit private export, separate from anonymized diagnostic JSON.
  async exportAlignment(id:string){
