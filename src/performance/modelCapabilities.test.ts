@@ -15,3 +15,11 @@ describe('model capability registry',()=>{
   expect(getModelCapabilities('toString')).toBeNull();
  });
 });
+
+import {gpuIntent,executionProfile} from './resourcePolicy';
+it('separates GPU intent without reducing medium execution throughput',()=>{
+ expect(gpuIntent('eco')).toBe('integrated-preferred');
+ expect(gpuIntent('medium')).toBe('integrated-preferred');
+ expect(gpuIntent('max')).toBe('discrete-eligible');
+ expect(executionProfile('medium')).toBe(executionProfile('max'));
+});
