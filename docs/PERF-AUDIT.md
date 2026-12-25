@@ -15,3 +15,6 @@ Central model capability registry, diagnostic export and pool admission lookup a
 Separate requested mode/device intent from effective execution profile without reducing medium CPU throughput; centralize backend admission; record requested/allowed/initialized/active workers and restriction reasons, actual threads and adapter evidence. Do not infer unknown observations. Preserve checkpoint/recovery and privacy.
 PERF-04 GigaAM, PERF-05 Whisper, PERF-06 GPU, PERF-07 adaptive budgets, PERF-08 acceptance.
 Tests authored for registry; local CI not run. No Actions dispatch. No direct merge to main.
+
+## PERF-03 implementation checkpoint
+GPU intent is now separately reported (medium integrated-preferred, max discrete-eligible); physical adapter routing remains PERF-06. Existing CPU throughput and recovery behavior unchanged. Pool admission and auxiliary registration, ready, failure and cancellation request events are exported in bounded v2 JSON; live active windows and registered lanes are exported separately. Cancellation request is not proof of disposal. Registry and export regression tests authored, not run. Remaining full cross-model scheduler integration and physical worker/thread measurements belong to subsequent stages. Draft integration PR must not be auto-integrated before PERF-08 and local CI.
