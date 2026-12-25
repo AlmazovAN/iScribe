@@ -535,3 +535,5 @@ tests/offline/tab-preferences.spec.mjs проверяет значения пр�
 JobRow проверяет расположение номеров окон, отсутствие сменяющейся плашки и короткие статусы Speakers для обычной очереди и восстановления. Проверена ширина строки для трёх трёхзначных номеров на экранах от 360 до 1920 пикселей.
 
 - Auto v7.5 | scripts/Test-CI06.ps1 | Mocked PR eligibility and two sequential merges with one local CI and HTML installation per merge.
+
+- Recovery and GigaAM windows | recoveryManager, jobRunner, JobRow and acceptance tests cover committed vs pending reservations, restored FIFO, countdown and window labels.

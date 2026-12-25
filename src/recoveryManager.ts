@@ -27,6 +27,16 @@ function checked(ledger:RecoveryLedger):RecoveryLedger{
 export function initialLedger(historicalRetries=0):RecoveryLedger{
  return checked({revision:1,serial:0,totalRecoveries:historicalRetries,operations:{}});
 }
+// nextWindow counts contiguous committed windows. Ledger units are one-based.
+export function reconcileCommitted(ledger:RecoveryLedger,completed:number){
+ checked(ledger);
+ if(!integer(completed,0))throw new Error('Некорректная контрольная точка.');
+ for(const op of ['stream-window','asr'] as const){
+  const record=ledger.operations[op];
+  if(record&&!record.done&&record.unit<=completed)ledger=finishOperation(ledger,op,record.unit);
+ }
+ return ledger;
+}
 export function reserveOperation(ledger:RecoveryLedger,operation:RecoveryOperation,unit=0):RecoveryLedger{
  checked(ledger);
  if(!integer(unit,0)||(operation==='asr'||operation==='stream-window'?unit<1:unit!==0))throw new Error('Некорректный идентификатор операции восстановления.');

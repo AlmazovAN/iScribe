@@ -412,3 +412,5 @@ GPU включён по умолчанию для энкодера v4. Деко�
 Активные окна GigaAM v4 показаны строкой между прогрессом распознавания и таймкодами. При смене окон строка остаётся на месте. Статус Speakers отличает ожидание от повторного распознавания.
 
 - Auto v7.5 installs each verified fast-forwardable main after push and reuses that result within the run.
+
+- Reload restores a stalled queue entry when its saved checkpoint proves the pending window completed. GigaAM keeps the windows row visible between dispatches.
