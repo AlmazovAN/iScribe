@@ -18,11 +18,11 @@ declare const __ISCRIBE_BUILD_SHA__:string;
 const buildRevision=typeof __ISCRIBE_BUILD_SHA__==='string'&&__ISCRIBE_BUILD_SHA__!=='unavailable'?__ISCRIBE_BUILD_SHA__.slice(0,7):'недоступен';
 declare const __ISCRIBE_NOTICES_URL__:string;
 const models=[
- {id:'whisper-base',name:'Whisper Base',description:'Короткие созвоны',speed:3,accuracy:2},
- {id:'whisper-small',name:'Whisper Small',description:'Повседневные совещания',speed:2,accuracy:3},
- {id:'whisper-large-v3',name:'Whisper Large v3',description:'Экспериментальная',speed:1,accuracy:4},
- {id:'gigaam-v4-rnnt',name:'GigaAM v4 RNN-T',description:'Русский и английский · авто · 257 МБ',speed:0,accuracy:0},
- {id:'gigaam-multilingual-v2',name:'GigaAM Multilingual v2',description:'Язык по настройке · 812 МБ',speed:0,accuracy:0}
+ {id:'whisper-base',name:'Whisper Base',description:'Короткие созвоны',speed:3,accuracy:1},
+ {id:'whisper-small',name:'Whisper Small',description:'Повседневные совещания',speed:2,accuracy:2},
+ {id:'whisper-large-v3',name:'Whisper Large v3',description:'Экспериментальная',speed:1,accuracy:3},
+ {id:'gigaam-v4-rnnt',name:'GigaAM v4 RNN-T',description:'Повседневные совещания на русском языке',speed:2,accuracy:3},
+ {id:'gigaam-multilingual-v2',name:'GigaAM Multilingual v2',description:'Совещания на разных языках',speed:3,accuracy:4}
 ] as const;
 const tabKey='iscribe:preferences:'+location.pathname;
 function readTabPreferences(){
@@ -142,15 +142,16 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
       if(m.id==='whisper-base'&&!modelBusy&&runner.manager.active!==m.id&&!modelState.cached[m.id])void runner.prepare(m.id);
      }}/><strong>{m.name}</strong></label>
      <span className="model-description">{m.description}</span>
-     <div className="ratings">{m.id==='gigaam-v4-rnnt'?<>
+     <div className="ratings"><Rating label="Скорость" value={m.speed}/><Rating label="Точность" value={m.accuracy}/></div>
+     {m.id==='gigaam-v4-rnnt'?<>
       <div className="segmented-setting" role="group" aria-label="Устройство GigaAM v4 RNN-T">
        <button type="button" aria-pressed={gpu} disabled={modelBusy||!state.ready} onClick={()=>changeGpu(true)} title="WebGPU для энкодера, при недоступности — CPU">GPU</button>
        <button type="button" aria-pressed={!gpu} disabled={modelBusy||!state.ready} onClick={()=>changeGpu(false)} title="Только CPU (WASM)">CPU</button>
       </div>
       {gpu&&runner.manager.active===m.id&&state.backend==='wasm'&&<small>Работает на CPU</small>}
-     </>:m.speed===0?<span>Экспериментальная · CPU</span>:<><Rating label="Скорость" value={m.speed}/><Rating label="Точность" value={m.accuracy}/></>}</div>
+     </>:m.id==='gigaam-multilingual-v2'?<small>Экспериментальная · CPU</small>:null}
      <WhisperDownloadStatus name={m.name} size={modelState.sizes[m.id]} cached={modelState.cached[m.id]} active={runner.manager.active===m.id} download={modelState.downloads[m.id]}/>
-     {m.speed===0&&runner.manager.active===m.id&&modelState.cached[m.id]===false&&<small>Модель доступна до выгрузки. Для работы офлайн проверьте доступ к хранилищу и повторите загрузку.</small>}
+     {(m.id==='gigaam-v4-rnnt'||m.id==='gigaam-multilingual-v2')&&runner.manager.active===m.id&&modelState.cached[m.id]===false&&<small>Модель доступна до выгрузки. Для работы офлайн проверьте доступ к хранилищу и повторите загрузку.</small>}
      <div className="model-actions">
      <button className="secondary" disabled={modelBusy||(selected===m.id&&runner.manager.active===m.id)} onClick={()=>{if(m.id==='whisper-large-v3'&&!largeAllowed())return;selectModel(m.id);void runner.prepare(m.id)}}>{modelState.downloads[m.id]?.phase==='waiting'?'Ожидание вкладки':
       modelState.downloads[m.id]?.phase==='loading'?'Подготовка…':
