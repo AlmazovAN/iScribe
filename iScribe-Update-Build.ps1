@@ -1,4 +1,4 @@
-﻿# iScribe Update & Build v7.8 auto queue — guarded updater conflict resolution — Windows PowerShell 5.1 / PowerShell 7
+﻿# iScribe Update & Build v7.9 auto queue — guarded updater conflict resolution — Windows PowerShell 5.1 / PowerShell 7
 # Auto: preserve tracked local work, integrate local heads then open PRs without publishing orphan remote branches.
 # Only an updater-only conflict on a local candidate may select the local candidate's file.
 # Online remains an explicit command-line mode; ordinary BAT never selects it.
@@ -108,6 +108,7 @@ function Step([string]$Name) {
     $script:StepName = $Name
     $script:DiagnosticStage = switch ($Name) {
         '1. Подготовка и синхронизация исходного main' { 'sync-main' }
+        '2. Маршрут синхронизации и сборки' { 'find-pr' }
         '2. Поиск интеграционного PR' { 'find-pr' }
         '3. Локальный кандидат слияния в изолированном worktree' { 'local-merge' }
         'Локальный CI: зависимости, типы, линтер, Vitest' { 'local-unit' }
@@ -123,8 +124,9 @@ function Step([string]$Name) {
     Log ("`n=== " + $Name + ' ===')
 }
 function Run([string]$Exe,[string[]]$Arguments) {
-    $quietFetch=$Exe -eq 'git.exe' -and ($Arguments -join ' ') -in @('fetch origin refs/heads/main:refs/remotes/origin/main','fetch --prune origin')
-    Log ('+ ' + $Exe + ' ' + ($Arguments -join ' ')) -JournalOnly:$quietFetch
+    $quietGit=$Exe -eq 'git.exe' -and $Arguments[0] -in @('fetch','switch','merge','worktree','branch','push','add','commit')
+    $details=[Collections.Generic.List[string]]::new()
+    Log ('+ ' + $Exe + ' ' + ($Arguments -join ' ')) -JournalOnly:$quietGit
     $command=Get-DiagnosticCommand $Exe $Arguments
     Add-DiagnosticEvent 'command-start' $command
     $prior = $ErrorActionPreference
@@ -132,14 +134,19 @@ function Run([string]$Exe,[string[]]$Arguments) {
         $ErrorActionPreference = 'Continue'
         & $Exe @Arguments 2>&1 | ForEach-Object {
             $line=[string]$_
-            Log $line
+            $hide=$quietGit -and $line -notmatch '(?i)warning:|error:|fatal:|conflict|предупреждение|ошибка|конфликт'
+            Log $line -JournalOnly:$hide
+            if ($hide) { $details.Add($line) }
             $diagnosticCode=Get-DiagnosticCode $line
             if ($diagnosticCode -ne 'UNCLASSIFIED') { Add-DiagnosticEvent 'output-class' $diagnosticCode }
         }
         $code = $LASTEXITCODE
     } finally { $ErrorActionPreference = $prior }
     Add-DiagnosticEvent 'command-end' $command $code
-    if ($code -ne 0) { throw ('Код ' + $code + ': ' + $Exe + ' ' + ($Arguments -join ' ')) }
+    if ($code -ne 0) {
+        foreach ($detail in $details) { Write-Host $detail }
+        throw ('Код ' + $code + ': ' + $Exe + ' ' + ($Arguments -join ' '))
+    }
 }
 function Capture([string]$Exe,[string[]]$Arguments) {
     $prior = $ErrorActionPreference
@@ -429,7 +436,7 @@ function Find-Candidate {
     if (-not $script:SelectedManifest) { throw 'Unattended integration requires a manifest.' }
     return $p
 }
-function Assert-ManifestStages($Manifest) {
+function Assert-ManifestStages($Manifest,[string]$Candidate=$script:PinnedSha,[switch]$ShowTitles) {
     if (-not $Manifest) { return }
     foreach ($stage in @($Manifest.Data.stages)) {
         $p=Get-PR ([int]$stage.pr)
@@ -437,7 +444,8 @@ function Assert-ManifestStages($Manifest) {
             $p.head.sha -cne $stage.sha -or $p.draft -or ($p.state -ne 'open' -and -not $p.merged)) {
             throw ('Manifest stage PR identity/state changed: #'+$stage.pr)
         }
-        if (-not (Test-Ancestor $stage.sha $script:PinnedSha)) { throw ('Manifest stage not in candidate history: #'+$stage.pr) }
+        if (-not (Test-Ancestor $stage.sha $Candidate)) { throw ('Manifest stage not in candidate history: #'+$stage.pr) }
+        if ($ShowTitles) { 'PR №'+$stage.pr+' — '+(Format-SyncText $p.title) }
     }
 }
 function Assert-CurrentCandidate([bool]$RequireReady=$false) {
@@ -662,20 +670,52 @@ function Show-SyncPlan([string]$Local,[string]$Base,[object[]]$Queue,[object[]]$
         }
         Write-Host ('  PR №'+$pr.number+' «'+(Format-SyncText $pr.title)+'»  '+$pr.head.ref+' -> '+$pr.base.ref+' | '+$reason)
     }
-    if (!$Queue.Count) { Write-Host 'Нет новых доработок для слияния.'; return }
-    Write-Host 'План слияния после локальных проверок' -ForegroundColor Cyan
-    Write-Host 'Сначала локальные ветки по дате коммита, затем остальные PR по дате создания. После каждого слияния план обновляется.'
-    $path=@()
+    if (!$Queue.Count) { Write-Host 'Нет новых доработок для слияния.' }
+}
+function Show-AutoRoute([object[]]$Queue,[object[]]$Open,[string[]]$Done,[string]$Base,[bool]$AlreadyInstalled) {
+    Step '2. Маршрут синхронизации и сборки'
+    $total=$Done.Count+$Queue.Count
+    $buildMain=!$Queue.Count -and !$AlreadyInstalled
+    $cycles=$Queue.Count+[int]$buildMain
+    $kind=if (!$total) { 'не требуется' } elseif ($total -gt 1) { 'последовательное' } else { 'одиночное' }
+    $rows=@()
     foreach ($entry in $Queue) {
-        $source=if ($entry.IsLocal) { 'Компьютер' } else { 'GitHub' }
-        $label=if ($entry.PR) { 'PR №'+$entry.PR } else { 'Коммит '+$entry.Sha.Substring(0,8)+' (PR после проверки)' }
-        $path+=$label
-        Write-Host ('  '+$path.Count+'. '+$source+' | '+$label+' | '+$entry.Name)
-        Write-Host ('     Последний коммит: '+(Format-SyncCommit $entry.Sha))
+        $pr=$Open | Where-Object { $_.number -eq $entry.PR } | Select-Object -First 1
+        $label='Коммит '+$entry.Sha.Substring(0,8)+' (PR после проверки)'
+        $title=Format-SyncText $entry.Name
+        $stages=@()
+        if ($pr) {
+            $label='PR №'+$pr.number
+            $title=Format-SyncText $pr.title
+            try {
+                $manifest=Get-ReleaseManifest $pr
+                if ($manifest -and $manifest.Data.stages.Count -gt 1) {
+                    $stages=@(Assert-ManifestStages $manifest $entry.Sha -ShowTitles)
+                    $label='Интеграционный '+$label
+                    if ($total -eq 1) { $kind='пакетное' }
+                }
+            } catch { $stages=@('Состав пакета не подтверждён.') }
+        } else { $title=Format-SyncCommit $entry.Sha }
+        $rows+=[pscustomobject]@{Label=$label;Title=$title;Stages=$stages;Local=$entry.IsLocal}
     }
-    Write-Host ('Путь: '+($path -join ' -> ')+' -> main') -ForegroundColor Green
+    Write-Host ('Слияние: '+$kind+' | Доработок: '+$total+' | Осталось проверок CI: '+$cycles)
+    Write-Host 'CI — проверка и сборка на ПК. Merge — публикация в main. CD — установка dist\iScribe.html на ПК.'
+    Write-Host 'Маршрут выполнения (на этом компьютере):' -ForegroundColor Cyan
+    foreach ($line in $Done) { Write-Host ('  [Готово] '+$line) -ForegroundColor Green }
+    if ($buildMain) {
+        Write-Host ('  [Сейчас] main '+$Base.Substring(0,8)+' → CI → CD') -ForegroundColor Cyan
+    }
+    for ($i=0;$i -lt $rows.Count;$i++) {
+        $row=$rows[$i]
+        $state=if ($i -eq 0) { '[Сейчас]' } else { '[В очереди]' }
+        $source=if ($row.Local) { 'ПК' } else { 'GitHub' }
+        Write-Host ('  '+$state+' '+$row.Label+' → CI → Merge → CD | '+$source+' | '+$row.Title)
+        foreach ($stage in $row.Stages) { Write-Host ('      '+$stage) }
+    }
+    if ($rows.Count) { Write-Host ('Текущий этап: '+($Done.Count+1)+' из '+$total+' — '+$rows[0].Label) -ForegroundColor Cyan }
 }
 function Invoke-AutoQueue {
+    $completed=@()
     $installed=$null
     Set-Location -LiteralPath $script:Root
     $base=Fetch-Main
@@ -756,7 +796,8 @@ function Invoke-AutoQueue {
         $plan=@($items | Sort-Object Priority,Date,Sha)
         try { Show-SyncPlan (Git-Text @('rev-parse','refs/heads/main')) $base $plan $open }
         catch { Log 'Подробная сводка недоступна. Проверки Git и GitHub продолжатся.' }
-        Step '2. Поиск интеграционного PR'
+        try { Show-AutoRoute $plan $open $completed $base ($installed -ceq $base) }
+        catch { Log 'Маршрут недоступен. Проверки продолжатся.' }
         if (!$items.Count) {
             $script:Revision=Sync-Main
             if ($installed -ceq $script:Revision -and (Git-Text @('rev-parse','HEAD')) -ceq $installed) {
@@ -768,10 +809,10 @@ function Invoke-AutoQueue {
             $source=Join-Path $script:Worktree 'dist/iScribe.html'
             Assert-Html $source $script:Revision
             Install-Html $source $script:Revision
+            Write-Host '  [Готово] main → CI → CD' -ForegroundColor Green
             return
         }
         $item=$plan[0]
-        Log ('В очереди: '+$items.Count)
         $head=$item.Sha
         $script:PinnedSha=$head
         $script:SelectedPR=$item.PR
@@ -782,7 +823,7 @@ function Invoke-AutoQueue {
             }
         }
         Step '3. Локальный кандидат слияния в изолированном worktree'
-        Log ('Интеграция: '+$item.Name+' '+$head+'; PR='+$item.PR+'; Local='+$item.IsLocal)
+        Log ('Проверяем объединённую версию во временной папке: '+$head.Substring(0,8))
         Save-AutoBackup $base 'main'
         Save-AutoBackup $head 'candidate'
         New-Worktree $base
@@ -839,6 +880,8 @@ function Invoke-AutoQueue {
         Run 'git.exe' @('worktree','remove','--force',$script:Worktree)
         $script:WorktreeRegistered=$false
         $script:Worktree=$null
+        $result=if ($installed -ceq $merge) { 'CI → Merge → CD' } else { 'CI → Merge (установка HTML отложена)' }
+        $completed+=('PR №'+$script:SelectedPR+' → '+$result)
         Log ('Интегрировано: '+$merge)
     }
     throw 'Auto queue exceeded 200 integrations; retry to continue.'
@@ -1218,7 +1261,7 @@ if ($Mode -in @('DiagnosticsSetup','DiagnosticsCheck')) {
 
 try {
     $LogWriter=[IO.StreamWriter]::new($FullLog,$false,[Text.UTF8Encoding]::new($false))
-    Write-Host 'iScribe Update & Build v7.8 | Обновление, проверка и сборка' -ForegroundColor Cyan
+    Write-Host 'iScribe Update & Build v7.9 | Обновление, проверка и сборка' -ForegroundColor Cyan
     Write-Host ("Запрошенный режим: $Mode. Auto всегда выполняет полный локальный CI.")
     Step '1. Подготовка и синхронизация исходного main'
     if ($Mode -eq 'MainOnly' -and ($PullRequest -gt 0 -or $IntegrationBranch -or $ExpectedHeadSha -or $Integrate)) { throw 'MainOnly не принимает параметры интеграции.' }

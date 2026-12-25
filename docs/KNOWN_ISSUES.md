@@ -367,3 +367,5 @@ WebGPU может выполнять часть операций INT8 на CPU. 
 - Unconfirmed windows still require a retry within the existing attempt limits. Reload respects a paused queue. Recovery on the original device and recording is unverified.
 
 - The Auto plan is a snapshot. Later changes on GitHub can invalidate it. PR titles and commit subjects are console-only in the summary.
+
+- Auto can list package stages only when the release manifest and stage identities are verifiable. The plan is recalculated after each merge.
