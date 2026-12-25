@@ -37,7 +37,7 @@ if ($errors.Count -ne 0) {
 }
 Write-Host 'PASS PowerShell parser'
 $script:Pass++
-$wanted=@('Format-SyncText','Format-SyncCommit','Show-SyncPlan','Show-AutoRoute','Assert-AutoPR','Get-AutoQueueReason','Test-AutoPRBlocked','Invoke-AutoQueue','Get-LocalHeads','Get-QueuedHead','Select-LocalRelease','Get-PrimaryCheckout','Publish-LocalCandidate','Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
+$wanted=@('Format-SyncText','Format-SyncCommit','Show-SyncPlan','Show-AutoRoute','Assert-AutoPR','Get-AutoQueueReason','Test-AutoPRBlocked','Invoke-AutoQueue','Get-VerifiedInstalledRevision','Get-LocalHeads','Get-QueuedHead','Select-LocalRelease','Get-PrimaryCheckout','Publish-LocalCandidate','Add-DiagnosticEvent','Get-DiagnosticCode','Get-DiagnosticCommand','ConvertTo-SafeLogLine','Get-SafeLogExcerpt','Get-ApiFailureKind','Invoke-GhApiRead','Gh-Json','Get-GitBlobSha','Get-DiagnosticRemoteState','Get-VerifiedDiagnosticRepo','Upload-DiagnosticJournal','Save-DiagnosticJournal','Get-SafeSha','Start-CloudCI','Get-CIState','Wait-CI','Run-LocalCI','Build-Only','Assert-CurrentCandidate','Assert-PRIdentity','Get-ReleaseManifest','Test-ReadyRelease','Assert-ManifestStages','Resolve-IntegrationRoute','Assert-IntegrationAuthorization','Find-Candidate')
 # Load only named top-level function definitions, never the main script.
 foreach ($name in $wanted) {
     $nodes=@($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name })
@@ -228,6 +228,18 @@ try {
     }
     Remove-Item Function:\Get-Command
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+$script:Root=Join-Path ([IO.Path]::GetTempPath()) ('iscribe-ci-cache-'+[guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path (Join-Path $script:Root '.git'),(Join-Path $script:Root 'dist') -Force | Out-Null
+Check 'verified HTML cache requires exact hash and valid revision' {
+    $html=Join-Path $script:Root 'dist/iScribe.html'
+    $stamp=Join-Path $script:Root '.git/iscribe-verified-html.json'
+    Equal (Get-VerifiedInstalledRevision) $null
+    Set-Content -LiteralPath $html -Value 'fixture'
+    @{schema=1;revision=('a'*40);hash=(Get-FileHash -LiteralPath $html -Algorithm SHA256).Hash} | ConvertTo-Json | Set-Content -LiteralPath $stamp
+    Equal (Get-VerifiedInstalledRevision) ('a'*40)
+    Add-Content -LiteralPath $html -Value 'changed'
+    Equal (Get-VerifiedInstalledRevision) $null
+}
 Check 'local route invokes 12 expected commands, zero Actions' {
     $script:Calls.Clear()
     $old=$env:CI
@@ -241,6 +253,8 @@ Check 'local failure stops remaining tests' {
     try { Throws { Run-LocalCI } } finally { $script:FailCommand='' }
     Equal $script:Calls.Count 3
 }
+Remove-Item -LiteralPath $script:Root -Recurse -Force
+$script:Root=$null
 Check 'cloud dispatch once and duplicate blocked' {
     $script:Calls.Clear(); $script:CiRequestId=$null
     Start-CloudCI @{head=@{ref='codex/synthetic-release-candidate'}}
@@ -564,6 +578,7 @@ Check 'Auto installs each tested merge once and drains two PRs' {
     function Get-PR($n) {
         @{number=$n;head=@{ref="feature$n";sha=("$n"*40);repo=@{full_name=$Repository}};base=@{ref='main';sha=$script:remote};labels=@();state='open';created_at="2026-01-0$n"}
     }
+    function Get-VerifiedInstalledRevision { return $null }
     function Get-AutoPulls { foreach ($n in 1,2) { if ($n -gt $script:installedCount) { Get-PR $n } } }
     function Git-Text($argv) {
         if ($argv[0] -eq 'ls-remote') {
