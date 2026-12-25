@@ -1,4 +1,4 @@
-﻿# iScribe Update & Build v7.9 auto queue — guarded updater conflict resolution — Windows PowerShell 5.1 / PowerShell 7
+﻿# iScribe Update & Build v7.10 auto queue — guarded updater conflict resolution — Windows PowerShell 5.1 / PowerShell 7
 # Auto: preserve tracked local work, integrate local heads then open PRs without publishing orphan remote branches.
 # Only an updater-only conflict on a local candidate may select the local candidate's file.
 # Online remains an explicit command-line mode; ordinary BAT never selects it.
@@ -661,6 +661,8 @@ function Show-SyncPlan([string]$Local,[string]$Base,[object[]]$Queue,[object[]]$
     }
     Write-Host ''
     Write-Host ('Открытых PR на GitHub: '+$Open.Count)
+    $localPRs=@($Queue | Where-Object { $_.IsLocal -and $_.PR } | Select-Object -ExpandProperty PR -Unique)
+    Write-Host ('Открытых PR на ПК: '+$localPRs.Count)
     foreach ($pr in $Open) {
         $reason=switch (Get-AutoQueueReason $pr) {
             'ready' { 'допущен к проверке' }
@@ -698,18 +700,24 @@ function Show-AutoRoute([object[]]$Queue,[object[]]$Open,[string[]]$Done,[string
         } else { $title=Format-SyncCommit $entry.Sha }
         $rows+=[pscustomobject]@{Label=$label;Title=$title;Stages=$stages;Local=$entry.IsLocal}
     }
-    Write-Host ('Слияние: '+$kind+' | Доработок: '+$total+' | Осталось проверок CI: '+$cycles)
-    Write-Host 'CI — проверка и сборка на ПК. Merge — публикация в main. CD — установка dist\iScribe.html на ПК.'
+    Write-Host ('Слияние: '+$kind)
+    Write-Host ('Доработок: '+$total)
+    Write-Host ('Проверок и сборок CI: '+$cycles)
+    Write-Host ('Установка CD: '+$cycles)
+    Write-Host 'CI — проверка и сборка на ПК. Merge — публикация проекта в main. CD — установка dist\iScribe.html на ПК.'
+    Write-Host ''
     Write-Host 'Маршрут выполнения (на этом компьютере):' -ForegroundColor Cyan
+    Write-Host ''
     foreach ($line in $Done) { Write-Host ('  [Готово] '+$line) -ForegroundColor Green }
     if ($buildMain) {
-        Write-Host ('  [Сейчас] main '+$Base.Substring(0,8)+' → CI → CD') -ForegroundColor Cyan
+        Write-Host ('  [main '+$Base.Substring(0,8)+'] → [ CI ] → [ CD ]') -ForegroundColor Green
     }
     for ($i=0;$i -lt $rows.Count;$i++) {
         $row=$rows[$i]
         $state=if ($i -eq 0) { '[Сейчас]' } else { '[В очереди]' }
         $source=if ($row.Local) { 'ПК' } else { 'GitHub' }
-        Write-Host ('  '+$state+' '+$row.Label+' → CI → Merge → CD | '+$source+' | '+$row.Title)
+        $color=if ($i -eq 0) { 'Green' } else { 'Gray' }
+        Write-Host ('  '+$state+' '+$row.Label+' → [ CI ] → [ Merge ] → [ CD ] | '+$source+' | '+$row.Title) -ForegroundColor $color
         foreach ($stage in $row.Stages) { Write-Host ('      '+$stage) }
     }
     if ($rows.Count) { Write-Host ('Текущий этап: '+($Done.Count+1)+' из '+$total+' — '+$rows[0].Label) -ForegroundColor Cyan }
@@ -1261,7 +1269,7 @@ if ($Mode -in @('DiagnosticsSetup','DiagnosticsCheck')) {
 
 try {
     $LogWriter=[IO.StreamWriter]::new($FullLog,$false,[Text.UTF8Encoding]::new($false))
-    Write-Host 'iScribe Update & Build v7.9 | Обновление, проверка и сборка' -ForegroundColor Cyan
+    Write-Host 'iScribe Update & Build v7.10 | Обновление, проверка и сборка' -ForegroundColor Cyan
     Write-Host ("Запрошенный режим: $Mode. Auto всегда выполняет полный локальный CI.")
     Step '1. Подготовка и синхронизация исходного main'
     if ($Mode -eq 'MainOnly' -and ($PullRequest -gt 0 -or $IntegrationBranch -or $ExpectedHeadSha -or $Integrate)) { throw 'MainOnly не принимает параметры интеграции.' }
@@ -1270,6 +1278,7 @@ try {
     Remove-Item Env:VITE_GPU_PROFILE -ErrorAction SilentlyContinue
     $Root=Get-PrimaryCheckout (Resolve-Project)
     Set-Location -LiteralPath $Root
+    Write-Host ''
     Log "Репозиторий на ПК: $Root"
     Log ('Постоянный HTML на ПК: '+(Join-Path $Root 'dist/iScribe.html'))
     Log ('Репозиторий на GitHub: https://github.com/'+$Repository)
