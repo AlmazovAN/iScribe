@@ -2048,7 +2048,7 @@ export class JobRunner{
   const sample=this.manager.lastDecoderSnapshot;
   const live=this.state.logging&&recording&&window&&sample?{recording,window,sample}:undefined;
   const report=combinedDiagnostics(ordered.map(([,report])=>report),live);
-  this.diagnosticDownload(report,'iscribe_diagnostics_'+report.generatedAt.replace(/\D/g,'')+'.json');
+  this.diagnosticDownload({...report,...(this.manager.gpuChoice?{lastGpuProbe:{...this.manager.gpuChoice,backend:this.manager.capabilities?.active}}:{})},'iscribe_diagnostics_'+report.generatedAt.replace(/\D/g,'')+'.json');
  }
  // Explicit private export, separate from anonymized diagnostic JSON.
  async exportAlignment(id:string){

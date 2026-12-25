@@ -184,6 +184,14 @@ export function App({createRunner}:{createRunner?:()=>JobRunner}={}){
     <div className="file-list">{orderedJobs.map((job,index)=><JobRow canResume={resumableId===job.id} countdown={countdownId===job.id} rowNumber={index+1} key={job.id} job={job} active={state.activeId===job.id} activeWindows={state.activeId===job.id?state.activeWindows:undefined} speakerOverlap={state.activeId===job.id?state.speakerOverlap:undefined} onStart={start} onExport={download} onTrash={trash} queuePosition={queuePositions.get(job.id)} onPriority={changePriority} onEnhancement={changeEnhancement}/>)}</div>
     {!state.jobs.length&&state.ready&&<p className="empty-list">Добавленные записи появятся здесь. До 1 ГБ. Разделение говорящих запускается параллельно с Whisper при наличии ресурсов.</p>}
    </section>
+   {performanceMode==='max'&&<div className="notice" role="status">
+    {runner.manager.gpuChoice?.model===selected&&runner.manager.active===selected
+     ?runner.manager.gpuChoice.high&&state.backend==='webgpu'
+      ?'Максимальная · WebGPU · запрошен производительный адаптер'
+      :state.backend==='wasm'?'Средняя · обработка на CPU':'Средняя · преимущество другого GPU не подтверждено'
+     :'При подготовке модели iScribe проверит доступные GPU.'}
+    {' '}<button type="button" disabled={modelBusy||runner.manager.active!==selected||selected==='gigaam-multilingual-v2'} onClick={()=>{if(selected==='whisper-large-v3'&&!largeAllowed())return;runner.manager.refreshGpu=true;void runner.prepare(selected).catch(e=>setError(String(e)))}}>Повторить проверку GPU</button>
+   </div>}
    {(error||state.notice)&&<p className="notice" role="alert">{error||state.notice}</p>}
    <div className="runtime-bar" role="status"><span className={'activity '+(state.busy?'working':'')}/><strong>{state.busy?(state.activeId?'Обработка записи':state.operation||'Подготовка модели'):'Готов к работе'}</strong></div>
    {runner.manager.gpuProfilingEnabled&&<p className="next-settings">Диагностический режим WebGPU включён. Замеры могут снижать скорость.</p>}

@@ -1,3 +1,4 @@
+import {chooseGpu,type Choice} from '../performance/gpuChoice';
 import {removeGigaFiles,gigaInfo,isGiga,type GigaId} from './giga';
 import {memoryEnabled,memoryMark,memoryWorkerCreated,memoryWorkerMessage} from '../performance/memoryProfiler';
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
@@ -142,6 +143,9 @@ export class ModelManager{
  requestedBackend:'auto'|BackendId|'unknown'='unknown';
  // Policy is applied only before initialization or at a committed boundary.
  resourcePolicy:ResourcePolicy|null=null;
+ gpuChoice:Choice|null=null;
+ private sessionMax=false;
+ refreshGpu=false;
  forceSingleWasmThread=false;
  speakerComputeTrial=false;
  private sessionWasmThreads:number|null=null;
@@ -194,8 +198,9 @@ export class ModelManager{
    ?id==='gigaam-v4-rnnt'&&this.gigaGpu&&options.backend!=='wasm'?'webgpu':'wasm'
    :options.backend;
   const targetThreads=isGiga(id)?1:this.targetWasmThreads;
+  const max=this.resourcePolicy?.requested==='max'&&this.resourcePolicy.effective==='max';
   // Selecting the already active model must not dispose its ONNX session.
-  if(this.active===id&&(this.client||(isGiga(id)&&this.asrWorker))&&this.capabilities?.active&&(!required||this.capabilities.active===required)&&(this.capabilities.active!=='wasm'||this.sessionWasmThreads===targetThreads)){
+  if(!this.refreshGpu&&this.sessionMax===max&&this.active===id&&(this.client||(isGiga(id)&&this.asrWorker))&&this.capabilities?.active&&(!required||this.capabilities.active===required)&&(this.capabilities.active!=='wasm'||this.sessionWasmThreads===targetThreads)){
    // Cache inspection is asynchronous. The active session may be cancelled or
    // replaced before it completes; never resurrect an old ready status.
    const generation=this.generation,client=this.client,backend=this.capabilities.active;
@@ -219,6 +224,16 @@ export class ModelManager{
     loadedBytes:loadedBytes||undefined,totalBytes:totalBytes||undefined,message,cachedAfter});
   };
   try{
+   this.sessionMax=max;
+   this.gpuChoice=null;
+   if(max){
+    const refresh=this.refreshGpu;this.refreshGpu=false;
+    if(required!=='wasm')this.onProgress('Сравнение графических адаптеров…',null);
+    const choice=required==='wasm'?{model:id,high:false,reason:'cpu'}:
+     await chooseGpu(id,globalThis.navigator?.gpu,refresh);
+    if(generation!==this.generation)throw new Error('Операция отменена.');
+    this.gpuChoice=choice;
+   }
    cachedBefore=await this.cached(id);
    if(generation!==this.generation)throw new Error('Операция отменена.');
    progress('initializing');
@@ -226,7 +241,7 @@ export class ModelManager{
    if(isGiga(id)){
     const worker=createEngineWorker(this.retirement);this.asrWorker=worker;
     let startingGpu=false;
-    const {backend}=await withActivityWatchdog((heartbeat,beginStage)=>this.gigaRequest(worker,{type:'giga-init',id,gpu:required==='webgpu'},(n,total,count)=>{
+    const {backend}=await withActivityWatchdog((heartbeat,beginStage)=>this.gigaRequest(worker,{type:'giga-init',id,gpu:required==='webgpu',high:this.gpuChoice?.high},(n,total,count)=>{
      startingGpu=n===total&&required==='webgpu';
      if(startingGpu)beginStage(Math.min(this.initIdleMs,60000));
      else heartbeat();
@@ -276,7 +291,7 @@ export class ModelManager{
     const trialGpu=this.computeTrial&&supportsWhisperOptimizations(id)&&!this.encoderCapture&&required!=='wasm'&&(required==='webgpu'||typeof navigator!=='undefined'&&'gpu' in navigator);
     if(!this.computeDisabled&&!this.forceSingleWasmThread&&(this.encoderGpuOutput||this.encoderCapture||trialGpu))try{worker.postMessage?.({type:'iscribe:encoder-experiment',gpuOutput:this.encoderGpuOutput||trialGpu})}catch{/* Optional experiment; never combine both modes. */}
     if(this.gpuProfilingEnabled)try{worker.postMessage?.({type:'iscribe:gpu-profile-enable'})}catch{/* Optional telemetry. */}
-    if(this.resourcePolicy?.effective==='max')try{worker.postMessage?.({type:'iscribe:gpu-power-preference',preference:'high-performance'})}catch{/* Optional adapter hint. */}
+    if(this.gpuChoice?.high)try{worker.postMessage?.({type:'iscribe:gpu-power-preference',preference:'high-performance'})}catch{/* Optional adapter hint. */}
     worker.postMessage?.({type:'iscribe:wasm-threads',requested:targetThreads});
     return worker;
    });

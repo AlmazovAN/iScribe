@@ -9,11 +9,13 @@ type Adapter={info?:{isFallbackAdapter?:boolean};requestDevice():Promise<Device>
 const cpuSession=(bytes:Uint8Array)=>InferenceSession.create(bytes,{
  executionProviders:['wasm'],graphOptimizationLevel:'basic',enableCpuMemArena:false
 });
-async function loadEncoder(bytes:Uint8Array,gpu:boolean){
+async function loadEncoder(bytes:Uint8Array,gpu:boolean,high:boolean){
  if(gpu){
   try{
    const api=(navigator as Navigator&{gpu?:{requestAdapter():Promise<Adapter|null>}}).gpu;
-   const adapter=await api?.requestAdapter();
+   let adapter:Adapter|null|undefined;
+   if(high)try{adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'})}catch{/* Retry default. */}
+   if(!adapter||adapter.info?.isFallbackAdapter)adapter=await api?.requestAdapter();
    // An adapter can be visible even when the driver cannot create a device.
    if(adapter&&!adapter.info?.isFallbackAdapter){
     const device=await adapter.requestDevice();
@@ -29,7 +31,7 @@ async function loadEncoder(bytes:Uint8Array,gpu:boolean){
  return {encoder:await cpuSession(bytes),backend:'wasm' as const};
 }
 
-export async function loadGiga(id:GigaId,gpu:boolean){
+export async function loadGiga(id:GigaId,gpu:boolean,high=false){
  env.wasm.numThreads=1;
  env.wasm.proxy=false;
  const files=gigaFiles[id],total=gigaSize(id);
@@ -69,7 +71,7 @@ export async function loadGiga(id:GigaId,gpu:boolean){
  if(blank<0)throw new Error('GigaAM: отсутствует словарь');
  const decoder=await cpuSession(await read('decoder')),joint=await cpuSession(await read('joint'));
  const encoderBytes=await read('encoder');
- const {encoder,backend,checkDevice}=await loadEncoder(encoderBytes,gpu&&id==='gigaam-v4-rnnt');
+ const {encoder,backend,checkDevice}=await loadEncoder(encoderBytes,gpu&&id==='gigaam-v4-rnnt',high);
  // ORT has copied the verified file into its own memory. Drop the external
  // staging allocation before another worker starts loading the same weights.
  const buffer=encoderBytes.buffer as ArrayBuffer&{transfer?:(size:number)=>ArrayBuffer};

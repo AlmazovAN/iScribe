@@ -1,0 +1,60 @@
+import {benchmark} from './gpuBenchmark';
+type Timing=Awaited<ReturnType<typeof benchmark>>;
+export function describeGpu(a:GPUAdapter){
+ const info=a.info;
+ const features=Array.from(a.features).sort();
+ const limits:Record<string,number>={};
+ for(const key in a.limits){
+  const value=a.limits[key as keyof GPUSupportedLimits];
+  if(typeof value==='number')limits[key]=value;
+ }
+ return {vendor:info?.vendor,architecture:info?.architecture,device:info?.device,description:info?.description,
+  fallback:info?.isFallbackAdapter??(a as {isFallbackAdapter?:boolean}).isFallbackAdapter,features,limits,fp16:features.includes('shader-f16'),
+  subgroups:features.includes('subgroups'),timestamp:features.includes('timestamp-query')};
+}
+type Info=ReturnType<typeof describeGpu>;
+export type Choice={model:string,high:boolean,reason:string,standard?:Info,candidate?:Info,baseline?:Timing,result?:Timing,cached?:boolean};
+export function faster(a:Timing,b:Timing){
+ const keys=['matrix','fp32','parallel','copy'] as const;
+ return keys.every(k=>Number.isFinite(a[k])&&Number.isFinite(b[k])&&a[k]>0&&b[k]>0&&b[k]<=1.1*a[k])
+  &&keys.filter(k=>b[k]<0.85*a[k]).length>=3;
+}
+export async function chooseGpu(model:string,gpu:GPU|undefined,refresh=false):Promise<Choice>{
+ const choice:Choice={model,high:false,reason:'unavailable'};
+ if(!gpu)return choice;
+ const controller=new AbortController();
+ const signal=controller.signal;
+ const probe=async()=>{
+  const base=await gpu.requestAdapter().catch(()=>null);
+  if(base)choice.standard=describeGpu(base);
+  signal.throwIfAborted();
+  const high=await gpu.requestAdapter({powerPreference:'high-performance'});
+  if(!high)return choice;
+  choice.candidate=describeGpu(high);
+  if(choice.candidate.fallback)return {...choice,reason:'software'};
+  const key='iscribe.gpu.v1.'+model;
+  const signature=JSON.stringify([navigator.userAgent,choice.standard,choice.candidate]);
+  if(!refresh)try{
+   const saved=JSON.parse(localStorage.getItem(key)??'null');
+   if(saved?.signature===signature&&Date.now()>=saved.at&&Date.now()-saved.at<7*86400000&&saved.result&&saved.baseline){
+    choice.baseline=saved.baseline;choice.result=saved.result;choice.cached=true;
+   }
+  }catch{/* Storage is optional. */}
+  if(!choice.cached){
+   if(base&&!choice.standard?.fallback)choice.baseline=await benchmark(base,signal);
+   choice.result=await benchmark(high,signal);
+   signal.throwIfAborted();
+   try{localStorage.setItem(key,JSON.stringify({signature,at:Date.now(),baseline:choice.baseline,result:choice.result}))}catch{/* Private browsing. */}
+  }
+  choice.high=choice.baseline?faster(choice.baseline,choice.result!):true;
+  choice.reason=choice.high?'preferred':'no-gain';
+  return choice;
+ };
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ try{
+  return await Promise.race([probe(),new Promise<Choice>(resolve=>{
+   timer=setTimeout(()=>{controller.abort();resolve({...choice,high:false,reason:'timeout'})},8000);
+  })]);
+ }catch{return {...choice,high:false,reason:'probe-failed'}}
+ finally{clearTimeout(timer)}
+}

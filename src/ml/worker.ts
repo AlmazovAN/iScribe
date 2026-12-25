@@ -315,7 +315,7 @@ receiveGiga(data=>{
     if(!response.ok)throw new Error('WASM не загружен');
     wasm.wasmBinary=await response.arrayBuffer();
    }
-   giga=await loadGiga(data.id,data.gpu);
+   giga=await loadGiga(data.id,data.gpu,data.high);
    return [];
   }
   if(!giga)throw new Error('GigaAM не готова');
