@@ -1,3 +1,4 @@
+import type {AdaptiveBudgetSnapshot} from './adaptiveBudget';
 import type {PrefetchPhase} from './adaptivePrefetch';
 export type PerformanceMode='eco'|'medium'|'max';
 export type ResourcePolicy={
@@ -6,7 +7,8 @@ export type ResourcePolicy={
  pauseRatio:number;maxPauseMs:number;
  prefetchAdaptation?:{phase:PrefetchPhase;readyStreak:number;missStreak:number};
  maxPrefetchTrial?:'observe'|'expanded'|'locked-one'|'locked-two';
- reasons:('prefetch-adaptive'|'prefetch-max-trial'|'recovery-cap'|'thread-prerequisites'|'memory-hint'|'cpu-hint')[];
+ adaptiveBudget?:AdaptiveBudgetSnapshot;
+ reasons:('prefetch-adaptive'|'prefetch-max-trial'|'recovery-cap'|'thread-prerequisites'|'memory-hint'|'cpu-hint'|'adaptive-budget')[];
 };
 export type ResourceObservations={
  version:1;windowCounts:Record<PerformanceMode,number>;

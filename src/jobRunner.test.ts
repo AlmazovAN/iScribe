@@ -1954,3 +1954,34 @@ it('PERF-04 multilingual eco does not start an auxiliary WASM worker',async()=>{
  expect(createRecoveryManager).not.toHaveBeenCalled();
  expect(fake.recover).not.toHaveBeenCalled();
 });
+
+
+it('PERF-07 drains the pool at a window boundary after observed heap pressure without replaying committed ASR',async()=>{
+ admitGigaPool();
+ const {fake,store,decode}=setup(),cpu=setup().fake;
+ let ratio=.4;
+ const resources=new ResourceManager(null,undefined,()=>ratio);
+ const capabilities={active:'webgpu' as const};
+ Object.assign(fake,{capabilities,gigaGpu:true,cached:vi.fn(async()=>true)});
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
+ decode.mockResolvedValue(new Float32Array(105*16000));
+ // Raise pressure after the first durable reservation, before another lane can dispatch.
+ const save=store.save.bind(store);
+ vi.spyOn(store,'save').mockImplementation(async(job,file)=>{
+  await save(job,file);
+  if(job.asrQueue?.[0]?.attempts===1)ratio=.94;
+ });
+ const runner=new JobRunner({store,resources,manager:fake as unknown as ModelManager,createRecoveryManager:()=>cpu as unknown as ModelManager,decode,download:()=>{}});
+ await runner.init();await runner.add([new File(['a'],'heap-pressure.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);await finished(runner);
+ const saved=(await store.get(id,false))!;
+ expect(saved).toMatchObject({stage:'done',nextWindow:4,asrComplete:true});
+ expect(saved.asrQueue).toBeUndefined();
+ expect(fake.transcribe).toHaveBeenCalledTimes(4);
+ expect(cpu.transcribe).not.toHaveBeenCalled();
+ expect(cpu.cancel).toHaveBeenCalled();
+ expect(fake.recover).not.toHaveBeenCalled();
+ expect(saved.trace?.filter(e=>e.code==='checkpoint-committed').map(e=>e.window)).toEqual([1,2,3,4]);
+ expect(saved.benchmark?.resources?.lastPolicy.adaptiveBudget).toMatchObject({auxiliaryAllowed:false,reason:'heap-limit'});
+});

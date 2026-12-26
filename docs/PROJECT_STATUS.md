@@ -421,3 +421,9 @@ GPU включён по умолчанию для энкодера v4. Деко�
 
 ## GIGAAM-WINDOWS-UI — постоянная индикация окон (candidate)
 Строка «Окна» отображается для обеих моделей GigaAM, включая Multilingual v2, между GigaAM и Time codes. Источник — существующие activeWindows; разделитель — ` · `, пустое состояние — `—`. CPU/GPU-конвейер не изменён. PR #139 сохранился в main, но ограничивал показ моделью RNN-T. Полная локальная приёмка и реальное устройство остаются обязательными.
+
+## Current PERF-07 adaptive budgets
+- Preserve eco/medium/max selection and the primary ASR lane. Existing model, CPU-capacity, cache and device-memory admission remains the upper bound. A device-memory hint is not free RAM.
+- Sample the optional Chromium main-thread JS heap ratio at scheduling boundaries, not in a polling loop. A ratio >= 0.90 or an explicit allocation failure locks out optional ASR CPU lanes, speculative PCM scheduling and new overlapping speaker work for the current job. Existing speculative PCM is consumed without adding new slots; admitted inference drains through existing checkpoint barriers. A constrained recovery uses the primary WASM session rather than staging a second model. No new retries or checkpoint/schema changes. Mode changes do not clear a restriction; a fresh run resets it and observes resources again.
+- If heap metrics are missing or invalid, report unknown and retain existing conservative capacity policy. Heap metrics exclude Worker/WASM/GPU memory; no claim of OS RAM/VRAM usage or automatic detection of 90% system RAM. Explicit allocation errors supply an independent signal. Existing worker failure recovery caps remain unchanged.
+- Expose the bounded reason, most recent valid heap ratio and peak known ratio in resource diagnostics. Local CI and actual hardware pressure/throughput acceptance are NOT TESTED by the assistant; run the default BAT before integrating. No GitHub Actions dispatch.
