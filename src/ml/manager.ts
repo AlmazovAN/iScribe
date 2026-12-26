@@ -14,6 +14,8 @@ import {speakerStage,SpeakerPassMeter,type SpeakerPassObservation} from '../perf
 import type {ResourcePolicy} from '../performance/types';
 import {localWasmThreadEnvironment,resolveWasmThreads,validWasmConfiguration,type WasmThreadConfiguration} from '../performance/wasmThreads';
 import {MAX_ASR_WINDOW_SAMPLES,withActivityWatchdog,WorkerStalledError} from './activityWatchdog';
+import {gpuFailureReason} from './recoveryPolicy';
+import {getModelCapabilities} from '../performance/modelCapabilities';
 import {WorkerRetirement} from '../performance/resourceLifecycle';
 import {VAD_BLOCK,VAD_MAX_SAMPLES} from './vad';
 import {ALIGNMENT_CONTRACT,ALIGNMENT_MAX_SEGMENTS,ALIGNMENT_MAX_TOKENS,segmentCrop,type AlignmentLanguage,type AlignmentSegment,type AlignmentReport,type AlignmentRow,type WordSpan} from './forcedAlignment';
@@ -121,6 +123,7 @@ export class ModelManager{
  }
  private rejectGpuLoss:((error:Error)=>void)|null=null;
  gpuBinding:GpuBindingObservation|null=null;
+ gpuFallback:{reason:string;probe:Choice|null;binding:GpuBindingObservation|null}|null=null;
  private gpuLostError(){return Object.assign(new Error('GPU device lost'),{code:'gpu-device-lost'})}
  private observeGpu(worker:Worker,generation:number){
   worker.addEventListener('message',(event:MessageEvent)=>{
@@ -165,7 +168,7 @@ export class ModelManager{
  private sessionMax=false;
  needsGpuPolicyRefresh():boolean{
   const max=this.resourcePolicy?.requested==='max'&&this.resourcePolicy.effective==='max';
-  return this.active!==null&&(this.sessionMax!==max||this.gpuBinding?.state==='lost');
+  return this.active!==null&&getModelCapabilities(this.active)?.webgpu===true&&(this.sessionMax!==max||this.gpuBinding?.state==='lost');
  }
  refreshGpu=false;
  forceSingleWasmThread=false;
@@ -193,19 +196,36 @@ export class ModelManager{
   const before=this.generation;
   const canLow=()=>this.generation===before+1&&this.gpuChoice?.high===true&&!this.resourceBlocked&&!this.busy;
   const canRetry=()=>this.generation===before+1&&this.gpuOptionApplied&&!this.computeDisabled&&!this.resourceBlocked&&!this.busy;
+  const fallback=async(reason:string)=>{
+   this.gpuFallback={reason,probe:this.gpuChoice,binding:this.gpuBinding};
+   this.forceSingleWasmThread=true;
+   return this.prepareOnce(id,{...options,wasmOnly:true});
+  };
+  const failedGpu=(error:unknown)=>this.gpuBinding?.state==='failed'||this.gpuBinding?.state==='lost'||Boolean(gpuFailureReason(error));
+  const low=async()=>{
+   this.gpuFallback={reason:'high-session-failed-low-power',probe:this.gpuChoice,binding:this.gpuBinding};
+   const generation=this.generation;
+   try{return await this.prepareOnce(id,{...options,lowGpu:true})}
+   catch(error){
+    if(options.backend!=='webgpu'&&this.generation===generation+1&&!this.resourceBlocked&&!this.busy&&failedGpu(error))return fallback('low-session-failed-wasm');
+    throw error;
+   }
+  };
   let prepared:PreparedModel;
   try{prepared=await this.prepareOnce(id,options)}
   catch(error){
-   if(canLow())return this.prepareOnce(id,{...options,lowGpu:true});
+   if(canLow())return low();
    if(error instanceof GigaGpuInitTimeout&&this.generation===before+1&&!this.resourceBlocked&&!this.busy){
-    return this.prepareOnce(id,{...options,wasmOnly:true});
+    return fallback('gpu-init-timeout');
    }
+   if(!options.wasmOnly&&options.backend!=='wasm'&&options.backend!=='webgpu'&&this.generation===before+1&&!this.resourceBlocked&&!this.busy&&failedGpu(error))
+    return fallback('gpu-init-failed-wasm');
    if(!canRetry()||this.lifecycle.phase!=='error')throw error;
    this.computeDisabled=true;this.gpuInitFallbacks++;
    memoryMark('compute-encoder-init-fallback');
    return this.prepareOnce(id,options);
   }
-  if(prepared.backend!=='webgpu'&&canLow())return this.prepareOnce(id,{...options,lowGpu:true});
+  if(prepared.backend!=='webgpu'&&canLow()&&!isGiga(id))return low();
   // An experimental GPU session may have made the engine select its WASM
   // fallback. Give the original provider ladder one bounded fresh attempt.
   if(prepared.backend!=='webgpu'&&canRetry()){
@@ -281,6 +301,7 @@ export class ModelManager{
     if(generation!==this.generation)throw new Error('Операция отменена.');
     this.active=id;
     this.capabilities={active:backend,detected:{wasm:true,webnn:false,webgpu:backend==='webgpu'},isMobile:false,deviceMemoryGb:null};
+    if(required==='webgpu'&&backend==='wasm')this.gpuFallback={reason:'gpu-init-failed-wasm',probe:this.gpuChoice,binding:this.gpuBinding};
     this.wasmThreadConfiguration={requested:1,configured:1};
     progress('ready',undefined,cached);this.phase('ready',id,backend);
     return {cached,backend,httpRequests:requests,cachedBefore};
@@ -341,6 +362,7 @@ export class ModelManager{
    if(required&&report.active!==required)throw new Error('Запрошенный backend '+required.toUpperCase()+' недоступен.');
    if(!report.active)throw new Error('Вычислительный backend не инициализирован.');
    this.active=id;this.capabilities=report;
+   if(report.active!=='webgpu'&&this.gpuBinding?.state==='failed')this.gpuFallback={reason:'gpu-init-failed-wasm',probe:this.gpuChoice,binding:this.gpuBinding};
    progress('checking');
    const cached=await recordWhisperCache(repos[id]);
    if(generation!==this.generation)throw new Error('Операция отменена.');
