@@ -1315,8 +1315,8 @@ export class JobRunner{
      this.check();
      const limit=mainBackend==='wasm'&&gigaGpu&&!this.asrGpuDisabled?Math.min(windows.length,index+retryInterval-cpuWindows-1):windows.length;
      const count=Math.min(auxiliaryLimit,limit-index-1);
-     const cpuLanes:GigaLane[]=mainBackend==='webgpu'?['wasm','wasm2']:['wasm2'];
-     const planned=cpuLanes.slice(0,laneBudget.cpu);
+     const cpuLanes:('wasm'|'wasm2')[]=mainBackend==='webgpu'?['wasm','wasm2']:['wasm2'];
+     const planned:Exclude<GigaLane,'webgpu'>[]=cpuLanes.slice(0,laneBudget.cpu);
      if(laneBudget.gpu)planned.push('webgpu2');
      if(whisperPool&&this.overlapManager){await this.stopSpeakerOverlap('параллельное распознавание Whisper');this.check();if(this.overlapRetirementFailed)throw new WorkerDisposalError()}
      const lanes:GigaLane[]=[mainBackend==='webgpu'?'webgpu':'wasm'];
