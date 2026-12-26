@@ -15,8 +15,8 @@ export function gpuFailureReason(error:unknown):'gpu-device-lost'|'resource'|'gp
  if(name==='AbortError'||name==='QuotaExceededError'||name==='NetworkError'||code==='aborted'||code==='storage-failed'||code==='checkpoint-integrity')return null;
  const text=typeof message==='string'?message:'';
  if(code==='gpu-device-lost'||code==='webgpu-device-lost'||/gpu\s+(?:device\s+)?lost|device\s+lost|context\s+lost/i.test(text))return 'gpu-device-lost';
- if(code==='out-of-memory'||code==='allocation-failed'||/out.of.memory|allocation.failed|failed to allocate|not enough memory/i.test(text))return 'resource';
- if(code==='gpu-unavailable'||/WebGPU (?:не восстановлен|unavailable)|GPU adapter or device unavailable/i.test(text))return 'gpu-unavailable';
+ if(name==='GPUOutOfMemoryError'||code==='out-of-memory'||code==='allocation-failed'||/out.of.memory|allocation.failed|failed to allocate|not enough memory/i.test(text))return 'resource';
+ if(code==='gpu-unavailable'||/WebGPU (?:не восстановлен|недоступен|unavailable|not available|not supported)|GPU adapter or device unavailable/i.test(text))return 'gpu-unavailable';
  return null;
 }
 export function isRetryableAsrError(error:unknown,backend?:string):boolean {
