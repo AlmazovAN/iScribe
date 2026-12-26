@@ -1,7 +1,7 @@
 // Successful-window wall-time breakdown, not CPU/GPU busy time or operator placement.
 const timings=['workerMs','melMs','encoderMs','frameCopyMs','decoderMs','jointMs','argmaxMs','formatMs'] as const;
 const counts=['pcmSamples','melFrames','encodedFrames','encodedValues','decoderCalls','jointCalls','logitValues'] as const;
-export type GigaComputeObservation={version:1;encoderBackend:'wasm'|'webgpu'}&Record<typeof timings[number]|typeof counts[number],number>;
+export type GigaComputeObservation={version:1;encoderBackend:'wasm'|'webgpu';rnntPath?:'cpu'|'gpu-resident';residentFallback?:'initialization'|'execution'|'token-mismatch'|'slower';residentTrialMs?:number;referenceTrialMs?:number}&Record<typeof timings[number]|typeof counts[number],number>;
 export function emptyGigaCompute(encoderBackend:GigaComputeObservation['encoderBackend'],pcmSamples:number):GigaComputeObservation{
  return {version:1,encoderBackend,pcmSamples,workerMs:0,melMs:0,encoderMs:0,frameCopyMs:0,decoderMs:0,jointMs:0,argmaxMs:0,formatMs:0,melFrames:0,encodedFrames:0,encodedValues:0,decoderCalls:0,jointCalls:0,logitValues:0};
 }
@@ -13,5 +13,8 @@ export function readGigaCompute(value:unknown):GigaComputeObservation|undefined{
  for(const key of timings){const n=v[key];if(typeof n!=='number'||!Number.isFinite(n)||n<0)return;result[key]=n}
  for(const key of counts){const n=v[key];if(typeof n!=='number'||!Number.isSafeInteger(n)||n<0)return;result[key]=n}
  if(result.pcmSamples<320||result.pcmSamples>480000||result.decoderCalls>result.jointCalls)return;
+ if(v.rnntPath==='cpu'||v.rnntPath==='gpu-resident')result.rnntPath=v.rnntPath;
+ if(v.residentFallback==='initialization'||v.residentFallback==='execution'||v.residentFallback==='token-mismatch'||v.residentFallback==='slower')result.residentFallback=v.residentFallback;
+ for(const key of ['residentTrialMs','referenceTrialMs'] as const){const n=v[key];if(typeof n==='number'&&Number.isFinite(n)&&n>=0)result[key]=n}
  return result;
 }

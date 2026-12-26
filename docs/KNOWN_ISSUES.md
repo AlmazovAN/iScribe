@@ -395,3 +395,6 @@ Durations are wall-time, not operator assignment, GPU utilization or isolated CP
 
 ## RM-04.2 — opt-in GigaAM WebGPU compatibility probe (candidate)
 A successful WebGPU session or requested strict option is not a verified operator placement map. Callbacks may be absent or delayed; graph failure can have shape/device/runtime causes and is not automatically an unsupported operator. Probe time is included in initialization and not comparable to normal ASR timing. Not tested on actual GPU.
+
+## RM-04.3 — GPU-resident RNNT (candidate)
+RM-04.2 hardware probe completed: GPU chaining and argmax matched synthetic checks, but Encoder and Joint failed requested strict CPU-fallback disablement. Resident placement does not prove all operators use the GPU. Per-token readback, graph dispatch and CPU/GPU synchronization may cost more than WASM. The new route falls back on initialization/execution failure, token/frame mismatch or a second paired window >20% and >150 ms slower. First two reference comparisons add extra work; compare actual route and timing. Encoder INT8 graph remains unchanged and is the dominant measured phase; hardware speed improvement is not established.

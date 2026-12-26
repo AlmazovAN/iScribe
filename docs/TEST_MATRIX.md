@@ -589,3 +589,6 @@ Added numeric validated observation regression; syntax checks only. Full local C
 
 ## RM-04.2 — opt-in GigaAM WebGPU compatibility probe (candidate)
 Validation tests cover opt-in, numeric report, worker retirement before primary initialization. Syntax check only; full local CI and actual WebGPU hardware NOT TESTED. In logging-enabled fresh HTML, use a short GigaAM v4 run with cached weights and `#giga-gpu-probe=1`; export and inspect `model-ready.gigaGpuProbe`.
+
+## RM-04.3 — GPU-resident RNNT (candidate)
+Regression checks cover token/frame equality, argmax bounds/tie rule and bounded route telemetry. Real WebGPU shader execution, repeated-window equivalence and local CI require user acceptance. On clean tab without probe flag, run the same 93-window track in Medium, speakers disabled, export diagnostics; compare rnntPath, residentFallback, paired timings and ASR wall time. Confirm CPU fallback and no changed text/timestamps. Do not equate mocked tests with hardware acceptance.
