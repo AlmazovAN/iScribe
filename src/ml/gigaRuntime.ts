@@ -4,16 +4,16 @@ import {InferenceSession,Tensor,env} from 'onnxruntime-web/webgpu';
 import {features,words} from './gigaFeatures';
 import {openWeights} from './gigaStorage';
 import {gigaSize,type GigaId} from './giga';
-import {gigaFiles} from './gigaFiles';
+import {gigaFiles,gigaFp16Encoder} from './gigaFiles';
 import {emptyGigaCompute,type GigaComputeObservation} from '../performance/gigaCompute';
+import {floatToHalf,halfToFloat,type GigaEncoderPrecision} from '../performance/gigaTrial';
 import {createGigaResident,sameGigaTokens,gigaResidentSlower,type GigaToken} from './gigaResident';
 
 const cpuSession=(bytes:Uint8Array)=>InferenceSession.create(bytes,{
  executionProviders:['wasm'],graphOptimizationLevel:'basic',enableCpuMemArena:false
 });
 const notify=(observation:GpuBindingObservation)=>postMessage({type:'iscribe:gpu-binding',observation});
-async function loadEncoder(bytes:Uint8Array,gpu:boolean,high:boolean){
- if(gpu){
+async function tryGpuEncoder(bytes:Uint8Array,high:boolean,resident:boolean,fp16=false){
   // If a preferred device cannot host the graph, try the baseline before
   // switching to CPU. Release an unsuccessful device before any retry.
   for(const preference of high?[gpuPowerPreference(true),gpuPowerPreference()]:[gpuPowerPreference()]){
@@ -21,9 +21,11 @@ async function loadEncoder(bytes:Uint8Array,gpu:boolean,high:boolean){
    let encoder:InferenceSession|undefined;
    try{
     owner=await createAsrGpu(preference,notify);
+    if(fp16&&!owner.device.features.has('shader-f16'))throw new Error('FP16 GPU feature unavailable');
     encoder=await InferenceSession.create(bytes,{
-     executionProviders:[{name:'webgpu',device:owner.device}],graphOptimizationLevel:'all',enableCpuMemArena:false,preferredOutputLocation:{encoded:'gpu-buffer',encoded_len:'cpu'}
+     executionProviders:[{name:'webgpu',device:owner.device}],graphOptimizationLevel:'all',enableCpuMemArena:false,preferredOutputLocation:{encoded:resident?'gpu-buffer':'cpu',encoded_len:'cpu'}
     });
+    if(fp16)await checkFp16Encoder(encoder);
     owner.check();owner.ready();
     return {encoder,backend:'webgpu' as const,checkDevice:owner.check,owner};
    }catch{
@@ -33,19 +35,44 @@ async function loadEncoder(bytes:Uint8Array,gpu:boolean,high:boolean){
     }
    }
   }
- }
- return {encoder:await cpuSession(bytes),backend:'wasm' as const,checkDevice:undefined,owner:undefined};
+ return undefined;
 }
+const inputKind=(session:InferenceSession)=>(session.inputMetadata[session.inputNames.indexOf('audio_signal')] as {type?:string}|undefined)?.type;
+function encoderInput(session:InferenceSession,data:Float32Array,frames:number){
+ const dims=[1,64,frames];
+ if(inputKind(session)!=='float16')return new Tensor('float32',data,dims);
+ const Native=(globalThis as unknown as {Float16Array?:new(data:Float32Array)=>Uint16Array}).Float16Array;
+ return new Tensor('float16',Native?new Native(data):Uint16Array.from(data,floatToHalf),dims);
+}
+async function encoderValues(encoded:Tensor){
+ const values=await encoded.getData();
+ if(encoded.type==='float32')return values as Float32Array;
+ if(encoded.type!=='float16')throw new Error('Unsupported Encoder output type');
+ return values instanceof Uint16Array?Float32Array.from(values,halfToFloat):Float32Array.from(values as ArrayLike<number>);
+}
+async function checkFp16Encoder(encoder:InferenceSession){
+ const frames=99,inputs={audio_signal:encoderInput(encoder,new Float32Array(64*frames).fill(Math.log(1e-9)),frames),length:new Tensor('int64',BigInt64Array.of(BigInt(frames)),[1])};
+ let output:InferenceSession.OnnxValueMapType|undefined;
+ try{
+  output=await encoder.run(inputs);
+  const {encoded,encoded_len}=output,len=Number(encoded_len.data[0]);
+  if(encoded.dims.length!==3||encoded.dims[0]!==1||encoded.dims[1]!==768||!Number.isSafeInteger(len)||len<1||len>encoded.dims[2])throw new Error('Incompatible FP16 Encoder shape');
+  const data=await encoderValues(encoded);if(data.length!==768*encoded.dims[2]||!data.every(Number.isFinite))throw new Error('Invalid FP16 Encoder values');
+ }finally{for(const t of Object.values(inputs))t.dispose();for(const t of Object.values(output??{}))t.dispose()}
+}
+function dropBytes(bytes:Uint8Array){const buffer=bytes.buffer as ArrayBuffer&{transfer?:(size:number)=>ArrayBuffer};buffer.transfer?.(0);}
 
-export async function loadGiga(id:GigaId,gpu:boolean,high=false){
+
+export async function loadGiga(id:GigaId,gpu:boolean,high=false,requested:GigaEncoderPrecision='int8',residentRequested=false){
  env.wasm.numThreads=1;
  env.wasm.proxy=false;
- const files=gigaFiles[id],total=gigaSize(id);
+ const files=gigaFiles[id],baseTotal=gigaSize(id);
+ const gpuV4=gpu&&id==='gigaam-v4-rnnt',tryFp16=gpuV4&&requested==='fp16';
+ let total=baseTotal+(tryFp16?gigaFp16Encoder.size-files.encoder.size:0);
  const cache=await openWeights().catch(()=>undefined);
  let loaded=0,requests=0;
  const progress=()=>postMessage({type:'giga-progress',loaded,total,requests});
- async function read(key:keyof typeof files){
-  const f=files[key];
+ async function read(key:keyof typeof files,f:{url:string;size:number;hash:string}=files[key]){
   const bytes=new Uint8Array(f.size);
   const local=await cache?.read(f,bytes).catch(()=>false);
   let n=0,last=0;
@@ -76,18 +103,37 @@ export async function loadGiga(id:GigaId,gpu:boolean,high=false){
  const blank=vocab.indexOf('<blk>');
  if(blank<0)throw new Error('GigaAM: отсутствует словарь');
  const decoderBytes=await read('decoder'),jointBytes=await read('joint');
- const encoderBytes=await read('encoder');
- const {encoder,backend,checkDevice,owner}=await loadEncoder(encoderBytes,gpu&&id==='gigaam-v4-rnnt',high);
- // ORT has copied the verified file into its own memory. Drop the external
- // staging allocation before another worker starts loading the same weights.
- const buffer=encoderBytes.buffer as ArrayBuffer&{transfer?:(size:number)=>ArrayBuffer};
- buffer.transfer?.(0);
+ let selected:Awaited<ReturnType<typeof tryGpuEncoder>>=undefined;
+ let encoderPrecision:GigaEncoderPrecision='int8';
+ let encoderFallback:GigaComputeObservation['encoderFallback'];
+ if(tryFp16){
+  let bytes:Uint8Array|undefined;
+  const sharedLoaded=loaded;
+  try{
+   bytes=await read('encoder',gigaFp16Encoder);
+   selected=await tryGpuEncoder(bytes,high,false,true);
+   if(selected)encoderPrecision='fp16';else encoderFallback='gpu-init';
+  }catch{encoderFallback='download-or-validation'}
+  finally{if(bytes)dropBytes(bytes)}
+  if(!selected){total=baseTotal;loaded=sharedLoaded;progress()}
+ }
+ let fallbackEncoder:InferenceSession|undefined;
+ if(!selected){
+  const bytes=await read('encoder');
+  try{
+   selected=gpuV4?await tryGpuEncoder(bytes,high,residentRequested&&requested==='int8'):undefined;
+   if(!selected)fallbackEncoder=await cpuSession(bytes);
+  }finally{dropBytes(bytes)}
+ }
+ const encoder=selected?.encoder??fallbackEncoder!;
+ const backend=selected?.backend??'wasm';
+ const checkDevice=selected?.checkDevice,owner=selected?.owner;
  const multi=id==='gigaam-multilingual-v2';
  const int=(x:number,dims:number[])=>new Tensor('int64',BigInt64Array.of(BigInt(x)),dims);
  const state=()=>new Tensor('float32',new Float32Array(320),[1,1,320]);
  let resident:Awaited<ReturnType<typeof createGigaResident>>|undefined;
  let residentFailure: GigaComputeObservation['residentFallback'];
- if(owner)try{resident=await createGigaResident(owner,decoderBytes,jointBytes,vocab,blank)}catch{residentFailure='initialization'}
+ if(owner&&residentRequested&&requested==='int8')try{resident=await createGigaResident(owner,decoderBytes,jointBytes,vocab,blank)}catch{residentFailure='initialization'}
  let cpu:Promise<{decoder:InferenceSession;joint:InferenceSession}>|undefined;
  const cpuGraphs=()=>cpu??=(async()=>{
   const decoder=await cpuSession(decoderBytes);
@@ -103,7 +149,7 @@ export async function loadGiga(id:GigaId,gpu:boolean,high=false){
   const tokens:GigaToken[]=[];
   let h:Tensor=state(),c:Tensor=state(),dec:Tensor|undefined,decOriginal:Tensor|undefined,last=blank;
   try{
-  const values=await encoded.getData() as Float32Array;
+  const values=await encoderValues(encoded);
   profile.encodedValues=values.length;profile.encodedFrames=frames;
   for(let t=0;t<profile.encodedFrames;t++){
    const copyStarted=performance.now();
@@ -141,7 +187,9 @@ export async function loadGiga(id:GigaId,gpu:boolean,high=false){
   const melStarted=performance.now();
   const {frames,data}=features(audio);
   profile.melMs=performance.now()-melStarted;profile.melFrames=frames;
-  const inputs:Record<string,Tensor>={audio_signal:new Tensor('float32',data,[1,64,frames]),length:int(frames,[1])};
+  profile.encoderPrecision=encoderPrecision;profile.encoderRequested=gpuV4?requested:'int8';
+  if(encoderFallback)profile.encoderFallback=encoderFallback;
+  const inputs:Record<string,Tensor>={audio_signal:encoderPrecision==='fp16'?encoderInput(encoder,data,frames):new Tensor('float32',data,[1,64,frames]),length:int(frames,[1])};
   if(multi){
    const vector=new Float32Array(32);vector[language==='en'?2:1]=1;
    inputs.language_vector=new Tensor('float32',vector,[1,32]);

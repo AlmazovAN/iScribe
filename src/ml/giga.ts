@@ -1,5 +1,5 @@
 import {openWeights} from './gigaStorage';
-import {gigaFiles} from './gigaFiles';
+import {gigaFiles,gigaFp16Encoder} from './gigaFiles';
 export type GigaId=keyof typeof gigaFiles;
 export function isGiga(id:string):id is GigaId{return Object.hasOwn(gigaFiles,id)}
 export function gigaSize(id:GigaId){return Object.values(gigaFiles[id]).reduce((n,f)=>n+f.size,0)}
@@ -15,5 +15,5 @@ export async function gigaInfo(id:GigaId){
 
 export async function removeGigaFiles(id:GigaId){
  const cache=await openWeights();
- try{await cache.remove(Object.values(gigaFiles[id]))}finally{cache.close()}
+ try{await cache.remove([...Object.values(gigaFiles[id]),...(id==='gigaam-v4-rnnt'?[gigaFp16Encoder]:[])])}finally{cache.close()}
 }
