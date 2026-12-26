@@ -193,7 +193,10 @@ export class ModelManager{
  }
  async cacheInfo(id:AsrModelId){return isGiga(id)?gigaInfo(id):inspectWhisperCache(repos[id])}
  async cached(id:AsrModelId){return isGiga(id)?(await gigaInfo(id)).cached:checkWhisperCache(repos[id])}
- async prepare(id:AsrModelId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean}={}):Promise<PreparedModel>{
+ async prepare(id:AsrModelId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean;auxiliaryGpuPreference?:GPUPowerPreference}={}):Promise<PreparedModel>{
+  // The optional GPU worker follows the primary's chosen preference; it
+  // never benchmarks adapters or retries model initialization independently.
+  if(options.auxiliaryGpuPreference)return this.prepareOnce(id,{...options,backend:'webgpu'});
   if(this.active!==id||this.needsGpuPolicyRefresh())this.gpuFallback=null;
   const before=this.generation;
   const canLow=()=>this.generation===before+1&&this.gpuChoice?.high===true&&!this.resourceBlocked&&!this.busy;
@@ -239,7 +242,7 @@ export class ModelManager{
   }
   return prepared;
  }
- private async prepareOnce(id:AsrModelId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean;lowGpu?:boolean}={}):Promise<PreparedModel>{
+ private async prepareOnce(id:AsrModelId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean;lowGpu?:boolean;auxiliaryGpuPreference?:GPUPowerPreference}={}):Promise<PreparedModel>{
   this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
   const required=options.wasmOnly?'wasm':isGiga(id)
@@ -276,8 +279,9 @@ export class ModelManager{
    this.gpuChoice=null;this.gpuBinding=null;
    {
     const refresh=this.refreshGpu;this.refreshGpu=false;
-    if(max&&required!=='wasm')this.onProgress('Сравнение графических адаптеров…',null);
+    if(max&&required!=='wasm'&&!options.auxiliaryGpuPreference)this.onProgress('Сравнение графических адаптеров…',null);
     const choice=required==='wasm'||required==='webnn'?{model:id,high:false,reason:required==='wasm'?'cpu':'webnn'}:
+     options.auxiliaryGpuPreference?{model:id,high:options.auxiliaryGpuPreference==='high-performance',reason:'primary-preference'}:
      await chooseGpu(id,globalThis.navigator?.gpu,refresh,max&&!options.lowGpu);
     if(generation!==this.generation)throw new Error('Операция отменена.');
     this.gpuChoice=options.lowGpu?{...choice,reason:'high-session-failed-low-power'}:choice;

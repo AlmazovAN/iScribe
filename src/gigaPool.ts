@@ -2,7 +2,8 @@ import {absoluteSegments} from './jobs';
 import {ASR_AHEAD,type AsrQueue,type QueueHost} from './asrQueue';
 import {AsrQualityError,inspectRawAsr} from './ml/asrQuality';
 
-export type GigaLane='webgpu'|'wasm'|'wasm2';
+export type GigaLane='webgpu'|'webgpu2'|'wasm'|'wasm2';
+export const isGpuLane=(lane:GigaLane):boolean=>lane==='webgpu'||lane==='webgpu2';
 export type GigaPool={lanes:GigaLane[];canStart:()=>boolean;end:number};
 
 // One coordinator owns the decoder and all IndexedDB writes. Only inference
@@ -27,7 +28,7 @@ export async function runGigaPool(host:QueueHost,pool:GigaPool){
   for(const lane of pool.lanes){
    if(drain||!pool.canStart())break;
    if(pending.has(lane))continue;
-   if(retry&&lane!=='webgpu'){
+   if(retry&&!isGpuLane(lane)){
     const {i,pcm}=retry;retry=undefined;
     await dispatch(lane,i,pcm,2);
    }else if(next<pool.end&&next<=cursor+ASR_AHEAD){
@@ -46,7 +47,7 @@ export async function runGigaPool(host:QueueHost,pool:GigaPool){
   if(!output){
    // A GPU miss goes to the first free CPU. A second fault drains the
    // pool and leaves durable reservations to the normal recovery queue.
-   if(lane==='webgpu'&&!retry&&!drain)retry={i,pcm};
+   if(isGpuLane(lane)&&!retry&&!drain)retry={i,pcm};
    else drain=true;
    continue;
   }

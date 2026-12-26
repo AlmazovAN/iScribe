@@ -1,6 +1,6 @@
 import {getModelCapabilities} from './performance/modelCapabilities';
 import {enhance,type Enhancement} from './enhance';
-import {runGigaPool,type GigaLane,type GigaPool} from './gigaPool';
+import {runGigaPool,isGpuLane,type GigaLane,type GigaPool} from './gigaPool';
 import {asrComputeLane,observeAsrCompute} from './performance/asrCompute';
 import {recoverAsrQueue,partialTranscript,type QueueHost} from './asrQueue';
 import {memoryMark,setMemoryLogging} from './performance/memoryProfiler';
@@ -49,10 +49,10 @@ import {VAD_CONTRACT,SILERO_BLOB,validateVadReport,type VadReport} from './ml/va
 import {buildSpeechWindows,validateSpeechPlan,SEGMENTATION_CONTRACT,type SpeechWindowPlan} from './speechSegmentation';
 import {inspectRawAsr,inspectOwnedAsr,addAsrQuality,AsrQualityError} from './ml/asrQuality';
 import {ALIGNMENT_CONTRACT,ALIGNMENT_MAX_SEGMENTS,alignmentInputs,alignmentMatches,alignmentSummary,alignmentExport,validateAlignmentReport,validateAlignmentCheckpoint,type AlignmentCheckpoint,type AlignmentReport} from './ml/forcedAlignment';
-import {executionProfile,boundaryPauseMs,observeResourcePause,observeWindowPolicy,asrAuxiliaryLimit} from './performance/resourcePolicy';
+import {executionProfile,boundaryPauseMs,observeResourcePause,observeWindowPolicy} from './performance/resourcePolicy';
 import type {PerformanceMode,ResourcePolicy} from './performance/types';
 export type SpeakerOverlapProgress={state:'running'|'ready'|'fallback';percent:number|null;reason?:string};
-export type ActiveWindows={wasm?:number;wasm2?:number;webgpu?:number};
+export type ActiveWindows={wasm?:number;wasm2?:number;webgpu?:number;webgpu2?:number};
 export type RunnerSnapshot={autoResumePending:boolean;logging:boolean;activeWindows?:ActiveWindows;speakerOverlap?:SpeakerOverlapProgress;jobs:Job[];busy:boolean;ready:boolean;activeId:string|null;notice:string;backend:string;enginePhase:EnginePhase;operation:string;queueCount:number;queuePaused:boolean;queuePausePending:boolean;speakerDownload:'idle'|'pending'|'loading';performanceMode:PerformanceMode;activeResourcePolicy:ResourcePolicy|null};
 type StreamSession={audio:StreamedAudio;raw:StreamedAudio;reads:StreamReadQueue;windows:number;rotations:number;closed:boolean};
 type SplitPart={part:number;totalParts:number};
@@ -103,6 +103,7 @@ export class JobRunner{
  private overlapManager:ModelManager|null=null;
  private readonly createRecoveryManager?:()=>ModelManager;
  private readonly gigaWorkers=new Map<GigaLane,ModelManager>();
+ private gpuAuxReady=false;
  private asrGpuDisabled=false;
  private asrCpuPoolDisabled=false;
  private recoveryManager:ModelManager|null=null;
@@ -174,10 +175,10 @@ export class JobRunner{
   this.state={...this.state,...patch};this.listeners.forEach(fn=>fn());
  }
  private markWindow(backend:string,window?:number){
-  if(backend!=='webgpu'&&backend!=='wasm'&&backend!=='wasm2')return;
+  if(backend!=='webgpu'&&backend!=='webgpu2'&&backend!=='wasm'&&backend!=='wasm2')return;
   const activeWindows={...this.state.activeWindows};
   if(window===undefined)delete activeWindows[backend];else activeWindows[backend]=window;
-  this.set({activeWindows:activeWindows.wasm||activeWindows.wasm2||activeWindows.webgpu?activeWindows:undefined});
+  this.set({activeWindows:activeWindows.wasm||activeWindows.wasm2||activeWindows.webgpu||activeWindows.webgpu2?activeWindows:undefined});
  }
  private patch(id:string,patch:Partial<Job>){this.set({jobs:this.state.jobs.map(j=>j.id===id?{...j,...patch,updated:Date.now()}:j)})}
  private job(id:string){const job=this.state.jobs.find(j=>j.id===id);if(!job)throw new Error('Задание не найдено.');return job}
@@ -192,12 +193,20 @@ export class JobRunner{
   }
   return policy;
  }
+ private primaryGpuExplicit(){
+  return this.manager.gpuBinding?.binding==='explicit-device'&&this.manager.gpuBinding.state==='session-ready';
+ }
+ private observedGpuSessions(){
+  const primary=this.manager.capabilities?.active==='webgpu'&&this.manager.gpuBinding?.state!=='lost'?1:0;
+  const auxiliary=this.gigaWorkers.get('webgpu2');
+  return primary+(this.gpuAuxReady&&auxiliary?.gpuBinding?.state==='session-ready'?1:0);
+ }
  private observeAsrResources(id:string,lane?:string,outcome?:'success'|'failure',failure?:ReturnType<typeof gpuFailureReason>,poolRestriction?:string){
   const policy=this.resources.policy(),manager=this.manager;
   this.bench(id,b=>({...b,asrCompute:observeAsrCompute(b.asrCompute,{
    requestedMode:policy.requested,effectiveMode:policy.effective,probe:manager.gpuChoice,
-   binding:manager.gpuBinding,fallback:manager.gpuFallback,
-   activeGpuSessions:manager.capabilities?.active==='webgpu'&&manager.gpuBinding?.state!=='lost'?1:0,
+   binding:manager.gpuBinding,auxiliaryBinding:this.gigaWorkers.get('webgpu2')?.gpuBinding,fallback:manager.gpuFallback,
+   activeGpuSessions:this.observedGpuSessions(),
    lane:lane===undefined?undefined:asrComputeLane(lane),outcome,failure,poolRestriction
   })}));
  }
@@ -1293,7 +1302,8 @@ export class JobRunner{
     this.bench(id,b=>({...b,resources:observeWindowPolicy(b.resources,policy)}));
     const mainBackend=this.manager.capabilities?.active??this.state.backend;
     const previous=this.job(id).recoveryLedger?.operations.asr;
-    const auxiliaryLimit=this.asrCpuPoolDisabled?0:asrAuxiliaryLimit(params.model,policy,collectDeviceHints(),mainBackend);
+    const laneBudget=this.resources.asrLaneBudget(params.model,mainBackend,this.primaryGpuExplicit());
+    const auxiliaryLimit=this.asrCpuPoolDisabled?0:laneBudget.cpu+laneBudget.gpu;
     const poolReason:TraceEvent['poolReason']=!allowPool?'model-or-factory':
      !(policy.effective!=='eco'||(policy.requested==='eco'&&mainBackend==='webgpu'))?'mode':
      policy.adaptiveBudget?.auxiliaryAllowed===false?'adaptive-budget':auxiliaryLimit===0?'resource-budget':windows.length-index<2?'remaining-windows':previous&&!previous.done?'recovery':
@@ -1305,33 +1315,50 @@ export class JobRunner{
      this.check();
      const limit=mainBackend==='wasm'&&gigaGpu&&!this.asrGpuDisabled?Math.min(windows.length,index+retryInterval-cpuWindows-1):windows.length;
      const count=Math.min(auxiliaryLimit,limit-index-1);
+     const cpuLanes:('wasm'|'wasm2')[]=mainBackend==='webgpu'?['wasm','wasm2']:['wasm2'];
+     const planned:Exclude<GigaLane,'webgpu'>[]=cpuLanes.slice(0,laneBudget.cpu);
+     if(laneBudget.gpu)planned.push('webgpu2');
      if(whisperPool&&this.overlapManager){await this.stopSpeakerOverlap('параллельное распознавание Whisper');this.check();if(this.overlapRetirementFailed)throw new WorkerDisposalError()}
      const lanes:GigaLane[]=[mainBackend==='webgpu'?'webgpu':'wasm'];
      try{
       // Start one session at a time to bound simultaneous weight staging.
       this.traceEvent(id,'pool-admission','asr',{window:index+1,poolReason:'allowed',poolRequestedAuxiliaries:count});
       if(await this.manager.cached(params.model)){
-       for(let n=0;n<count;n++){
+
+       for(const lane of planned.slice(0,count)){
         this.check();if(this.sampleAdaptiveBudget(id).adaptiveBudget?.auxiliaryAllowed===false)break;
-        const lane=lanes.includes('wasm')?'wasm2':'wasm';
+        const gpuLane=isGpuLane(lane);
+        const currentBudget=this.resources.asrLaneBudget(params.model,mainBackend,this.primaryGpuExplicit());
+        if(gpuLane&&!currentBudget.gpu||!gpuLane&&currentBudget.cpu<=lanes.filter(l=>!isGpuLane(l)).length-(mainBackend==='wasm'?1:0))break;
         const auxiliary=this.createRecoveryManager!();
         this.gigaWorkers.set(lane,auxiliary);
         this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'registered'});
-        auxiliary.forceSingleWasmThread=true;auxiliary.resourcePolicy=policy;
-        this.set({operation:'Подготовка '+(whisperPool?'Whisper':'GigaAM')+' · CPU '+(lane==='wasm'?1:2)});
+
+        auxiliary.forceSingleWasmThread=!gpuLane;
+        auxiliary.resourcePolicy=gpuLane?{...policy,targetWasmThreads:1}:policy;
+        this.set({operation:'Подготовка '+(whisperPool?'Whisper':'GigaAM')+' · '+(gpuLane?'GPU 2':'CPU '+(lane==='wasm'?1:2))});
         try{
-         const prepared=await auxiliary.prepare(params.model,{wasmOnly:true});
+         const preference=policy.requested==='max'&&(this.manager.gpuBinding?.actualPreference??this.manager.gpuBinding?.preference)==='high-performance'?'high-performance':'low-power';
+         const prepared=await auxiliary.prepare(params.model,gpuLane?{backend:'webgpu',auxiliaryGpuPreference:preference}:{wasmOnly:true});
          this.check();
-         if(prepared.backend!=='wasm'){this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'failed'});break}
+         if(gpuLane?(prepared.backend!=='webgpu'||auxiliary.gpuBinding?.state!=='session-ready'||auxiliary.gpuBinding.binding!=='explicit-device'):prepared.backend!=='wasm'){
+          if(!gpuLane){this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'failed'});break}
+          throw Object.assign(new Error('WebGPU unavailable'),{code:'gpu-unavailable'});
+         }
          lanes.push(lane);
+         if(gpuLane){this.gpuAuxReady=true;this.observeAsrResources(id)}
          this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'ready'});
         }catch(error){
          this.check();if(resourceFailure(error)||gpuFailureReason(error)==='resource')this.sampleAdaptiveBudget(id,true);
          this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'failed'});
-         this.observeAsrResources(id,undefined,undefined,undefined,'auxiliary-init-failed');
-         this.asrCpuPoolDisabled=true;
-         if(auxiliary.resourceBlocked)throw new WorkerDisposalError();
-         this.set({notice:'Не удалось запустить дополнительный CPU Worker. Продолжаем с доступными устройствами.'});
+         this.observeAsrResources(id,undefined,undefined,undefined,gpuLane?'auxiliary-gpu-init-failed':'auxiliary-init-failed');
+         if(gpuLane){
+          this.resources.disableAuxiliaryGpu();this.gpuAuxReady=false;
+          auxiliary.cancel();this.gigaWorkers.delete(lane);
+          this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'cancel-requested'});
+         }else this.asrCpuPoolDisabled=true;
+         if(auxiliary.resourceBlocked){this.blockResources();throw new WorkerDisposalError()}
+         this.set({notice:'Не удалось запустить дополнительный '+(gpuLane?'GPU':'CPU')+' Worker. Продолжаем с доступными устройствами.'});
          break;
         }
        }
@@ -1339,8 +1366,12 @@ export class JobRunner{
       this.check();
       if(lanes.length>1){
        const pool:GigaPool={lanes,end:limit,canStart:()=>{
+
         const current=this.sampleAdaptiveBudget(id);
-        return !this.asrCpuPoolDisabled&&(!this.asrGpuDisabled||mainBackend==='wasm')&&asrAuxiliaryLimit(params.model,current,collectDeviceHints(),mainBackend)>=lanes.length-1&&
+        const budget=this.resources.asrLaneBudget(params.model,mainBackend,this.primaryGpuExplicit());
+        const cpuCount=lanes.filter(l=>!isGpuLane(l)).length-(mainBackend==='wasm'?1:0);
+        return !this.asrCpuPoolDisabled&&(!this.asrGpuDisabled||mainBackend==='wasm')&&budget.cpu>=cpuCount&&
+          (!lanes.includes('webgpu2')||budget.gpu>=1)&&
           !(mainBackend==='webgpu'&&current.requested!==policy.requested);
        }};
        const cursor=await this.recoverGpuQueue(id,params,windows,audio,file,session,undefined,checkpoints,pool);
@@ -1350,7 +1381,7 @@ export class JobRunner{
      }finally{
       let blocked=false;
       for(const [lane,auxiliary] of this.gigaWorkers){auxiliary.cancel();blocked||=auxiliary.resourceBlocked;if(lane!=='webgpu')this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'cancel-requested'})}
-      this.gigaWorkers.clear();
+      this.gigaWorkers.clear();this.gpuAuxReady=false;
       if(blocked){this.blockResources();throw new WorkerDisposalError()}
      }
      if(lanes.length>1){
@@ -1814,8 +1845,8 @@ export class JobRunner{
    },
    infer:async(i,pcm,attempt,ahead,lane)=>{
     if(!lane&&this.asrGpuDisabled)await ensureMainCpu();
-    const wasm=lane?lane!=='webgpu':this.asrGpuDisabled||cpuOnly||cpuReady||(!this.asrCpuPoolDisabled||!gpuReady)&&attempt%2===0,backend=wasm?'wasm':'webgpu';
-    const fields={window:i+1,totalWindows,attempt,backend} as const;
+    const wasm=lane?!isGpuLane(lane):this.asrGpuDisabled||cpuOnly||cpuReady||(!this.asrCpuPoolDisabled||!gpuReady)&&attempt%2===0,backend=wasm?'wasm':'webgpu';
+    const fields={window:i+1,totalWindows,attempt,backend,...(lane==='webgpu2'?{poolLane:'webgpu2' as const}:{})} as const;
     const reuseMainCpu=!lane&&wasm&&cpuReady;
     const worker=lane?this.gigaWorkers.get(lane)??this.manager:wasm&&!reuseMainCpu?createWasm():this.manager;
     if(wasm&&!lane&&!reuseMainCpu)this.recoveryManager=worker;
@@ -1833,7 +1864,7 @@ export class JobRunner{
        modelCacheBefore:prepared.cachedBefore,modelCacheAfter:prepared.cached,modelHttpRequests:prepared.httpRequests});
       if(prepared.backend!=='wasm')throw new Error('Резервный WASM не инициализирован.');
       this.bench(id,b=>({...b,workerRecoveries:b.workerRecoveries+1}));
-     }else if(!wasm)await ensureGpu();
+     }else if(!wasm&&worker===this.manager)await ensureGpu();
      this.check();
      this.traceEvent(id,ahead?'asr-lookahead-dispatch':'window-dispatch','asr',fields);
      this.bench(id,b=>({...b,profiler:observeBackend(b.profiler??emptyPerformanceProfile(),backend,backend),
@@ -1858,16 +1889,22 @@ export class JobRunner{
      if(resourceFailure(error)||gpuFailureReason(error)==='resource')this.sampleAdaptiveBudget(id,true);
      this.observeAsrResources(id,lane??backend,'failure',wasm?null:gpuFailureReason(error));
      if(!wasm){
-      gpuReady=false;
-      if(gpuFailureReason(error)){
-       this.asrGpuDisabled=true;this.resources.restrictAfterRecovery();worker.cancel();
+      if(worker===this.manager){
+       gpuReady=false;
+       if(gpuFailureReason(error)){
+        this.asrGpuDisabled=true;this.resources.restrictAfterRecovery();worker.cancel();
+       }
       }
       const snapshot=started===undefined?null:worker.lastDecoderSnapshot;
       if(snapshot)this.bench(id,b=>({...b,profiler:{...(b.profiler??emptyPerformanceProfile()),
        gpuProfile:mergeGpuProfile(b.profiler?.gpuProfile,snapshot,i+1,attempt)}}));
      }
-     const auxiliaryFailure=Boolean(lane&&worker!==this.manager&&wasm&&(resourceFailure(error)||gpuFailureReason(error)==='resource'||isRetryableAsrError(error)));
-     if(auxiliaryFailure){this.asrCpuPoolDisabled=true;worker.cancel();this.observeAsrResources(id,undefined,undefined,undefined,'auxiliary-inference-failed')}
+     const auxiliaryFailure=Boolean(lane&&worker!==this.manager&&(resourceFailure(error)||Boolean(gpuFailureReason(error))||isRetryableAsrError(error,backend)));
+     if(auxiliaryFailure){
+      if(lane==='webgpu2'){this.resources.disableAuxiliaryGpu();this.gpuAuxReady=false}
+      else this.asrCpuPoolDisabled=true;
+      worker.cancel();this.observeAsrResources(id,undefined,undefined,undefined,lane==='webgpu2'?'auxiliary-gpu-inference-failed':'auxiliary-inference-failed');
+     }
      if(worker.resourceBlocked)throw new WorkerDisposalError();
      this.traceEvent(id,ahead?'asr-lookahead-error':'window-error','asr',{...fields,errorKind:traceErrorKind(error),recoveryReason:wasm?undefined:gpuFailureReason(error)??undefined});
      if(started!==undefined)this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',benchmarkNow()-started!),attempts:b.attempts+1,failedAttempts:b.failedAttempts+1}));
@@ -2143,10 +2180,10 @@ export class JobRunner{
    activeWindows:{...this.state.activeWindows},
    registeredAuxiliaryLanes:[...this.gigaWorkers.keys()],
    mainBackend:this.manager.capabilities?.active??null,
-   activeGpuSessions:this.manager.capabilities?.active==='webgpu'&&this.manager.gpuBinding?.state!=='lost'?1:0,
-   activeGpuWindows:this.state.activeWindows?.webgpu?1:0,
-   gpuBinding:this.manager.gpuBinding??null,gpuFallback:this.manager.gpuFallback??null,
-   physicalGpuIdentity:'unconfirmed',parallelGpuRestriction:'physical-adapter-identity-not-exposed',
+   activeGpuSessions:this.observedGpuSessions(),
+   activeGpuWindows:(this.state.activeWindows?.webgpu?1:0)+(this.state.activeWindows?.webgpu2?1:0),
+   gpuBinding:this.manager.gpuBinding??null,auxiliaryGpuBinding:this.gigaWorkers.get('webgpu2')?.gpuBinding??null,gpuFallback:this.manager.gpuFallback??null,
+   physicalGpuIdentity:'unconfirmed',parallelGpuRestriction:'two-logical-sessions-physical-identity-unconfirmed',
    limitation:'Live snapshot of logical ASR workers; registered lanes are not proof of initialized sessions.'
   }:undefined;
   this.diagnosticDownload({...report,...(liveResources?{liveResources}:{}),...(this.manager.gpuChoice?{lastGpuProbe:{...this.manager.gpuChoice,backend:this.manager.capabilities?.active,binding:this.manager.gpuBinding,fallback:this.manager.gpuFallback}}:{})},'iscribe_diagnostics_'+report.generatedAt.replace(/\D/g,'')+'.json');

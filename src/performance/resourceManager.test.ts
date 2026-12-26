@@ -114,3 +114,22 @@ it('PERF-07 keeps normal budgets on unknown heap and restricts optional work on 
  manager.beginRun();
  expect(manager.policy().adaptiveBudget).toMatchObject({auxiliaryAllowed:true,reason:null,peakHeapRatio:null});
 });
+
+
+it('PERF-07.1 manager admits two CPU and two GPU sessions in both fast modes under the same budget',()=>{
+ let ratio:number|null=null;
+ const manager=new ResourceManager(null,device,()=>ratio);
+ for(const mode of ['medium','max'] as const){
+  manager.select(mode);
+  expect(manager.asrLaneBudget('gigaam-v4-rnnt','webgpu',true)).toEqual({cpu:2,gpu:1});
+  expect(manager.asrLaneBudget('whisper-small','webgpu',true)).toEqual({cpu:2,gpu:1});
+  expect(manager.asrLaneBudget('gigaam-v4-rnnt','webgpu',false)).toEqual({cpu:2,gpu:0});
+  expect(manager.asrLaneBudget('gigaam-multilingual-v2','wasm',false)).toEqual({cpu:1,gpu:0});
+ }
+ manager.select('eco');
+ expect(manager.asrLaneBudget('gigaam-v4-rnnt','webgpu',true)).toEqual({cpu:1,gpu:0});
+ manager.select('medium');manager.disableAuxiliaryGpu();
+ expect(manager.asrLaneBudget('gigaam-v4-rnnt','webgpu',true)).toEqual({cpu:2,gpu:0});
+ ratio=.95;manager.sampleMemoryPressure();
+ expect(manager.asrLaneBudget('gigaam-v4-rnnt','webgpu',true)).toEqual({cpu:0,gpu:0});
+});

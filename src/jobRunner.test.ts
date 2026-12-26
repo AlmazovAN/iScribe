@@ -1985,3 +1985,94 @@ it('PERF-07 drains the pool at a window boundary after observed heap pressure wi
  expect(saved.trace?.filter(e=>e.code==='checkpoint-committed').map(e=>e.window)).toEqual([1,2,3,4]);
  expect(saved.benchmark?.resources?.lastPolicy.adaptiveBudget).toMatchObject({auxiliaryAllowed:false,reason:'heap-limit'});
 });
+
+
+it('PERF-07.1 admits four independent GigaAM windows in medium and commits only in order',async()=>{
+ admitGigaPool();
+ const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake,gpu2=setup().fake;
+ const binding={preference:'low-power',actualPreference:'low-power',binding:'explicit-device',state:'session-ready',physicalIdentity:'unconfirmed'} as const;
+ Object.assign(fake,{capabilities:{active:'webgpu'},gpuBinding:binding,gigaGpu:true,cached:vi.fn(async()=>true)});
+ Object.assign(gpu2,{capabilities:{active:'webgpu'},gpuBinding:binding});
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
+ gpu2.prepare.mockImplementation(async model=>{gpu2.active=model;return {cached:true,backend:'webgpu'}});
+ decode.mockResolvedValue(new Float32Array(105*16000));
+ const extras=[a,b,gpu2],createRecoveryManager=vi.fn(()=>extras.shift() as unknown as ModelManager);
+ const resources=new ResourceManager(null,undefined,()=>null);
+ const runner=new JobRunner({store,resources,manager:fake as unknown as ModelManager,createRecoveryManager,decode,download:()=>{}});
+ const release:(()=>void)[]=[];
+ for(const [index,worker] of [fake,a,b,gpu2].entries())worker.transcribe.mockImplementationOnce(()=>new Promise(resolve=>{release[index]=()=>resolve([{start:3,end:4,text:String(index+1)}])}));
+ await runner.init();runner.setPerformanceMode('medium');
+ await runner.add([new File(['a'],'four-lane.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);
+ await vi.waitFor(()=>expect(runner.snapshot().activeWindows).toEqual({webgpu:1,wasm:2,wasm2:3,webgpu2:4}),{timeout:4000});
+ release[3]();release[2]();release[1]();
+ await vi.waitFor(async()=>expect((await store.get(id,false))?.asrQueue?.[3]?.result).toBeDefined(),{timeout:4000});
+ expect((await store.get(id,false))?.nextWindow).toBe(0);
+ release[0]();await finished(runner);
+ const saved=(await store.get(id,false))!;
+ expect(saved).toMatchObject({stage:'done',asrComplete:true,nextWindow:4});
+ expect(saved.asrQueue).toBeUndefined();
+ expect(saved.segments.map(x=>x.text)).toEqual(['1','2','3','4']);
+ expect(saved.trace?.filter(e=>e.code==='checkpoint-committed').map(e=>e.window)).toEqual([1,2,3,4]);
+ expect(saved.benchmark?.asrCompute?.peakGpuSessions).toBe(2);
+ expect(saved.benchmark?.asrCompute?.successfulInferences.webgpu2).toBe(1);
+ expect(gpu2.prepare).toHaveBeenCalledWith('gigaam-v4-rnnt',{backend:'webgpu',auxiliaryGpuPreference:'low-power'});
+ expect(createRecoveryManager).toHaveBeenCalledTimes(3);
+ expect(gpu2.cancel).toHaveBeenCalled();
+});
+
+it('PERF-07.1 retires an unavailable second GPU without losing the primary GPU or CPU pool',async()=>{
+ admitGigaPool();
+ const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake,gpu2=setup().fake;
+ const binding={preference:'low-power',binding:'explicit-device',state:'session-ready',physicalIdentity:'unconfirmed'} as const;
+ Object.assign(fake,{capabilities:{active:'webgpu'},gpuBinding:binding,gigaGpu:true,cached:vi.fn(async()=>true)});
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
+ gpu2.prepare.mockRejectedValueOnce(Object.assign(new Error('WebGPU unavailable'),{code:'gpu-unavailable'}));
+ decode.mockResolvedValue(new Float32Array(105*16000));
+ const extras=[a,b,gpu2];
+ const runner=new JobRunner({store,resources:new ResourceManager(null,undefined,()=>null),manager:fake as unknown as ModelManager,createRecoveryManager:()=>(extras.shift()??setup().fake) as unknown as ModelManager,decode,download:()=>{}});
+ await runner.init();runner.setPerformanceMode('medium');
+ await runner.add([new File(['a'],'gpu2-unavailable.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);await finished(runner);
+ const saved=(await store.get(id,false))!;
+ expect(saved).toMatchObject({stage:'done',asrComplete:true,nextWindow:4});
+ expect(saved.asrQueue).toBeUndefined();
+ expect(gpu2.transcribe).not.toHaveBeenCalled();
+ expect(gpu2.cancel).toHaveBeenCalled();
+ expect(gpu2.prepare).toHaveBeenCalledOnce();
+ expect(a.transcribe).toHaveBeenCalled();
+ expect(b.transcribe).toHaveBeenCalled();
+ expect(fake.transcribe).toHaveBeenCalled();
+ expect(fake.recover).not.toHaveBeenCalled();
+ expect(saved.trace?.filter(e=>e.code==='checkpoint-committed').map(e=>e.window)).toEqual([1,2,3,4]);
+ expect(saved.benchmark?.asrCompute?.poolRestrictions['auxiliary-gpu-init-failed']).toBe(1);
+});
+
+
+it('PERF-07.1 recovers a failed second-GPU window through the durable queue without disabling a healthy primary',async()=>{
+ admitGigaPool();
+ const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake,gpu2=setup().fake;
+ const binding={preference:'low-power',binding:'explicit-device',state:'session-ready',physicalIdentity:'unconfirmed'} as const;
+ Object.assign(fake,{capabilities:{active:'webgpu'},gpuBinding:binding,gigaGpu:true,cached:vi.fn(async()=>true)});
+ Object.assign(gpu2,{capabilities:{active:'webgpu'},gpuBinding:binding});
+ fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
+ gpu2.prepare.mockImplementation(async model=>{gpu2.active=model;return {cached:true,backend:'webgpu'}});
+ gpu2.transcribe.mockRejectedValueOnce(Object.assign(new Error('GPU device lost'),{code:'gpu-device-lost'}));
+ decode.mockResolvedValue(new Float32Array(105*16000));
+ const extras=[a,b,gpu2],createRecoveryManager=()=> (extras.shift()??setup().fake) as unknown as ModelManager;
+ const runner=new JobRunner({store,resources:new ResourceManager(null,undefined,()=>null),manager:fake as unknown as ModelManager,createRecoveryManager,decode,download:()=>{}});
+ await runner.init();runner.setPerformanceMode('medium');
+ await runner.add([new File(['a'],'gpu2-loss.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);await finished(runner);
+ const saved=(await store.get(id,false))!;
+ expect(saved).toMatchObject({stage:'done',asrComplete:true,nextWindow:4});
+ expect(saved.asrQueue).toBeUndefined();
+ expect(gpu2.transcribe).toHaveBeenCalledOnce();
+ expect(gpu2.cancel).toHaveBeenCalled();
+ expect(saved.trace?.filter(e=>e.code==='checkpoint-committed').map(e=>e.window)).toEqual([1,2,3,4]);
+ expect(saved.benchmark?.asrCompute?.poolRestrictions['auxiliary-gpu-inference-failed']).toBe(1);
+ expect(saved.benchmark?.asrCompute?.failedInferences.webgpu2).toBe(1);
+});

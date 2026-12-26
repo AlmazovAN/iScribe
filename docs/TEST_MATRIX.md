@@ -556,3 +556,13 @@ JobRow проверяет расположение номеров окон, от
 | Pool pressure mid-job | Drain in-flight work, ordered commits, no replay | NOT TESTED |
 | New run | Reset restriction and re-evaluate | NOT TESTED |
 | Real device under system memory pressure | Collect diagnostics and compare completion/RTF, not inferred RAM/VRAM | NOT TESTED |
+
+## PERF-07.1
+| Scenario | Expected | Status |
+| --- | --- | --- |
+| ResourceManager medium/max | 2 CPU + 2 GPU when admitted; eco 1 + 1; pressure shrinks lanes | NOT TESTED |
+| Four active GigaAM windows | Independent Worker ownership, ordered checkpoint publication, no replay | NOT TESTED |
+| Second GPU init failure | Retire auxiliary; primary GPU and CPU lanes finish | NOT TESTED |
+| UI | Two WebGPU and two WASM window IDs when active | NOT TESTED |
+| Real device | Actual GPU binding and stability; no physical-adapter inference | NOT TESTED |
+| Second GPU device loss | Recover reserved window, retire only auxiliary, ordered commits | NOT TESTED |
