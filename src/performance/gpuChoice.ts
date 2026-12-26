@@ -20,8 +20,8 @@ type Info=GpuAdapterDescription;
 export type GpuBindingObservation={preference:GPUPowerPreference;actualPreference?:GPUPowerPreference|'default';adapter?:Info;
  physicalIdentity:'unconfirmed';binding:'explicit-device'|'none';state:'device-created'|'session-ready'|'lost'|'failed';
  reason?:'adapter-unavailable'|'software-adapter'|'device-create-failed'|'gpu-session-failed'|'gpu-device-lost'};
-export type AdapterEvidence={physicalIdentity:'unconfirmed',comparison:'unknown'|'matching-reported-info'|'different-reported-info',gpuType:'unknown',lowPowerRequested:true,highPerformanceRequested:boolean};
-export function adapterEvidence(low?:Info,high?:Info,highRequested=false):AdapterEvidence{
+export type AdapterEvidence={physicalIdentity:'unconfirmed',comparison:'unknown'|'matching-reported-info'|'different-reported-info',gpuType:'unknown',lowPowerRequested:boolean,highPerformanceRequested:boolean};
+export function adapterEvidence(low?:Info,high?:Info,highRequested=false,lowRequested=true):AdapterEvidence{
  const fields=(a:Info)=>[a.vendor,a.architecture,a.device,a.description].map(v=>v?.trim()||'');
  let comparison:AdapterEvidence['comparison']='unknown';
  if(low&&high){
@@ -29,7 +29,7 @@ export function adapterEvidence(low?:Info,high?:Info,highRequested=false):Adapte
   if(a.some((v,i)=>v&&b[i]&&v!==b[i]))comparison='different-reported-info';
   else if(a.some((v,i)=>v&&v===b[i]))comparison='matching-reported-info';
  }
- return {physicalIdentity:'unconfirmed',comparison,gpuType:'unknown',lowPowerRequested:true,highPerformanceRequested:highRequested};
+ return {physicalIdentity:'unconfirmed',comparison,gpuType:'unknown',lowPowerRequested:lowRequested,highPerformanceRequested:highRequested};
 }
 export type Choice={model:string,high:boolean,reason:string,standard?:Info,candidate?:Info,baseline?:Timing,result?:Timing,cached?:boolean,evidence?:AdapterEvidence};
 export function faster(a:Timing,b:Timing){
@@ -39,11 +39,12 @@ export function faster(a:Timing,b:Timing){
 }
 export async function chooseGpu(model:string,gpu:GPU|undefined,refresh=false,compareHigh=true):Promise<Choice>{
  const choice:Choice={model,high:false,reason:'unavailable'};
- choice.evidence=adapterEvidence(undefined,undefined,false);
+ choice.evidence=adapterEvidence(undefined,undefined,false,false);
  if(!gpu)return choice;
  const controller=new AbortController();
  const signal=controller.signal;
  const probe=async()=>{
+  choice.evidence=adapterEvidence();
   const base=await gpu.requestAdapter({powerPreference:gpuPowerPreference()}).catch(()=>null);
   if(base)choice.standard=describeGpu(base);
   signal.throwIfAborted();
