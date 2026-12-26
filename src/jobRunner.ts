@@ -179,6 +179,13 @@ export class JobRunner{
   const activeWindows={...this.state.activeWindows};
   if(window===undefined)delete activeWindows[backend];else activeWindows[backend]=window;
   this.set({activeWindows:activeWindows.wasm||activeWindows.wasm2||activeWindows.webgpu||activeWindows.webgpu2?activeWindows:undefined});
+  const id=this.state.activeId;
+  if(window!==undefined&&id&&this.state.logging){
+   const cpu=Number(Boolean(activeWindows.wasm))+Number(Boolean(activeWindows.wasm2));
+   const gpu=Number(Boolean(activeWindows.webgpu))+Number(Boolean(activeWindows.webgpu2));
+   const prior=this.job(id).benchmark?.asrCompute;
+   if(cpu>(prior?.peakActiveCpuWindows??-1)||gpu>(prior?.peakActiveGpuWindows??-1)||cpu+gpu>(prior?.peakConcurrentWindows??-1)||cpu===2&&gpu===2&&!prior?.fourLaneOverlapObserved)this.observeAsrResources(id);
+  }
  }
  private patch(id:string,patch:Partial<Job>){this.set({jobs:this.state.jobs.map(j=>j.id===id?{...j,...patch,updated:Date.now()}:j)})}
  private job(id:string){const job=this.state.jobs.find(j=>j.id===id);if(!job)throw new Error('Задание не найдено.');return job}
@@ -207,6 +214,7 @@ export class JobRunner{
    requestedMode:policy.requested,effectiveMode:policy.effective,probe:manager.gpuChoice,
    binding:manager.gpuBinding,auxiliaryBinding:this.gigaWorkers.get('webgpu2')?.gpuBinding,fallback:manager.gpuFallback,
    activeGpuSessions:this.observedGpuSessions(),
+   activeWindows:this.state.activeWindows?{cpu:Number(Boolean(this.state.activeWindows.wasm))+Number(Boolean(this.state.activeWindows.wasm2)),gpu:Number(Boolean(this.state.activeWindows.webgpu))+Number(Boolean(this.state.activeWindows.webgpu2))}:undefined,
    lane:lane===undefined?undefined:asrComputeLane(lane),outcome,failure,poolRestriction
   })}));
  }

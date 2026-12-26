@@ -378,3 +378,6 @@ Browser heap pressure is only a main-thread JS heap signal and may be unavailabl
 
 ## PERF-07.1 limits
 Two logical WebGPU sessions may use the same physical GPU. Hardware occupancy and free VRAM are not exposed by the browser; integrated/discrete adapter selection is advisory. Large v3 retains the prior conservative memory hint guard, and a failed optional session is not re-admitted in the same job. Real hardware acceptance pending.
+
+## Current PERF-08 limitations
+Logical dispatch overlap is not physical execution or utilization. JSON exports are unattested snapshots and repeated exports may duplicate observations. Device/workload equivalence is not inferred; external memory and text/speaker quality checks remain manual. Old logs without simultaneous-lane peaks retain unknown values.

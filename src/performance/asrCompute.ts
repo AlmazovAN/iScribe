@@ -10,11 +10,12 @@ export type AsrComputeObservations={
  successfulInferences:Counts;failedInferences:Counts;
  gpuFailures:Record<string,number>;peakGpuSessions:number;
  poolRestrictions:Record<string,number>;
+ peakActiveCpuWindows?:number;peakActiveGpuWindows?:number;peakConcurrentWindows?:number;fourLaneOverlapObserved?:boolean;
 };
 type Observation={
  requestedMode:PerformanceMode;effectiveMode:PerformanceMode;
  probe?:Choice|null;binding?:GpuBindingObservation|null;auxiliaryBinding?:GpuBindingObservation|null;fallback?:Fallback|null;
- activeGpuSessions:number;lane?:AsrComputeLane;outcome?:'success'|'failure';
+ activeGpuSessions:number;activeWindows?:{cpu:number;gpu:number};lane?:AsrComputeLane;outcome?:'success'|'failure';
  failure?:'gpu-device-lost'|'resource'|'gpu-unavailable'|null;poolRestriction?:string;
 };
 const emptyCounts=():Counts=>({webgpu:0,webgpu2:0,wasm:0,wasm2:0,webnn:0,unknown:0});
@@ -32,11 +33,15 @@ export function observeAsrCompute(previous:AsrComputeObservations|undefined,o:Ob
   lastGpuProbe:o.probe&&o.probe.reason!=='cpu'?o.probe:previous?.lastGpuProbe,
   lastGpuBinding:o.binding??previous?.lastGpuBinding,lastAuxiliaryGpuBinding:o.auxiliaryBinding??previous?.lastAuxiliaryGpuBinding,lastGpuFallback:o.fallback??previous?.lastGpuFallback,
   successfulInferences,failedInferences,gpuFailures,poolRestrictions,
-  peakGpuSessions:Math.max(previous?.peakGpuSessions??0,o.activeGpuSessions)};
+  peakGpuSessions:Math.max(previous?.peakGpuSessions??0,o.activeGpuSessions),
+  peakActiveCpuWindows:o.activeWindows?Math.max(previous?.peakActiveCpuWindows??0,o.activeWindows.cpu):previous?.peakActiveCpuWindows,
+  peakActiveGpuWindows:o.activeWindows?Math.max(previous?.peakActiveGpuWindows??0,o.activeWindows.gpu):previous?.peakActiveGpuWindows,
+  peakConcurrentWindows:o.activeWindows?Math.max(previous?.peakConcurrentWindows??0,o.activeWindows.cpu+o.activeWindows.gpu):previous?.peakConcurrentWindows,
+  fourLaneOverlapObserved:o.activeWindows?Boolean(previous?.fourLaneOverlapObserved||o.activeWindows.cpu===2&&o.activeWindows.gpu===2):previous?.fourLaneOverlapObserved};
 }
 export function asrComputeReport(value:AsrComputeObservations|undefined){
  if(!value)return null;
  return {...value,requestedGpuPreference:value.lastGpuBinding?.preference??(value.lastGpuProbe?value.lastGpuProbe.high?'high-performance':'low-power':null),
   physicalGpuIdentity:'unconfirmed',parallelGpuRestriction:'two-logical-sessions-physical-identity-unconfirmed',
-  limitation:'Counts are observed inference outcomes (not unique committed windows). WASM lanes are dedicated CPU workers; WebGPU can contain CPU operators. GPU sessions count logical ASR workers, not individual ONNX graphs. Adapter properties are browser-reported, not physical identifiers.'};
+  limitation:'Counts are observed inference outcomes (not unique committed windows). WASM lanes are dedicated CPU workers; WebGPU can contain CPU operators. GPU sessions count logical ASR workers, not individual ONNX graphs. Adapter properties are browser-reported, not physical identifiers. Active-window peaks count logical overlapping dispatches, not physical execution or utilization.'};
 }
