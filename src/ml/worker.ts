@@ -323,7 +323,7 @@ receiveGiga(data=>{
     wasm.wasmBinary=await response.arrayBuffer();
    }
    if(data.type==='giga-gpu-probe')return {segments:[],gpuProbe:await probeGigaGpu(data.high===true)};
-   giga=await loadGiga(data.id,data.gpu,data.high);
+   giga=await loadGiga(data.id,data.gpu,data.high,data.encoderPrecision,data.resident);
    return {segments:[],profile:undefined};
   }
   if(!giga)throw new Error('GigaAM не готова');

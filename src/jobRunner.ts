@@ -1,6 +1,7 @@
 import {getModelCapabilities} from './performance/modelCapabilities';
 import {enhance,type Enhancement} from './enhance';
 import {runGigaPool,isGpuLane,type GigaLane,type GigaPool} from './gigaPool';
+import {capGigaLaneBudget,gigaEncoderContract} from './performance/gigaTrial';
 import {asrComputeLane,observeAsrCompute} from './performance/asrCompute';
 import {recoverAsrQueue,partialTranscript,type QueueHost} from './asrQueue';
 import {memoryMark,setMemoryLogging} from './performance/memoryProfiler';
@@ -1252,6 +1253,8 @@ export class JobRunner{
    let previousAttemptEnd:number|undefined,previousInferenceMs=0;
    let webGpuReturnTried=false;
    const gigaGpu=params.model==='gigaam-v4-rnnt'&&this.manager.gigaGpu;
+   const gigaTrialHash=typeof location==='undefined'?'':location.hash;
+   const cappedLaneBudget=(mainBackend:string)=>capGigaLaneBudget(this.resources.asrLaneBudget(params.model,mainBackend,this.primaryGpuExplicit()),params.model,gigaTrialHash);
    if(this.manager.capabilities?.active==='wasm'&&(this.manager.gpuFallback||this.manager.gpuChoice?.reason==='unavailable'))this.asrGpuDisabled=true;
    let cpuWindows=0,retryInterval=1;
    const whisperPool=getModelCapabilities(params.model)?.family==='whisper';
@@ -1310,7 +1313,7 @@ export class JobRunner{
     this.bench(id,b=>({...b,resources:observeWindowPolicy(b.resources,policy)}));
     const mainBackend=this.manager.capabilities?.active??this.state.backend;
     const previous=this.job(id).recoveryLedger?.operations.asr;
-    const laneBudget=this.resources.asrLaneBudget(params.model,mainBackend,this.primaryGpuExplicit());
+    const laneBudget=cappedLaneBudget(mainBackend);
     const auxiliaryLimit=this.asrCpuPoolDisabled?0:laneBudget.cpu+laneBudget.gpu;
     const poolReason:TraceEvent['poolReason']=!allowPool?'model-or-factory':
      !(policy.effective!=='eco'||(policy.requested==='eco'&&mainBackend==='webgpu'))?'mode':
@@ -1336,7 +1339,7 @@ export class JobRunner{
        for(const lane of planned.slice(0,count)){
         this.check();if(this.sampleAdaptiveBudget(id).adaptiveBudget?.auxiliaryAllowed===false)break;
         const gpuLane=isGpuLane(lane);
-        const currentBudget=this.resources.asrLaneBudget(params.model,mainBackend,this.primaryGpuExplicit());
+        const currentBudget=cappedLaneBudget(mainBackend);
         if(gpuLane&&!currentBudget.gpu||!gpuLane&&currentBudget.cpu<=lanes.filter(l=>!isGpuLane(l)).length-(mainBackend==='wasm'?1:0))break;
         const auxiliary=this.createRecoveryManager!();
         this.gigaWorkers.set(lane,auxiliary);
@@ -1376,7 +1379,7 @@ export class JobRunner{
        const pool:GigaPool={lanes,end:limit,canStart:()=>{
 
         const current=this.sampleAdaptiveBudget(id);
-        const budget=this.resources.asrLaneBudget(params.model,mainBackend,this.primaryGpuExplicit());
+        const budget=cappedLaneBudget(mainBackend);
         const cpuCount=lanes.filter(l=>!isGpuLane(l)).length-(mainBackend==='wasm'?1:0);
         return !this.asrCpuPoolDisabled&&(!this.asrGpuDisabled||mainBackend==='wasm')&&budget.cpu>=cpuCount&&
           (!lanes.includes('webgpu2')||budget.gpu>=1)&&
@@ -1486,7 +1489,7 @@ export class JobRunner{
      await checkpoints.saveWindow(profile,window.start,window.end,pcm);
      this.traceEvent(id,'checkpoint-artifact','checkpoint',{artifactStage:'window-pcm',artifactState:'saved',window:index+1});
     }
-    const rawInputs=checkpoints?[profile,window.start,window.end,await checkpoints.pcmInput(pcm),params.model,params.language,params.model.startsWith('gigaam-')?'gigaam-rnnt-int8-v1':'engine-0.1.1-transformers-4.3.1-asr-v1',...(params.enhancement&&params.enhancement!=='off'?['enhance-v1',params.enhancement]:[]),...(this.manager.computeTrial?['d04-compute-fix-v2']:[]),...(this.job(id).windowPlan?[SEGMENTATION_CONTRACT]:[])]:undefined;
+    const rawInputs=checkpoints?[profile,window.start,window.end,await checkpoints.pcmInput(pcm),params.model,params.language,params.model.startsWith('gigaam-')?gigaEncoderContract(params.model,gigaTrialHash):'engine-0.1.1-transformers-4.3.1-asr-v1',...(params.enhancement&&params.enhancement!=='off'?['enhance-v1',params.enhancement]:[]),...(this.manager.computeTrial?['d04-compute-fix-v2']:[]),...(this.job(id).windowPlan?[SEGMENTATION_CONTRACT]:[])]:undefined;
     const raw=checkpoints&&rawInputs?await checkpoints.loadRaw('asr',rawInputs):undefined;
     this.set({operation:'Распознавание'});
     let result:TranscriptSegment[]|undefined=raw as TranscriptSegment[]|undefined,successfulAttemptMs=0;

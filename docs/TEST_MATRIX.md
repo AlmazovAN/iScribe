@@ -592,3 +592,6 @@ Validation tests cover opt-in, numeric report, worker retirement before primary 
 
 ## RM-04.3 — GPU-resident RNNT (candidate)
 Regression checks cover token/frame equality, argmax bounds/tie rule and bounded route telemetry. Real WebGPU shader execution, repeated-window equivalence and local CI require user acceptance. On clean tab without probe flag, run the same 93-window track in Medium, speakers disabled, export diagnostics; compare rnntPath, residentFallback, paired timings and ASR wall time. Confirm CPU fallback and no changed text/timestamps. Do not equate mocked tests with hardware acceptance.
+
+## RM-04.7 — practical comparison (candidate)
+Unit tests cover flags/defaults, lane cap (never increases policy admission), independent cache identity, raw ASR contract, float16 conversions and diagnostic fields. On same 93-window track, speakers disabled, fresh tab/job and logging enabled: A `#giga-encoder=int8&giga-gpu-lanes=2`, B `#giga-encoder=int8&giga-gpu-lanes=1`, C `#giga-encoder=fp16&giga-gpu-lanes=1`; optional D FP16 two lanes if memory permits. No GPU probe flag. First FP16 run may download 474 MB; compare ASR wall time excluding init and inspect encoderRequested/encoderPrecision/encoderFallback, peak GPU/CPU lanes and output text/timestamps. Full local CI, real GPU and quality acceptance NOT TESTED by author.

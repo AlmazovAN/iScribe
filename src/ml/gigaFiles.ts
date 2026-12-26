@@ -44,3 +44,9 @@ export const gigaFiles={
     }
   }
 } as const;
+
+// Same pinned publisher/revision as the INT8 encoder; independent content-addressed cache key.
+export const gigaFp16Encoder={
+ url:'https://huggingface.co/istupakov/gigaam-v4-onnx/resolve/8dc5855a691fb7f77081a46bf74c33980647c137/v4_rnnt_encoder.fp16.onnx',
+ size:473611549,hash:'b2aa1f45e7ccbd414373c9e30b9dee0c2b1e87e40deb048df41bf834b1f27f96'
+} as const;
