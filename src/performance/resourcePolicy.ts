@@ -1,4 +1,5 @@
 import {profiles} from './profiles';
+import {getModelCapabilities} from './modelCapabilities';
 import type {DeviceHints} from './profiler';
 import type {PerformanceMode,ResourcePolicy,ResourceObservations} from './types';
 // Both buttons share the existing fast pipeline. The former medium profile
@@ -70,3 +71,18 @@ export function resourceReport(value:ResourceObservations|undefined,wasmThreadPo
   if(backend==='wasm')return cores>policy.targetWasmThreads?1:0;
   return model==='whisper-base'&&memory>=8&&cores>=6&&policy.effective==='max'?2:1;
  }
+
+// PERF-06: one WebGPU inference worker at most. WebGPU currently exposes no
+// reliable physical identifier for independent multi-adapter admission.
+// Additional lanes are CPU-only and share the existing resource budget.
+export function asrAuxiliaryLimit(model:string,policy:ResourcePolicy,hints:DeviceHints,backend:string):number{
+ const capabilities=getModelCapabilities(model);
+ if(!capabilities?.parallelWasm)return 0;
+ if(capabilities.family==='whisper')return whisperAuxiliaryLimit(model,policy,hints,backend);
+ if(backend!=='webgpu'&&backend!=='wasm')return 0;
+ const cores=hints.logicalProcessors??0,memory=hints.deviceMemoryGiB??0;
+ if(!Number.isFinite(memory)||!Number.isFinite(cores)||memory<4||cores<2)return 0;
+ if(policy.effective==='eco')return policy.requested==='eco'&&backend==='webgpu'?1:0;
+ if(backend==='wasm')return 1;
+ return memory>=8&&cores>=4?2:1;
+}
