@@ -2,7 +2,7 @@ import {collectDeviceHints,type DeviceHints} from './profiler';
 import {AdaptiveBudget,readMainThreadHeapRatio} from './adaptiveBudget';
 import {AdaptivePrefetch} from './adaptivePrefetch';
 import {DEFAULT_PERFORMANCE_MODE} from './profiles';
-import {executionProfile,resolveResourcePolicy} from './resourcePolicy';
+import {asrAuxiliaryLimit,asrGpuAuxiliaryLimit,executionProfile,resolveResourcePolicy} from './resourcePolicy';
 import {isPerformanceMode,type PerformanceMode,type ResourcePolicy} from './types';
 export const RESOURCE_MODE_KEY='iscribe:performance-mode:v1';
 type ModeStorage=Pick<Storage,'getItem'|'setItem'>;
@@ -12,6 +12,7 @@ function browserStorage():ModeStorage|null{
 export class ResourceManager{
  private mode:PerformanceMode=DEFAULT_PERFORMANCE_MODE;
  private cap:PerformanceMode='max';
+ private gpuAuxiliaryDisabled=false;
  private hints:DeviceHints;
  private readonly adaptive=new AdaptivePrefetch();
  private readonly budget=new AdaptiveBudget();
@@ -30,10 +31,16 @@ export class ResourceManager{
   this.mode=mode;
   try{this.storage?.setItem(RESOURCE_MODE_KEY,mode)}catch{/* Keep session preference. */}
  }
- beginRun():void{this.budget.reset();this.adaptive.reset();this.resetTrial();this.cap='max';this.hints=collectDeviceHints()}
+ beginRun():void{this.gpuAuxiliaryDisabled=false;this.budget.reset();this.adaptive.reset();this.resetTrial();this.cap='max';this.hints=collectDeviceHints()}
  // Only existing retryable worker/GPU failure handling invokes this. It does
  // not add retries or interpret unknown failures as proof of memory pressure.
  restrictAfterRecovery():void{this.cap=this.cap==='max'?'medium':'eco';this.maxTrial='locked-one';this.misses=0}
+ // One job-scoped decision point for CPU/GPU auxiliary session admission.
+ disableAuxiliaryGpu():void{this.gpuAuxiliaryDisabled=true}
+ asrLaneBudget(model:string,backend:string,explicitPrimaryGpu:boolean){
+  const policy=this.policy();
+  return {cpu:asrAuxiliaryLimit(model,policy,this.hints,backend),gpu:this.gpuAuxiliaryDisabled?0:asrGpuAuxiliaryLimit(model,policy,this.hints,backend,explicitPrimaryGpu)};
+ }
  sampleMemoryPressure():boolean{return this.budget.observe(this.readHeap())}
  noteAllocationFailure():boolean{return this.budget.allocationFailure()}
  observePrefetch(ready:boolean,waitMs:number):void{

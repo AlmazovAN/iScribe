@@ -55,7 +55,7 @@ export const JobRow=memo(function JobRow({job,canResume,countdown,rowNumber,acti
  const timeCodePercent=typeof totalTimeCodes==='number'&&totalTimeCodes>0?100*savedTimeCodes/totalTimeCodes:null;
  const showWindows=job.params.model.startsWith('gigaam-');
  const devices=[activeWindows?.wasm&&'WASM '+activeWindows.wasm,activeWindows?.wasm2&&'WASM '+activeWindows.wasm2,
-  activeWindows?.webgpu&&'WebGPU '+activeWindows.webgpu].filter(Boolean);
+  activeWindows?.webgpu&&'WebGPU '+activeWindows.webgpu,activeWindows?.webgpu2&&'WebGPU '+activeWindows.webgpu2].filter(Boolean);
  const backend=job.backend==='webgpu'?'WebGPU':job.backend==='wasm'?'WASM':job.backend;
  const notes=[job.fullFrameRecoveryExpectedSamples!==undefined&&'восстановление кадров',job.windowPlan&&'адаптивные окна'].filter(Boolean).join(' · ');
  const timeCodesTitle=timeCodesComplete?'Итоговое число сохранённых фрагментов и последняя временная метка'

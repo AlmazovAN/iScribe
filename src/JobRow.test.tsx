@@ -140,3 +140,10 @@ it.each(['waiting','queued','preparing','interrupted','error','speakers','done',
   expect(html).toContain('<dt>Окна:</dt><dd class="active-windows">—</dd>');
  }
 });
+
+
+it('PERF-07.1 lists four independent active windows without claiming two physical GPUs',()=>{
+ const job={...createJob(new File(['a'],'meeting.wav'),{model:'gigaam-v4-rnnt',language:'ru',diarize:false}),stage:'recognizing' as const,duration:5959,size:150000000,nextWindow:29};
+ const html=renderToStaticMarkup(<JobRow job={job} active activeWindows={{wasm:31,wasm2:30,webgpu:32,webgpu2:33}} onStart={()=>{}} onExport={()=>{}} onTrash={()=>{}}/>);
+ expect(html).toContain('<dt>Окна:</dt><dd class="active-windows">WASM 31 · WASM 30 · WebGPU 32 · WebGPU 33</dd>');
+});

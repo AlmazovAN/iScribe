@@ -74,12 +74,11 @@ export function resourceReport(value:ResourceObservations|undefined,wasmThreadPo
   if(memory<minimum)return 0;
   if(policy.effective==='eco')return policy.requested==='eco'&&backend==='webgpu'?1:0;
   if(backend==='wasm')return cores>policy.targetWasmThreads?1:0;
-  return model==='whisper-base'&&memory>=8&&cores>=6&&policy.effective==='max'?2:1;
+  return memory>=8&&cores>=4&&policy.effective==='max'?2:1;
  }
 
-// PERF-06: one WebGPU inference worker at most. WebGPU currently exposes no
-// reliable physical identifier for independent multi-adapter admission.
-// Additional lanes are CPU-only and share the existing resource budget.
+// CPU lane admission remains model- and capacity-aware. GPU lanes are
+// admitted separately by the ResourceManager; no physical GPU identity claim.
 export function asrAuxiliaryLimit(model:string,policy:ResourcePolicy,hints:DeviceHints,backend:string):number{
  if(policy.adaptiveBudget?.auxiliaryAllowed===false)return 0;
  const capabilities=getModelCapabilities(model);
@@ -91,4 +90,15 @@ export function asrAuxiliaryLimit(model:string,policy:ResourcePolicy,hints:Devic
  if(policy.effective==='eco')return policy.requested==='eco'&&backend==='webgpu'?1:0;
  if(backend==='wasm')return 1;
  return memory>=8&&cores>=4?2:1;
+}
+
+// PERF-07.1: both fast modes have the same maximum logical 2 CPU + 2 GPU
+// lanes. A second GPU session is a bounded trial, not a second physical GPU.
+// Preserve the stronger Large v3 guard because duplicate sessions can be
+// expensive and the browser's capacity hint is not free RAM/VRAM.
+export function asrGpuAuxiliaryLimit(model:string,policy:ResourcePolicy,hints:DeviceHints,backend:string,explicitPrimaryGpu:boolean):0|1{
+ if(policy.adaptiveBudget?.auxiliaryAllowed===false||policy.effective!=='max'||policy.requested==='eco'||backend!=='webgpu'||!explicitPrimaryGpu||!getModelCapabilities(model)?.webgpu)return 0;
+ const cores=hints.logicalProcessors??0,memory=hints.deviceMemoryGiB??0;
+ if(!Number.isFinite(cores)||!Number.isFinite(memory)||cores<4||memory<(model==='whisper-large-v3'?16:8))return 0;
+ return 1;
 }

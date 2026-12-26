@@ -375,3 +375,6 @@ WebGPU может выполнять часть операций INT8 на CPU. 
 
 ## Current PERF-07 limitations
 Browser heap pressure is only a main-thread JS heap signal and may be unavailable. No standard browser API reports whole-system free RAM or VRAM. A job-level restriction is deliberately sticky; a fresh run re-evaluates it. Model memory and real throughput still need local hardware measurements. Existing durable checkpoints are unchanged.
+
+## PERF-07.1 limits
+Two logical WebGPU sessions may use the same physical GPU. Hardware occupancy and free VRAM are not exposed by the browser; integrated/discrete adapter selection is advisory. Large v3 retains the prior conservative memory hint guard, and a failed optional session is not re-admitted in the same job. Real hardware acceptance pending.
