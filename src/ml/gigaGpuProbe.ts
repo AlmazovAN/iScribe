@@ -64,7 +64,7 @@ export async function probeGigaGpu(high:boolean):Promise<GigaGpuProbeReport>{
   }
   async function graph(key:Graph,locations:Record<string,'gpu-buffer'|'cpu'>,feeds:(session:InferenceSession)=>Feeds,consume:(outputs:InferenceSession.OnnxValueMapType)=>Promise<void>){
    const stage=report.stages[key],started=performance.now();
-   let bytes:Uint8Array|undefined;
+   let bytes:Uint8Array<ArrayBuffer>|undefined;
    active=stage;stage.kernelEvents=profiling?0:null;
    try{
     const file=files[key];bytes=new Uint8Array(file.size);
