@@ -2,7 +2,7 @@ import {InferenceSession,env as ortEnv} from 'onnxruntime-web/webgpu';
 import {describeGpu,type GpuBindingObservation} from '../performance/gpuChoice';
 
 type Notify=(observation:GpuBindingObservation)=>void;
-type GpuOwner={device:GPUDevice;check:()=>void;ready:()=>void;release:()=>void};
+type GpuOwner={device:GPUDevice;check:()=>void;ready:()=>void;fail:()=>void;release:()=>void};
 
 // A GPUAdapter is local to its realm. Re-request in the computation worker,
 // then pass the resulting GPUDevice to each WebGPU EP in that worker.
@@ -30,7 +30,7 @@ export async function createAsrGpu(preference:GPUPowerPreference,notify:Notify):
    };
    const device=await adapter.requestDevice({requiredFeatures,requiredLimits});
    // Keep the ORT initialization probe consistent with the explicit EP device.
-   ortEnv.webgpu.adapter=adapter;
+   try{ortEnv.webgpu.adapter=adapter}catch{/* EP options still carry the explicit device. */}
    const observation:GpuBindingObservation={preference,actualPreference:requested??'default',adapter:info,
     physicalIdentity:'unconfirmed',binding:'explicit-device',state:'device-created',
     ...(requested!==preference?{reason:failure}:{})};
@@ -39,8 +39,9 @@ export async function createAsrGpu(preference:GPUPowerPreference,notify:Notify):
    void device.lost.then(()=>{
     lost=true;if(!released)notify({...observation,state:'lost',reason:'gpu-device-lost'});
    });
-   return {device,check:()=>{if(lost)throw Object.assign(new Error('GPU device lost'),{code:'gpu-device-lost'})},
+   return {device,check:()=>{if(lost||released)throw Object.assign(new Error('GPU device lost'),{code:'gpu-device-lost'})},
     ready:()=>{if(!lost&&!released)notify({...observation,state:'session-ready'})},
+    fail:()=>{if(!lost&&!released)notify({...observation,state:'failed',reason:'gpu-session-failed'})},
     release:()=>{released=true;device.destroy()}};
   }catch{failure='device-create-failed'}
  }
@@ -67,7 +68,7 @@ export function bindWhisperGpu(preference:GPUPowerPreference,notify:Notify){
    const session=await Reflect.apply(original,InferenceSession,args);
    gpu.check();gpu.ready();return session;
   }catch(error){
-   notify({preference,physicalIdentity:'unconfirmed',binding:'explicit-device',state:'failed',reason:'gpu-session-failed'});
+   gpu.fail();gpu.release();
    throw error;
   }
  }) as typeof InferenceSession.create;
