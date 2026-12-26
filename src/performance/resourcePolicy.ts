@@ -8,6 +8,10 @@ import type {PerformanceMode,ResourcePolicy,ResourceObservations} from './types'
 export function gpuIntent(mode:PerformanceMode):'integrated-preferred'|'discrete-eligible'{
  return mode==='max'?'discrete-eligible':'integrated-preferred';
 }
+// Recovery caps apply to GPU selection as well as CPU/prefetch resources.
+export function allowsHighPerformanceGpu(policy:ResourcePolicy|null):boolean{
+ return policy!==null&&gpuIntent(policy.requested)==='discrete-eligible'&&policy.effective==='max';
+}
 export function executionProfile(mode:PerformanceMode):PerformanceMode{
  return mode==='medium'?'max':mode;
 }
