@@ -4,6 +4,7 @@ import {AdaptivePrefetch} from './adaptivePrefetch';
 import {DEFAULT_PERFORMANCE_MODE} from './profiles';
 import {asrAuxiliaryLimit,asrGpuAuxiliaryLimit,executionProfile,resolveResourcePolicy} from './resourcePolicy';
 import {isPerformanceMode,type PerformanceMode,type ResourcePolicy} from './types';
+import {capGigaLaneBudget} from './gigaTrial';
 export const RESOURCE_MODE_KEY='iscribe:performance-mode:v1';
 type ModeStorage=Pick<Storage,'getItem'|'setItem'>;
 function browserStorage():ModeStorage|null{
@@ -61,7 +62,7 @@ export class ResourceManager{
  disableAuxiliaryGpu():void{this.gpuAuxiliaryDisabled=true}
  asrLaneBudget(model:string,backend:string,explicitPrimaryGpu:boolean){
   const policy=this.policy();
-  return {cpu:asrAuxiliaryLimit(model,policy,this.hints,backend),gpu:this.gpuAuxiliaryDisabled?0:asrGpuAuxiliaryLimit(model,policy,this.hints,backend,explicitPrimaryGpu)};
+  return capGigaLaneBudget({cpu:asrAuxiliaryLimit(model,policy,this.hints,backend),gpu:this.gpuAuxiliaryDisabled?0:asrGpuAuxiliaryLimit(model,policy,this.hints,backend,explicitPrimaryGpu)},model,backend);
  }
  sampleMemoryPressure():boolean{return this.budget.observe(this.readHeap())}
  noteAllocationFailure():boolean{return this.budget.allocationFailure()}
