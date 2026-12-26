@@ -581,3 +581,7 @@ JobRow проверяет расположение номеров окон, от
 RM-01–03: pool lookahead during inference, durable reservation before dispatch, bounded buffer/rotation and pressure restrictions, lane timing and stable throughput-based dispatch order. Local full CI and actual device acceptance NOT TESTED; run BAT then repeat same track.
 
 Idle auxiliary model sessions are retired at the pool tail when no more fresh windows remain, while preserving a CPU for a possible in-flight GPU retry. The primary is never retired by this rule.
+
+
+## RM-04.1 — GigaAM phase observability (candidate)
+Added numeric validated observation regression; syntax checks only. Full local CI and real hardware measurements NOT TESTED. Export with logging enabled and verify per-window GigaAM phase totals for both backends.

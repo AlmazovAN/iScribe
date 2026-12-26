@@ -2,6 +2,7 @@ import {chooseGpu,gpuPowerPreference,type Choice,type GpuBindingObservation} fro
 import {removeGigaFiles,gigaInfo,isGiga,type GigaId} from './giga';
 import {memoryEnabled,memoryMark,memoryWorkerCreated,memoryWorkerMessage} from '../performance/memoryProfiler';
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
+import {readGigaCompute,type GigaComputeObservation} from '../performance/gigaCompute';
 import {timestampFastRequested} from '../performance/engineTuning';
 import {computeTrialEnabled,readSpeakerCompute,supportsWhisperOptimizations} from '../performance/computePolicy';
 import {readRenderMode} from '../performance/renderIsolation';
@@ -79,6 +80,7 @@ export class ModelManager{
  private readonly encoderGpuOutput=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-gpu')==='1';
  private readonly encoderCapture=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-capture')==='1';
  lastGpuProfile:{sample:GpuKernelSample|null}|null=null;
+ lastGigaCompute:GigaComputeObservation|undefined;
  private gpuProfileId=0;
  private activeProfileId:number|null=null;
  lastDecoderSnapshot:GpuKernelSample|null=null;
@@ -98,7 +100,7 @@ export class ModelManager{
  gigaGpu=true;
  private cancelGiga?:()=>void;
  private gigaRequest(worker:Worker,message:object,progress?:(loaded:number,total:number,requests:number)=>void){
-  return new Promise<{segments:TranscriptSegment[];backend:'webgpu'|'wasm'}>((resolve,reject)=>{
+  return new Promise<{segments:TranscriptSegment[];backend:'webgpu'|'wasm';profile?:unknown}>((resolve,reject)=>{
    const cleanup=()=>{
     worker.removeEventListener('message',receive);
     worker.removeEventListener('error',failed);
@@ -143,7 +145,7 @@ export class ModelManager{
  }
  private disposeAsr(){
   this.cancelGiga?.();
-  this.gpuProfilePending?.finish(null);this.lastGpuProfile=null;
+  this.gpuProfilePending?.finish(null);this.lastGpuProfile=null;this.lastGigaCompute=undefined;
   const client=this.client,worker=this.asrWorker;
   this.client=null;this.asrWorker=null;this.active=null;this.capabilities=null;
   this.sessionWasmThreads=null;this.wasmThreadConfiguration=null;
@@ -471,11 +473,13 @@ export class ModelManager{
   this.busy=true;const generation=this.generation;
   this.phase('transcribing');
   this.lastGpuProfile=null;
+  this.lastGigaCompute=undefined;
   this.lastDecoderSnapshot=null;
   if(isGiga(this.active)){
    try{
-    const {segments}=await this.withGpuLoss(()=>this.gigaRequest(this.asrWorker!,{type:'giga-run',audio,language}));
+    const {segments,profile}=await this.withGpuLoss(()=>this.gigaRequest(this.asrWorker!,{type:'giga-run',audio,language}));
     if(generation!==this.generation)throw new Error('Операция отменена.');
+    this.lastGigaCompute=readGigaCompute(profile);
     this.phase('ready');return segments;
    }catch(error){if(generation===this.generation)this.phase('error');throw this.gpuBinding?.state==='lost'?this.gpuLostError():error}
    finally{if(generation===this.generation)this.busy=false}

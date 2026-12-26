@@ -1,11 +1,13 @@
 import {afterEach,expect,it,vi} from 'vitest';
 import {ModelManager} from './manager';
+import {emptyGigaCompute} from '../performance/gigaCompute';
 
-const calls=vi.hoisted(()=>({gpu:[] as boolean[],stall:false,fallback:false}));
+const calls=vi.hoisted(()=>({gpu:[] as boolean[],stall:false,fallback:false,success:false}));
 vi.mock('./worker?worker',()=>({default:class extends EventTarget{
  terminate(){}
  postMessage(data:{type:string;gpu:boolean}){
   if(data.type==='giga-run'){
+   if(calls.success){this.dispatchEvent(new MessageEvent('message',{data:{type:'giga-result',segments:[],backend:'webgpu',profile:{version:1,encoderBackend:'webgpu',pcmSamples:16000,workerMs:15,melMs:1,encoderMs:3,frameCopyMs:0,decoderMs:4,jointMs:6,argmaxMs:1,formatMs:0,melFrames:99,encodedFrames:24,encodedValues:100,decoderCalls:2,jointCalls:24,logitValues:1000,extra:'private'}}}));return}
    this.dispatchEvent(new MessageEvent('message',{data:{type:'giga-error',message:'ORT kernel failure'}}));
    return;
   }
@@ -20,7 +22,7 @@ vi.mock('./worker?worker',()=>({default:class extends EventTarget{
  }
 }}));
 const v4='gigaam-v4-rnnt';
-afterEach(()=>{calls.gpu=[];calls.stall=calls.fallback=false;vi.useRealTimers()});
+afterEach(()=>{calls.gpu=[];calls.stall=calls.fallback=calls.success=false;vi.useRealTimers()});
 it('selects WebGPU for v4, respects forced WASM and keeps multilingual on CPU',async()=>{
  const manager=new ModelManager();
  expect((await manager.prepare(v4)).backend).toBe('webgpu');
@@ -51,4 +53,13 @@ it('classifies GigaAM WebGPU runtime errors for per-window recovery',async()=>{
  const manager=new ModelManager();
  await manager.prepare(v4);
  await expect(manager.transcribe(new Float32Array(16000),false,()=>{})).rejects.toMatchObject({code:'transcribe-failed'});
+});
+
+it('passes only validated GigaAM timing and count fields from a successful Worker run',async()=>{
+ const manager=new ModelManager();calls.success=true;await manager.prepare(v4);
+ await manager.transcribe(new Float32Array(16000),false,()=>{});
+ expect(manager.lastGigaCompute).toEqual({...emptyGigaCompute('webgpu',16000),workerMs:15,melMs:1,encoderMs:3,decoderMs:4,jointMs:6,argmaxMs:1,melFrames:99,encodedFrames:24,encodedValues:100,decoderCalls:2,jointCalls:24,logitValues:1000});
+ calls.success=false;
+ await expect(manager.transcribe(new Float32Array(16000),false,()=>{})).rejects.toBeDefined();
+ expect(manager.lastGigaCompute).toBeUndefined();
 });

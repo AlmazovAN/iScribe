@@ -387,3 +387,7 @@ Logical dispatch overlap is not physical execution or utilization. JSON exports 
 Baseline 416.9 s ASR for 2319.9 s audio; speedup NOT MEASURED. Browser JS heap is not system RAM/VRAM; lookahead is bounded to one window and disabled under existing budget restriction. No model or speaker changes.
 
 Idle auxiliary model sessions are retired at the pool tail when no more fresh windows remain, while preserving a CPU for a possible in-flight GPU retry. The primary is never retired by this rule.
+
+
+## RM-04.1 — GigaAM phase observability (candidate)
+Durations are wall-time, not operator assignment, GPU utilization or isolated CPU execution. Missing/failed windows are not inferred. The current GigaAM GPU worker still runs predictor and Joint on WASM; GPU residency and compatibility are future trials.
