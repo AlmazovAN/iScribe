@@ -1,32 +1,36 @@
+import {gpuPowerPreference,type GpuBindingObservation} from '../performance/gpuChoice';
+import {createAsrGpu} from './asrGpu';
 import {InferenceSession,Tensor,env} from 'onnxruntime-web/webgpu';
 import {features,words} from './gigaFeatures';
 import {openWeights} from './gigaStorage';
 import {gigaSize,type GigaId} from './giga';
 import {gigaFiles} from './gigaFiles';
 
-type Device=InferenceSession.WebGpuExecutionProviderOption['device']&{lost:Promise<unknown>};
-type Adapter={info?:{isFallbackAdapter?:boolean};requestDevice():Promise<Device>};
 const cpuSession=(bytes:Uint8Array)=>InferenceSession.create(bytes,{
  executionProviders:['wasm'],graphOptimizationLevel:'basic',enableCpuMemArena:false
 });
+const notify=(observation:GpuBindingObservation)=>postMessage({type:'iscribe:gpu-binding',observation});
 async function loadEncoder(bytes:Uint8Array,gpu:boolean,high:boolean){
  if(gpu){
-  try{
-   const api=(navigator as Navigator&{gpu?:{requestAdapter():Promise<Adapter|null>}}).gpu;
-   let adapter:Adapter|null|undefined;
-   if(high)try{adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'})}catch{/* Retry default. */}
-   if(!adapter||adapter.info?.isFallbackAdapter)adapter=await api?.requestAdapter();
-   // An adapter can be visible even when the driver cannot create a device.
-   if(adapter&&!adapter.info?.isFallbackAdapter){
-    const device=await adapter.requestDevice();
-    let lost=false;
-    void device.lost.then(()=>{lost=true});
-    const encoder=await InferenceSession.create(bytes,{
-     executionProviders:[{name:'webgpu',device}],graphOptimizationLevel:'all',enableCpuMemArena:false
+  // If a preferred device cannot host the graph, try the baseline before
+  // switching to CPU. Release an unsuccessful device before any retry.
+  for(const preference of high?[gpuPowerPreference(true),gpuPowerPreference()]:[gpuPowerPreference()]){
+   let owner:Awaited<ReturnType<typeof createAsrGpu>>|undefined;
+   let encoder:InferenceSession|undefined;
+   try{
+    owner=await createAsrGpu(preference,notify);
+    encoder=await InferenceSession.create(bytes,{
+     executionProviders:[{name:'webgpu',device:owner.device}],graphOptimizationLevel:'all',enableCpuMemArena:false
     });
-    return {encoder,backend:'webgpu' as const,checkDevice:()=>{if(lost)throw new Error('GPU device lost')}};
+    owner.check();owner.ready();
+    return {encoder,backend:'webgpu' as const,checkDevice:owner.check};
+   }catch{
+    try{await encoder?.release()}catch{/* A lost device can invalidate session disposal. */}
+    if(owner){
+     owner.fail();owner.release();
+    }
    }
-  }catch{ /* Reuse verified bytes on CPU if the device or graph is unsupported. */ }
+  }
  }
  return {encoder:await cpuSession(bytes),backend:'wasm' as const};
 }

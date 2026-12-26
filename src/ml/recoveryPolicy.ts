@@ -7,7 +7,20 @@ export const MAX_ASR_WINDOW_ATTEMPTS=MAX_OPERATION_ATTEMPTS;
 type CodedError={code?:unknown;message?:unknown};
 const NON_RETRYABLE=/\b(abort(?:ed)?|cancel(?:led)?|quota|storage|indexeddb|no.backend|model.load|network|fetch|decode|out.of.memory|allocation|permission|unavailable)\b/i;
 const TRANSIENT=/\b(worker(?:\s+\w+){0,3}\s+(?:failed|crashed|terminated|exited)|gpu\s+(?:device\s+)?lost|device\s+lost|context\s+lost)\b/i;
-export function isRetryableAsrError(error:unknown):boolean {
+// Allocation failure is retryable only when retiring a GPU session and
+// moving to WASM; never retry the same exhausted CPU allocation.
+export function gpuFailureReason(error:unknown):'gpu-device-lost'|'resource'|'gpu-unavailable'|null{
+ if(!error||typeof error!=='object')return null;
+ const {code,message,name}=error as CodedError&{name?:unknown};
+ if(name==='AbortError'||name==='QuotaExceededError'||name==='NetworkError'||code==='aborted'||code==='storage-failed'||code==='checkpoint-integrity')return null;
+ const text=typeof message==='string'?message:'';
+ if(code==='gpu-device-lost'||code==='webgpu-device-lost'||/gpu\s+(?:device\s+)?lost|device\s+lost|context\s+lost/i.test(text))return 'gpu-device-lost';
+ if(name==='GPUOutOfMemoryError'||code==='out-of-memory'||code==='allocation-failed'||/out.of.memory|allocation.failed|failed to allocate|not enough memory/i.test(text))return 'resource';
+ if(code==='gpu-unavailable'||/WebGPU (?:не восстановлен|недоступен|unavailable|not available|not supported)|GPU adapter or device unavailable/i.test(text))return 'gpu-unavailable';
+ return null;
+}
+export function isRetryableAsrError(error:unknown,backend?:string):boolean {
+ if(backend==='webgpu'&&gpuFailureReason(error))return true;
  if(!error||typeof error!=='object')return false;
  const {code,message,name}=(error as CodedError&{name?:unknown});
  if(name==='AbortError'||name==='QuotaExceededError'||name==='NetworkError'||code==='aborted'||code==='storage-failed'||code==='checkpoint-integrity'||code==='audio-validation-failed'||code==='recovery-exhausted'||code==='worker-disposal-failed')return false;
@@ -16,8 +29,8 @@ export function isRetryableAsrError(error:unknown):boolean {
  if(code==='worker-failed'||code==='transcribe-failed'||code==='gpu-device-lost'||code==='webgpu-device-lost')return true;
  return typeof code!=='string'&&TRANSIENT.test(text);
 }
-export function shouldRetryAsrWindow(error:unknown,attempt:number):boolean {
- return Number.isInteger(attempt)&&attempt>=1&&attempt<MAX_ASR_WINDOW_ATTEMPTS&&isRetryableAsrError(error);
+export function shouldRetryAsrWindow(error:unknown,attempt:number,backend?:string):boolean {
+ return Number.isInteger(attempt)&&attempt>=1&&attempt<MAX_ASR_WINDOW_ATTEMPTS&&isRetryableAsrError(error,backend);
 }
 export function preferWasmAfterFailure(backend:string):boolean {
  // A degraded GPU/NPU inference graph must never silently reuse the same

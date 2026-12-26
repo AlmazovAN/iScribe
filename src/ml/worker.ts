@@ -1,4 +1,5 @@
 import {receiveGiga} from './gigaMessages';
+import {bindWhisperGpu} from './asrGpu';
 import {MemoryWindow,heapBytes,type MemoryFields} from '../performance/memoryProfiler';
 import {emptyGpuKernelSample,observeGpuKernel,type GpuKernelSample} from '../performance/gpuProfile';
 import {retryBaseFetch,compressedWasmFetch,validatedModelFetch,observedWhisperHttpFetch,offlineModelFetch} from './runtimeFetch';
@@ -140,10 +141,15 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
   }
   if(data.type==='iscribe:gpu-profile-enable'){enableGpuProfiling();return}
   if(data.type==='iscribe:gpu-power-preference'){
-   if(!threadsConfigured&&'preference' in data&&data.preference==='high-performance')try{
+   if(!threadsConfigured&&'preference' in data&&(data.preference==='high-performance'||data.preference==='low-power'))try{
     const gpu=env.backends.onnx.webgpu;
-    if(gpu)gpu.powerPreference='high-performance';
-   }catch{/* Advisory hint only; retain normal backend selection. */}
+    if(gpu){
+     gpu.powerPreference=data.preference;
+     bindWhisperGpu(data.preference,observation=>postMessage({type:'iscribe:gpu-binding',observation}));
+    }
+   }catch{/* Report missing binding rather than pretending the hint fixes the device. */
+    postMessage({type:'iscribe:gpu-binding',observation:{preference:data.preference,physicalIdentity:'unconfirmed',binding:'none',state:'failed',reason:'gpu-session-failed'}});
+   }
    return;
   }
   if(data.type==='iscribe:gpu-profile-begin'&&'id' in data&&typeof data.id==='number'){
