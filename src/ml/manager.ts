@@ -365,6 +365,7 @@ export class ModelManager{
    if(required&&report.active!==required)throw new Error('Запрошенный backend '+required.toUpperCase()+' недоступен.');
    if(!report.active)throw new Error('Вычислительный backend не инициализирован.');
    this.active=id;this.capabilities=report;
+   if(report.active==='webgpu'&&this.gpuBinding===null)this.gpuBinding={preference:gpuPowerPreference(this.gpuChoice?.high),physicalIdentity:'unconfirmed',binding:'none',state:'unconfirmed',reason:'session-binding-unobserved'};
    if(report.active==='wasm'&&required!=='wasm')this.gpuFallback={reason:this.gpuBinding?.state==='failed'?'gpu-init-failed-wasm':'gpu-provider-not-selected',probe:this.gpuChoice,binding:this.gpuBinding};
    progress('checking');
    const cached=await recordWhisperCache(repos[id]);
