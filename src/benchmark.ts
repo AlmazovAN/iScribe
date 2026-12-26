@@ -2,6 +2,7 @@ import {comparisonReport,type BackendComparison} from './performance/backendComp
 import type {Job} from './jobs';
 import {performanceReport,type PerformanceProfile} from './performance/profiler';
 import {resourceReport} from './performance/resourcePolicy';
+import {asrComputeReport,type AsrComputeObservations} from './performance/asrCompute';
 import type {ResourceObservations} from './performance/types';
 import {calibrationReport,type BackendCalibration} from './performance/backendPolicy';
 import {wasmThreadReport,type WasmThreadObservations} from './performance/wasmThreads';
@@ -42,6 +43,7 @@ export type JobBenchmark={
  memorySamples:number;
  profiler?:PerformanceProfile;
  resources?:ResourceObservations;
+ asrCompute?:AsrComputeObservations;
  backendCalibration?:BackendCalibration;
  backendComparison?:BackendComparison;
  wasmThreads?:WasmThreadObservations;
@@ -132,6 +134,7 @@ export function benchmarkReport(job:Job){
   measuredRunRtf:round(b.uniqueAudioSeconds>0&&b.runMs>0?b.runMs/(b.uniqueAudioSeconds*1000):null,4),
   performanceProfiler:performanceReport(b.profiler),
   resourceManagement:resourceReport(b.resources,Boolean(b.wasmThreads&&b.wasmThreads.attempts>b.wasmThreads.unconfirmed),Boolean(b.audioPipeline?.scheduled)),
+  asrCompute:asrComputeReport(b.asrCompute),
   audioPipeline:pipelineReport(b.audioPipeline),
   memoryOptimization:memoryReport(b.memory),
   storageUiOptimization:storageUiReport(b.storageUi),
