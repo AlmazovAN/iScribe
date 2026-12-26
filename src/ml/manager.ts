@@ -4,7 +4,6 @@ import {memoryEnabled,memoryMark,memoryWorkerCreated,memoryWorkerMessage} from '
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
 import {emptyGigaGpuProbe,gigaGpuProbeRequested,readGigaGpuProbe,type GigaGpuProbeReport} from '../performance/gigaGpuProbe';
 import {readGigaCompute,type GigaComputeObservation} from '../performance/gigaCompute';
-import {gigaTrialOptions} from '../performance/gigaTrial';
 import {timestampFastRequested} from '../performance/engineTuning';
 import {computeTrialEnabled,readSpeakerCompute,supportsWhisperOptimizations} from '../performance/computePolicy';
 import {readRenderMode} from '../performance/renderIsolation';
@@ -79,7 +78,6 @@ export class ModelManager{
  private gpuInitFallbacks=0;
  get computeTrial(){return typeof location!=='undefined'&&computeTrialEnabled(location.hash,this.resourcePolicy?.effective,this.computeDisabled)}
 
- private readonly gigaTrial=gigaTrialOptions(typeof location==='undefined'?'':location.hash);
  private readonly encoderGpuOutput=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-gpu')==='1';
  private readonly encoderCapture=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-capture')==='1';
  lastGpuProfile:{sample:GpuKernelSample|null}|null=null;
@@ -325,7 +323,7 @@ export class ModelManager{
     }
     const worker=createEngineWorker(this.retirement);this.asrWorker=worker;this.observeGpu(worker,generation);
     let startingGpu=false;
-    const {backend}=await withActivityWatchdog((heartbeat,beginStage)=>this.gigaRequest(worker,{type:'giga-init',id,gpu:required==='webgpu',high:this.gpuChoice?.high, ...(id==='gigaam-v4-rnnt'&&required==='webgpu'?{encoderPrecision:this.gigaTrial.encoder,resident:this.gigaTrial.resident}:{})},(n,total,count)=>{
+    const {backend}=await withActivityWatchdog((heartbeat,beginStage)=>this.gigaRequest(worker,{type:'giga-init',id,gpu:required==='webgpu',high:this.gpuChoice?.high},(n,total,count)=>{
      startingGpu=n===total&&required==='webgpu';
      if(startingGpu)beginStage(Math.min(this.initIdleMs,60000));
      else heartbeat();

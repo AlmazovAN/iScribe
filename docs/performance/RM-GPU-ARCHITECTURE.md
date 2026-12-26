@@ -30,3 +30,6 @@ RM-04.2 real JSON showed GPU-resident encoder frames, predictor state/vector and
 
 ### RM-04.7 practical trial
 RM-04.3 observed 12.73x slower resident RNNT; both GPU lanes fell back; no repeated default resident experiment. Test INT8 2+2, INT8 2+1 and FP16 2+1 (GPU only). Optional FP16 2+2 subject to admission. Same provider, pinned alternate weights and independent cache, CPU RNNT in default route. FP16 shape preflight and initialization fallback are compatibility checks, not quality acceptance. Compare identical recordings under comparable conditions; no further speculative operator profiling in this stage.
+
+### RM-04.8 — single canonical window-tuning baseline
+User direction: optimize the processing of an individual window on one WASM and one WebGPU worker; do not require manual configuration competitions. GigaAM v4 central resource admission now caps the WebGPU pool to one CPU auxiliary and no GPU auxiliary in all modes; CPU-only recovery and other model policies unchanged. Normal model path is INT8 Encoder plus CPU RNNT, with prior experimental FP16/resident paths parked. Next focus: encoder operator execution and data transfer/host overhead, correctness and stable resource usage, then reconsider dynamic scaling when justified by evidence.

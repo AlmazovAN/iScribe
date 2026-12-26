@@ -401,3 +401,6 @@ RM-04.2 hardware probe completed: GPU chaining and argmax matched synthetic chec
 
 ## RM-04.7 — Encoder precision and lane comparison (candidate)
 FP16 model source is pinned to 8dc5855a691fb7f77081a46bf74c33980647c137, SHA-256 b2aa1f45e7ccbd414373c9e30b9dee0c2b1e87e40deb048df41bf834b1f27f96, 473611549 bytes (HF LFS pointer). Larger than INT8; loading two FP16 sessions may exhaust RAM or be slower. A short preflight is not accuracy or full-window acceptance. FP16 may change tokens; use new jobs rather than resume across precision trials. Download/init failure returns to INT8; runtime errors retain existing queue recovery. Base cache indicators/admission refer to INT8 files; FP16 is a separately cached optional file, removed by v4 model removal. No claim that all operators move to GPU or that FP16 improves speed.
+
+## RM-04.8 — single reference pair (candidate)
+RM-04.7 manual comparison protocol is retired. A 1 CPU + 1 GPU logical admission ceiling for GigaAM v4 is a focused window-tuning baseline, not a claim it is the fastest configuration. WebGPU may still execute CPU operators. CPU-only recovery, memory restrictions and other model policies remain intact; actual parallelism can be lower. FP16/resident paths are retained for future developer work but are not selected by URL flags. No new model downloads on normal launch.

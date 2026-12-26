@@ -1,16 +1,8 @@
 export type GigaEncoderPrecision='int8'|'fp16';
-export function gigaTrialOptions(hash:string){
- const p=new URLSearchParams(hash.replace(/^#/,''));
- const encoder:GigaEncoderPrecision=p.get('giga-encoder')==='fp16'?'fp16':'int8';
- // FP16 requires more memory; one GPU session by default for the trial only.
- const gpuLanes=p.get('giga-gpu-lanes')==='2'?2:p.get('giga-gpu-lanes')==='1'||encoder==='fp16'?1:2;
- return {encoder,gpuLanes,resident:encoder==='int8'&&p.get('giga-rnnt')==='gpu'} as const;
-}
-export function capGigaLaneBudget<T extends {cpu:number;gpu:number}>(budget:T,model:string,hash:string):T{
- return model==='gigaam-v4-rnnt'&&gigaTrialOptions(hash).gpuLanes===1?{...budget,gpu:0}:budget;
-}
-export function gigaEncoderContract(model:string,hash:string){
- return model==='gigaam-v4-rnnt'&&gigaTrialOptions(hash).encoder==='fp16'?'gigaam-rnnt-fp16-trial-v1':'gigaam-rnnt-int8-v1';
+// Single reference pair while the GigaAM v4 window pipeline is being tuned.
+ // The existing CPU-only fallback and all other models retain their resource policy.
+export function capGigaLaneBudget(budget:{cpu:number;gpu:number},model:string,backend:string){
+ return model==='gigaam-v4-rnnt'&&backend==='webgpu'?{cpu:Math.min(budget.cpu,1),gpu:0}:budget;
 }
 // IEEE binary16 conversion for runtimes without native Float16Array.
 export function halfToFloat(h:number){
