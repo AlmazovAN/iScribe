@@ -451,3 +451,6 @@ Diagnostic-only per-window numeric phase breakdown (Mel, encoder, frame copy, pr
 
 ## RM-04.2 — opt-in GigaAM WebGPU compatibility probe (candidate)
 Isolated cache-only synthetic probe before ordinary primary GigaAM v4 initialization (`#giga-gpu-probe=1`, fresh tab). Encoder/decoder/Joint graph execution with fallback disabled requested before ordinary WebGPU retry; tensor output location, GPU frame extraction, recurrent state/vector, GPU input chaining and WGSL argmax/readback equality. No production graph or lane change.
+
+## RM-04.3 — GPU-resident GigaAM v4 RNNT (candidate)
+WebGPU v4 workers request resident encoder output, GPU predictor state/vector and Joint logits, transpose encoder frames once on-device, reuse buffers and read only the selected token ID per greedy step. Two real-window CPU reference comparisons protect token/frame equivalence; the second comparison rejects a materially slower resident path. CPU lanes, other models, scheduling and speakers unchanged. Export rnntPath, residentFallback and paired timings; hardware speed/quality acceptance remains pending.
