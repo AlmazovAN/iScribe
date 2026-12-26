@@ -6,6 +6,7 @@ import {openWeights} from './gigaStorage';
 import {gigaSize,type GigaId} from './giga';
 import {gigaFiles,gigaFp16Encoder} from './gigaFiles';
 import {emptyGigaCompute,type GigaComputeObservation} from '../performance/gigaCompute';
+import {emptyGigaOrtSample,observeGigaOrtKernel,type GigaOrtSample} from '../performance/gigaOrtProfile';
 import {floatToHalf,halfToFloat,type GigaEncoderPrecision} from '../performance/gigaTrial';
 import {createGigaResident,sameGigaTokens,gigaResidentSlower,type GigaToken} from './gigaResident';
 
@@ -141,7 +142,7 @@ export async function loadGiga(id:GigaId,gpu:boolean,high=false,requested:GigaEn
  })();
  // Preserve the existing WASM path and its initialization behavior.
  if(!resident)await cpuGraphs();
- let comparisons=0;
+ let comparisons=0,completedWindows=0,ortSampleTaken=false;
  const runCpu=async(encoded:Tensor,frames:number,profile:GigaComputeObservation)=>{
   const {decoder,joint}=await cpuGraphs();
   const width=encoded.dims[1],stride=encoded.dims[2],frame=new Float32Array(width);
@@ -149,7 +150,9 @@ export async function loadGiga(id:GigaId,gpu:boolean,high=false,requested:GigaEn
   const tokens:GigaToken[]=[];
   let h:Tensor=state(),c:Tensor=state(),dec:Tensor|undefined,decOriginal:Tensor|undefined,last=blank;
   try{
+  const accessStarted=performance.now();
   const values=await encoderValues(encoded);
+  profile.encoderDataAccessMs=performance.now()-accessStarted;
   profile.encodedValues=values.length;profile.encodedFrames=frames;
   for(let t=0;t<profile.encodedFrames;t++){
    const copyStarted=performance.now();
@@ -181,7 +184,7 @@ export async function loadGiga(id:GigaId,gpu:boolean,high=false,requested:GigaEn
   }
   return tokens;}finally{h.dispose();c.dispose();dec?.dispose();decOriginal?.dispose();enc.dispose()}
  };
- const run=async(audio:Float32Array,language:string)=>{
+ const run=async(audio:Float32Array,language:string,diagnostics=false)=>{
   if(audio.length<320)return {segments:[],profile:undefined};
   const started=performance.now(),profile=emptyGigaCompute(backend,audio.length);
   const melStarted=performance.now();
@@ -189,18 +192,53 @@ export async function loadGiga(id:GigaId,gpu:boolean,high=false,requested:GigaEn
   profile.melMs=performance.now()-melStarted;profile.melFrames=frames;
   profile.encoderPrecision=encoderPrecision;profile.encoderRequested=gpuV4?requested:'int8';
   if(encoderFallback)profile.encoderFallback=encoderFallback;
+  const inputStarted=performance.now();
   const inputs:Record<string,Tensor>={audio_signal:encoderPrecision==='fp16'?encoderInput(encoder,data,frames):new Tensor('float32',data,[1,64,frames]),length:int(frames,[1])};
   if(multi){
    const vector=new Float32Array(32);vector[language==='en'?2:1]=1;
    inputs.language_vector=new Tensor('float32',vector,[1,32]);
   }
+  profile.encoderInputBuildMs=performance.now()-inputStarted;
   checkDevice?.();
+  // One warmed, labelled sample per Worker; no extra synchronization on ordinary windows.
+  let ortSample:GigaOrtSample|undefined,priorProfiling:typeof env.webgpu.profiling|undefined,profilingInstalled=false,sampleActive=false;
+  if(diagnostics&&owner&&completedWindows>=1&&!ortSampleTaken){
+   ortSampleTaken=true;ortSample=emptyGigaOrtSample(owner.device.features.has('timestamp-query'));
+   if(ortSample.timestampQuery)try{
+    const sample=ortSample;priorProfiling=env.webgpu.profiling;
+    env.webgpu.profiling={mode:'default',ondata:data=>{if(sampleActive)observeGigaOrtKernel(sample,data)}};
+    profilingInstalled=true;sampleActive=true;
+   }catch{ortSample.status='setup-error'}
+  }
+  const restoreProfiling=()=>{sampleActive=false;if(profilingInstalled)try{env.webgpu.profiling=priorProfiling??{mode:'off'}}catch{/* telemetry must not break inference */}};
   const encoderStarted=performance.now();
   let output:InferenceSession.OnnxValueMapType;
-  try{output=await encoder.run(inputs)}finally{for(const tensor of Object.values(inputs))tensor.dispose()}
+  try{
+   output=await encoder.run(inputs);profile.encoderRunMs=performance.now()-encoderStarted;
+  }catch(error){
+   restoreProfiling();
+   if(!profilingInstalled||!owner)throw error;
+   owner.check();
+   // If instrumentation caused the run to fail, retry once with the normal
+   // configuration. The sample is labelled and excluded from clean timings.
+   ortSample=emptyGigaOrtSample(owner.device.features.has('timestamp-query'));
+   ortSample.status='setup-error';ortSample.retryWithoutProfiling=true;
+   output=await encoder.run(inputs);profile.encoderRunMs=performance.now()-encoderStarted;
+  }
+  finally{const cleanup=performance.now();for(const tensor of Object.values(inputs))tensor.dispose();profile.encoderInputDisposeMs=performance.now()-cleanup}
   const {encoded,encoded_len}=output;
   profile.encoderMs=performance.now()-encoderStarted;
   try{
+   if(ortSample&&owner){
+    const sample=ortSample,start=performance.now();let timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+     const outcome=await Promise.race([owner.device.queue.onSubmittedWorkDone().then(()=>true),new Promise<false>(resolve=>{timer=setTimeout(()=>resolve(false),1500)})]);
+     sample.queueStatus=outcome?'passed':'timeout';if(outcome)sample.queueDrainMs=performance.now()-start;
+    }catch{sample.queueStatus='error'}finally{if(timer!==undefined)clearTimeout(timer);restoreProfiling()}
+    profile.ortSample=sample;
+   }
+   profile.encoderOutputLocation=encoded.location==='cpu'?'cpu':encoded.location==='gpu-buffer'?'gpu-buffer':'other';
+   if(encoded.type==='float32'||encoded.type==='float16')profile.encoderOutputBytes=encoded.dims.reduce((a,b)=>a*b,1)*(encoded.type==='float32'?4:2);
    checkDevice?.();
    const frames=Number(encoded_len.data[0]);
    profile.encodedFrames=frames;profile.encodedValues=encoded.dims.reduce((a,b)=>a*b,1);
@@ -242,8 +280,8 @@ export async function loadGiga(id:GigaId,gpu:boolean,high=false,requested:GigaEn
    if(residentFailure)profile.residentFallback=residentFailure;
   const formatStarted=performance.now(),segments=words(tokens,audio.length/16000);
   profile.formatMs=performance.now()-formatStarted;profile.workerMs=performance.now()-started;
-  return {segments,profile};
-  }finally{for(const tensor of Object.values(output))tensor.dispose()}
+  completedWindows++;return {segments,profile};
+  }finally{const cleanup=performance.now();for(const tensor of Object.values(output))tensor.dispose();profile.encoderOutputDisposeMs=performance.now()-cleanup}
  };
  return {backend,run};
  }finally{cache?.close()}

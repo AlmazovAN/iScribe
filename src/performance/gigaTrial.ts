@@ -1,9 +1,4 @@
 export type GigaEncoderPrecision='int8'|'fp16';
-// Single reference pair while the GigaAM v4 window pipeline is being tuned.
- // The existing CPU-only fallback and all other models retain their resource policy.
-export function capGigaLaneBudget(budget:{cpu:number;gpu:number},model:string,backend:string){
- return model==='gigaam-v4-rnnt'&&backend==='webgpu'?{cpu:Math.min(budget.cpu,1),gpu:0}:budget;
-}
 // IEEE binary16 conversion for runtimes without native Float16Array.
 export function halfToFloat(h:number){
  const sign=(h&0x8000)?-1:1,exp=(h>>>10)&31,fraction=h&1023;

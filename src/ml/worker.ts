@@ -327,6 +327,6 @@ receiveGiga(data=>{
    return {segments:[],profile:undefined};
   }
   if(!giga)throw new Error('GigaAM не готова');
-  return giga.run(data.audio,data.language);
+  return giga.run(data.audio,data.language,data.diagnostics===true);
  })().then(result=>postMessage({type:'giga-result',...result,backend:giga?.backend}),error=>postMessage({type:'giga-error',message:String(error)}));
 });

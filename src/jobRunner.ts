@@ -1554,7 +1554,7 @@ export class JobRunner{
         const dispatchStarted=benchmarkNow();
         asrWallBoundary??=dispatchStarted;
         this.markWindow(attemptBackend,index+1);
-        try{return worker.transcribe(enhance(payload,params.enhancement),false,()=>{},params.language)}finally{this.perf(id,'asrHostDispatch',benchmarkNow()-dispatchStarted)}
+        try{worker.gigaDetailedLogging=this.state.logging;return worker.transcribe(enhance(payload,params.enhancement),false,()=>{},params.language)}finally{this.perf(id,'asrHostDispatch',benchmarkNow()-dispatchStarted)}
        },{
         timeoutMs:this.asrIdleMs,pollMs:Math.min(1000,Math.max(5,this.asrIdleMs/4)),signal:this.abort!.signal,
         foregroundLimitMs:attemptBackend==='webgpu'?WEBGPU_WINDOW_LIMIT_MS:undefined,
@@ -1922,6 +1922,7 @@ export class JobRunner{
      const segments=await withActivityWatchdog(heartbeat=>{
       this.markWindow(lane??backend,i+1);
       if(worker===this.manager)this.asrHeartbeat=heartbeat;else worker.onProgress=heartbeat;
+      worker.gigaDetailedLogging=this.state.logging;
       return worker.transcribe(enhance(pcm.slice(),params.enhancement),false,()=>{},params.language);
      },{signal,timeoutMs:this.asrIdleMs,pollMs:Math.min(1000,Math.max(5,this.asrIdleMs/4)),foregroundLimitMs:wasm?undefined:WEBGPU_WINDOW_LIMIT_MS,wallLimitMs:wasm?undefined:WEBGPU_WINDOW_WALL_LIMIT_MS,onTimeout:()=>worker.cancel()});
      this.check();
