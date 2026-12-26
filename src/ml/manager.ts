@@ -1,4 +1,4 @@
-import {chooseGpu,gpuPowerPreference,type Choice} from '../performance/gpuChoice';
+import {chooseGpu,gpuPowerPreference,type Choice,type GpuBindingObservation} from '../performance/gpuChoice';
 import {removeGigaFiles,gigaInfo,isGiga,type GigaId} from './giga';
 import {memoryEnabled,memoryMark,memoryWorkerCreated,memoryWorkerMessage} from '../performance/memoryProfiler';
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
@@ -119,6 +119,24 @@ export class ModelManager{
    try{worker.postMessage(message)}catch{failed()}
   });
  }
+ private rejectGpuLoss:((error:Error)=>void)|null=null;
+ gpuBinding:GpuBindingObservation|null=null;
+ private gpuLostError(){return Object.assign(new Error('GPU device lost'),{code:'gpu-device-lost'})}
+ private observeGpu(worker:Worker,generation:number){
+  worker.addEventListener('message',(event:MessageEvent)=>{
+   if(generation!==this.generation||worker!==this.asrWorker||event.data?.type!=='iscribe:gpu-binding')return;
+   const observation=event.data.observation as GpuBindingObservation;
+   if(!observation||observation.physicalIdentity!=='unconfirmed')return;
+   this.gpuBinding={...this.gpuBinding,...observation};
+   if(observation.state==='lost')this.rejectGpuLoss?.(this.gpuLostError());
+  });
+ }
+ private async withGpuLoss<T>(run:()=>Promise<T>):Promise<T>{
+  if(this.capabilities?.active!=='webgpu')return run();
+  if(this.gpuBinding?.state==='lost')throw this.gpuLostError();
+  const loss=new Promise<never>((_,reject)=>{this.rejectGpuLoss=reject});
+  try{return await Promise.race([run(),loss])}finally{this.rejectGpuLoss=null}
+ }
  private disposeAsr(){
   this.cancelGiga?.();
   this.gpuProfilePending?.finish(null);this.lastGpuProfile=null;
@@ -145,6 +163,10 @@ export class ModelManager{
  resourcePolicy:ResourcePolicy|null=null;
  gpuChoice:Choice|null=null;
  private sessionMax=false;
+ needsGpuPolicyRefresh():boolean{
+  const max=this.resourcePolicy?.requested==='max'&&this.resourcePolicy.effective==='max';
+  return this.active!==null&&(this.sessionMax!==max||this.gpuBinding?.state==='lost');
+ }
  refreshGpu=false;
  forceSingleWasmThread=false;
  speakerComputeTrial=false;
@@ -169,10 +191,12 @@ export class ModelManager{
  async cached(id:AsrModelId){return isGiga(id)?(await gigaInfo(id)).cached:checkWhisperCache(repos[id])}
  async prepare(id:AsrModelId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean}={}):Promise<PreparedModel>{
   const before=this.generation;
+  const canLow=()=>this.generation===before+1&&this.gpuChoice?.high===true&&!this.resourceBlocked&&!this.busy;
   const canRetry=()=>this.generation===before+1&&this.gpuOptionApplied&&!this.computeDisabled&&!this.resourceBlocked&&!this.busy;
   let prepared:PreparedModel;
   try{prepared=await this.prepareOnce(id,options)}
   catch(error){
+   if(canLow())return this.prepareOnce(id,{...options,lowGpu:true});
    if(error instanceof GigaGpuInitTimeout&&this.generation===before+1&&!this.resourceBlocked&&!this.busy){
     return this.prepareOnce(id,{...options,wasmOnly:true});
    }
@@ -181,6 +205,7 @@ export class ModelManager{
    memoryMark('compute-encoder-init-fallback');
    return this.prepareOnce(id,options);
   }
+  if(prepared.backend!=='webgpu'&&canLow())return this.prepareOnce(id,{...options,lowGpu:true});
   // An experimental GPU session may have made the engine select its WASM
   // fallback. Give the original provider ladder one bounded fresh attempt.
   if(prepared.backend!=='webgpu'&&canRetry()){
@@ -191,7 +216,7 @@ export class ModelManager{
   }
   return prepared;
  }
- private async prepareOnce(id:AsrModelId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean}={}):Promise<PreparedModel>{
+ private async prepareOnce(id:AsrModelId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean;lowGpu?:boolean}={}):Promise<PreparedModel>{
   this.retirement.assertUsable();
   if(this.busy)throw new Error('Дождитесь текущей операции.');
   const required=options.wasmOnly?'wasm':isGiga(id)
@@ -200,7 +225,7 @@ export class ModelManager{
   const targetThreads=isGiga(id)?1:this.targetWasmThreads;
   const max=this.resourcePolicy?.requested==='max'&&this.resourcePolicy.effective==='max';
   // Selecting the already active model must not dispose its ONNX session.
-  if(!this.refreshGpu&&this.sessionMax===max&&this.active===id&&(this.client||(isGiga(id)&&this.asrWorker))&&this.capabilities?.active&&(!required||this.capabilities.active===required)&&(this.capabilities.active!=='wasm'||this.sessionWasmThreads===targetThreads)){
+  if(!options.lowGpu&&this.gpuBinding?.state!=='lost'&&!this.refreshGpu&&this.sessionMax===max&&this.active===id&&(this.client||(isGiga(id)&&this.asrWorker))&&this.capabilities?.active&&(!required||this.capabilities.active===required)&&(this.capabilities.active!=='wasm'||this.sessionWasmThreads===targetThreads)){
    // Cache inspection is asynchronous. The active session may be cancelled or
    // replaced before it completes; never resurrect an old ready status.
    const generation=this.generation,client=this.client,backend=this.capabilities.active;
@@ -225,21 +250,21 @@ export class ModelManager{
   };
   try{
    this.sessionMax=max;
-   this.gpuChoice=null;
+   this.gpuChoice=null;this.gpuBinding=null;
    {
     const refresh=this.refreshGpu;this.refreshGpu=false;
     if(max&&required!=='wasm')this.onProgress('Сравнение графических адаптеров…',null);
     const choice=required==='wasm'?{model:id,high:false,reason:'cpu'}:
-     await chooseGpu(id,globalThis.navigator?.gpu,refresh,max);
+     await chooseGpu(id,globalThis.navigator?.gpu,refresh,max&&!options.lowGpu);
     if(generation!==this.generation)throw new Error('Операция отменена.');
-    this.gpuChoice=choice;
+    this.gpuChoice=options.lowGpu?{...choice,reason:'high-session-failed-low-power'}:choice;
    }
    cachedBefore=await this.cached(id);
    if(generation!==this.generation)throw new Error('Операция отменена.');
    progress('initializing');
    this.onProgress(cachedBefore?'Инициализация модели из сохранённых файлов…':'Подготовка и проверка файлов модели…',null);
    if(isGiga(id)){
-    const worker=createEngineWorker(this.retirement);this.asrWorker=worker;
+    const worker=createEngineWorker(this.retirement);this.asrWorker=worker;this.observeGpu(worker,generation);
     let startingGpu=false;
     const {backend}=await withActivityWatchdog((heartbeat,beginStage)=>this.gigaRequest(worker,{type:'giga-init',id,gpu:required==='webgpu',high:this.gpuChoice?.high},(n,total,count)=>{
      startingGpu=n===total&&required==='webgpu';
@@ -261,7 +286,7 @@ export class ModelManager{
     return {cached,backend,httpRequests:requests,cachedBefore};
    }
    client=new EngineClient(()=>{
-    const worker=createEngineWorker(this.retirement);this.asrWorker=worker;
+    const worker=createEngineWorker(this.retirement);this.asrWorker=worker;this.observeGpu(worker,generation);
     worker.addEventListener('message',(event:MessageEvent<unknown>)=>{
      const d=event.data;
      if(generation!==this.generation||expired||!d||typeof d!=='object'||!('type' in d))return;
@@ -419,10 +444,10 @@ export class ModelManager{
   this.lastDecoderSnapshot=null;
   if(isGiga(this.active)){
    try{
-    const {segments}=await this.gigaRequest(this.asrWorker!,{type:'giga-run',audio,language});
+    const {segments}=await this.withGpuLoss(()=>this.gigaRequest(this.asrWorker!,{type:'giga-run',audio,language}));
     if(generation!==this.generation)throw new Error('Операция отменена.');
     this.phase('ready');return segments;
-   }catch(error){if(generation===this.generation)this.phase('error');throw error}
+   }catch(error){if(generation===this.generation)this.phase('error');throw this.gpuBinding?.state==='lost'?this.gpuLostError():error}
    finally{if(generation===this.generation)this.busy=false}
   }
   const fastTimestamp=timestampFastRequested(typeof location==='undefined'?'':location.hash,this.active,this.capabilities?.active??null,this.resourcePolicy?.effective,this.forceSingleWasmThread);
@@ -439,7 +464,7 @@ export class ModelManager{
   try{
    if(profileId!==null)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-begin',id:profileId,seekOnly:!detailedProfile,fastTimestamp,singleChunk:this.computeTrial&&!this.forceSingleWasmThread&&supportsWhisperOptimizations(this.active)&&this.capabilities?.active==='webgpu'&&this.resourcePolicy?.effective==='max'})}catch{/* Optional telemetry. */}
    this.onProgress(language==='ru'?'Распознавание русской речи…':'Распознавание английской речи…',null);
-   const result=await this.client!.transcribe(audio,{language,task:'transcribe',diarize},{onDiarizationProgress:(processed,total)=>{if(generation===this.generation)this.onProgress(`Разделение говорящих (WASM): ${processed} / ${total}`,total?processed/total*100:null)},onPartial:(segments,processed,total)=>{if(generation!==this.generation)return;onPartial(segments);this.onProgress(`Распознано ${processed.toFixed(0)} / ${total.toFixed(0)} с`,total?processed/total*100:null)}});
+   const result=await this.withGpuLoss(()=>this.client!.transcribe(audio,{language,task:'transcribe',diarize},{onDiarizationProgress:(processed,total)=>{if(generation===this.generation)this.onProgress(`Разделение говорящих (WASM): ${processed} / ${total}`,total?processed/total*100:null)},onPartial:(segments,processed,total)=>{if(generation!==this.generation)return;onPartial(segments);this.onProgress(`Распознано ${processed.toFixed(0)} / ${total.toFixed(0)} с`,total?processed/total*100:null)}}));
    if(generation!==this.generation)throw new Error('Операция отменена.');
    if(profileId!==null){
     const sample=await this.readGpuProfile(profileId);
@@ -452,7 +477,7 @@ export class ModelManager{
    return result;
   }catch(error){
    if(profileId!==null&&generation===this.generation)try{this.asrWorker?.postMessage({type:'iscribe:gpu-profile-end',id:profileId})}catch{/* Worker retirement also stops instrumentation. */}
-   if(generation===this.generation)this.phase('error');throw error
+   if(generation===this.generation)this.phase('error');throw this.gpuBinding?.state==='lost'?this.gpuLostError():error
   }
   finally{if(this.activeProfileId===profileId)this.activeProfileId=null;if(profileId!==null)doc?.removeEventListener('visibilitychange',onVisibility);if(generation===this.generation)this.busy=false}
  }
