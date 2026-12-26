@@ -40,7 +40,7 @@ export type TraceErrorKind='worker'|'timeout'|'inference'|'network'|'storage'|'c
 export type TraceBackend='webgpu'|'webnn'|'wasm'|'unknown';
 export type StreamStage='open'|'decode'|'resample'|'pcm-check';
 export type TraceEvent={
- poolReason?:'model-or-factory'|'mode'|'remaining-windows'|'recovery'|'retry-interval'|'allowed'|'cache-unavailable';
+ poolReason?:'model-or-factory'|'resource-budget'|'mode'|'remaining-windows'|'recovery'|'retry-interval'|'allowed'|'cache-unavailable';
  poolLane?:'wasm'|'wasm2';
  poolWorkerState?:'registered'|'ready'|'failed'|'cancel-requested';
  poolRequestedAuxiliaries?:number;
@@ -124,7 +124,7 @@ export type TraceEvent={
  overlapStopReason?:'policy'|'asr-error'|'asr-restart'|'decoder-slowdown';
  overlapMs?:number;
  errorKind?:TraceErrorKind;
- recoveryReason?:TraceErrorKind|'gpu-device-lost'|'resource';
+ recoveryReason?:TraceErrorKind|'gpu-device-lost'|'resource'|'gpu-unavailable';
 };
 export function pcmValidationFields(error:unknown):Pick<TraceEvent,'pcmFailureReason'|'pcmFailureWindow'|'pcmFailureSample'>{
  if(!(error instanceof AudioValidationError))return {};
