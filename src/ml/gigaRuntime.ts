@@ -16,14 +16,16 @@ async function loadEncoder(bytes:Uint8Array,gpu:boolean,high:boolean){
   // switching to CPU. Release an unsuccessful device before any retry.
   for(const preference of high?[gpuPowerPreference(true),gpuPowerPreference()]:[gpuPowerPreference()]){
    let owner:Awaited<ReturnType<typeof createAsrGpu>>|undefined;
+   let encoder:InferenceSession|undefined;
    try{
     owner=await createAsrGpu(preference,notify);
-    const encoder=await InferenceSession.create(bytes,{
+    encoder=await InferenceSession.create(bytes,{
      executionProviders:[{name:'webgpu',device:owner.device}],graphOptimizationLevel:'all',enableCpuMemArena:false
     });
     owner.check();owner.ready();
     return {encoder,backend:'webgpu' as const,checkDevice:owner.check};
    }catch{
+    try{await encoder?.release()}catch{/* A lost device can invalidate session disposal. */}
     if(owner){
      owner.fail();owner.release();
     }
