@@ -18,8 +18,8 @@ export function gpuPowerPreference(high=false):GPUPowerPreference{
 export type GpuAdapterDescription=ReturnType<typeof describeGpu>;
 type Info=GpuAdapterDescription;
 export type GpuBindingObservation={preference:GPUPowerPreference;actualPreference?:GPUPowerPreference|'default';adapter?:Info;
- physicalIdentity:'unconfirmed';binding:'explicit-device'|'none';state:'device-created'|'session-ready'|'lost'|'failed';
- reason?:'adapter-unavailable'|'software-adapter'|'device-create-failed'|'gpu-session-failed'|'gpu-device-lost'};
+ physicalIdentity:'unconfirmed';binding:'explicit-device'|'none';state:'device-created'|'session-ready'|'lost'|'failed'|'unconfirmed';
+ reason?:'adapter-unavailable'|'software-adapter'|'device-create-failed'|'gpu-session-failed'|'gpu-device-lost'|'session-binding-unobserved'};
 export type AdapterEvidence={physicalIdentity:'unconfirmed',comparison:'unknown'|'matching-reported-info'|'different-reported-info',gpuType:'unknown',lowPowerRequested:boolean,highPerformanceRequested:boolean};
 export function adapterEvidence(low?:Info,high?:Info,highRequested=false,lowRequested=true):AdapterEvidence{
  const fields=(a:Info)=>[a.vendor,a.architecture,a.device,a.description].map(v=>v?.trim()||'');
