@@ -12,7 +12,8 @@
     "serve:isolated": "vite preview --mode isolated --outDir dist-web --host 127.0.0.1 --port 4175 --strictPort",
     "release:check": "node scripts/release-preflight.mjs --standalone",
     "release:check:web": "node scripts/release-preflight.mjs dist-web",
-    "prepare:engine": "node scripts/patch-engine.mjs"
+    "prepare:engine": "node scripts/patch-engine.mjs",
+    "perf:acceptance": "node scripts/perf08-acceptance.mjs"
   },
   "keywords": [],
   "author": "",

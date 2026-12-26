@@ -566,3 +566,12 @@ JobRow проверяет расположение номеров окон, от
 | UI | Two WebGPU and two WASM window IDs when active | NOT TESTED |
 | Real device | Actual GPU binding and stability; no physical-adapter inference | NOT TESTED |
 | Second GPU device loss | Recover reserved window, retire only auxiliary, ordered commits | NOT TESTED |
+
+## Current PERF-08 — acceptance reporting
+| Case | Expected | Status |
+| --- | --- | --- |
+| Separate CPU/GPU peaks vs 2+2 overlap | Record actual simultaneous logical windows only | NOT TESTED |
+| Diagnostic v1/v2 | 15 cells per revision/launch, missing explicitly marked | NOT TESTED |
+| Mixed modes / incomplete / warnings / legacy | No false coverage, missing metrics remain unknown | NOT TESTED |
+| Privacy | Only bounded numeric/allowlisted fields in JSON/CSV | NOT TESTED |
+| Actual hardware | Operator performs 15 cases and reliability checks | NOT TESTED |
