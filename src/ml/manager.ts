@@ -12,6 +12,7 @@ import {postSpeakerAudio} from './workerTransfer';
 import {clusteringBackend,readClusteringObservation,type ClusteringBackend} from './clusteringBackend';
 import {speakerStage,SpeakerPassMeter,type SpeakerPassObservation} from '../performance/speakerPerformance';
 import type {ResourcePolicy} from '../performance/types';
+import {allowsHighPerformanceGpu} from '../performance/resourcePolicy';
 import {localWasmThreadEnvironment,resolveWasmThreads,validWasmConfiguration,type WasmThreadConfiguration} from '../performance/wasmThreads';
 import {MAX_ASR_WINDOW_SAMPLES,withActivityWatchdog,WorkerStalledError} from './activityWatchdog';
 import {gpuFailureReason} from './recoveryPolicy';
@@ -130,7 +131,7 @@ export class ModelManager{
    if(generation!==this.generation||worker!==this.asrWorker||event.data?.type!=='iscribe:gpu-binding')return;
    const observation=event.data.observation as GpuBindingObservation;
    if(!observation||observation.physicalIdentity!=='unconfirmed')return;
-   this.gpuBinding={...this.gpuBinding,...observation};
+   this.gpuBinding=observation;
    if(observation.state==='lost')this.rejectGpuLoss?.(this.gpuLostError());
   });
  }
@@ -167,8 +168,8 @@ export class ModelManager{
  gpuChoice:Choice|null=null;
  private sessionMax=false;
  needsGpuPolicyRefresh():boolean{
-  const max=this.resourcePolicy?.requested==='max'&&this.resourcePolicy.effective==='max';
-  return this.active!==null&&getModelCapabilities(this.active)?.webgpu===true&&(this.sessionMax!==max||this.gpuBinding?.state==='lost');
+  const max=allowsHighPerformanceGpu(this.resourcePolicy);
+  return this.active!==null&&getModelCapabilities(this.active)?.webgpu===true&&(this.refreshGpu||this.sessionMax!==max||this.gpuBinding?.state==='lost');
  }
  refreshGpu=false;
  forceSingleWasmThread=false;
@@ -193,12 +194,13 @@ export class ModelManager{
  async cacheInfo(id:AsrModelId){return isGiga(id)?gigaInfo(id):inspectWhisperCache(repos[id])}
  async cached(id:AsrModelId){return isGiga(id)?(await gigaInfo(id)).cached:checkWhisperCache(repos[id])}
  async prepare(id:AsrModelId,options:{wasmOnly?:boolean;backend?:BackendId;recovery?:boolean}={}):Promise<PreparedModel>{
+  if(this.active!==id||this.needsGpuPolicyRefresh())this.gpuFallback=null;
   const before=this.generation;
   const canLow=()=>this.generation===before+1&&this.gpuChoice?.high===true&&!this.resourceBlocked&&!this.busy;
   const canRetry=()=>this.generation===before+1&&this.gpuOptionApplied&&!this.computeDisabled&&!this.resourceBlocked&&!this.busy;
   const fallback=async(reason:string)=>{
    this.gpuFallback={reason,probe:this.gpuChoice,binding:this.gpuBinding};
-   this.forceSingleWasmThread=true;
+   if(reason==='gpu-init-timeout'||this.gpuBinding?.state==='lost')this.forceSingleWasmThread=true;
    return this.prepareOnce(id,{...options,wasmOnly:true});
   };
   const failedGpu=(error:unknown)=>this.gpuBinding?.state==='failed'||this.gpuBinding?.state==='lost'||Boolean(gpuFailureReason(error));
@@ -226,6 +228,7 @@ export class ModelManager{
    return this.prepareOnce(id,options);
   }
   if(prepared.backend!=='webgpu'&&canLow()&&!isGiga(id))return low();
+  if(prepared.backend==='wasm'&&this.gpuBinding?.state==='session-ready'&&this.generation===before+1&&!this.resourceBlocked&&!this.busy)return fallback('gpu-provider-fallback-release');
   // An experimental GPU session may have made the engine select its WASM
   // fallback. Give the original provider ladder one bounded fresh attempt.
   if(prepared.backend!=='webgpu'&&canRetry()){
@@ -243,7 +246,7 @@ export class ModelManager{
    ?id==='gigaam-v4-rnnt'&&this.gigaGpu&&options.backend!=='wasm'?'webgpu':'wasm'
    :options.backend;
   const targetThreads=isGiga(id)?1:this.targetWasmThreads;
-  const max=this.resourcePolicy?.requested==='max'&&this.resourcePolicy.effective==='max';
+  const max=allowsHighPerformanceGpu(this.resourcePolicy);
   // Selecting the already active model must not dispose its ONNX session.
   if(!options.lowGpu&&this.gpuBinding?.state!=='lost'&&!this.refreshGpu&&this.sessionMax===max&&this.active===id&&(this.client||(isGiga(id)&&this.asrWorker))&&this.capabilities?.active&&(!required||this.capabilities.active===required)&&(this.capabilities.active!=='wasm'||this.sessionWasmThreads===targetThreads)){
    // Cache inspection is asynchronous. The active session may be cancelled or
@@ -274,7 +277,7 @@ export class ModelManager{
    {
     const refresh=this.refreshGpu;this.refreshGpu=false;
     if(max&&required!=='wasm')this.onProgress('Сравнение графических адаптеров…',null);
-    const choice=required==='wasm'?{model:id,high:false,reason:'cpu'}:
+    const choice=required==='wasm'||required==='webnn'?{model:id,high:false,reason:required==='wasm'?'cpu':'webnn'}:
      await chooseGpu(id,globalThis.navigator?.gpu,refresh,max&&!options.lowGpu);
     if(generation!==this.generation)throw new Error('Операция отменена.');
     this.gpuChoice=options.lowGpu?{...choice,reason:'high-session-failed-low-power'}:choice;
@@ -337,7 +340,7 @@ export class ModelManager{
     const trialGpu=this.computeTrial&&supportsWhisperOptimizations(id)&&!this.encoderCapture&&required!=='wasm'&&(required==='webgpu'||typeof navigator!=='undefined'&&'gpu' in navigator);
     if(!this.computeDisabled&&!this.forceSingleWasmThread&&(this.encoderGpuOutput||this.encoderCapture||trialGpu))try{worker.postMessage?.({type:'iscribe:encoder-experiment',gpuOutput:this.encoderGpuOutput||trialGpu})}catch{/* Optional experiment; never combine both modes. */}
     if(this.gpuProfilingEnabled)try{worker.postMessage?.({type:'iscribe:gpu-profile-enable'})}catch{/* Optional telemetry. */}
-    if(required!=='wasm')try{worker.postMessage?.({type:'iscribe:gpu-power-preference',preference:gpuPowerPreference(this.gpuChoice?.high)})}catch{/* Optional adapter hint. */}
+    if(required!=='wasm'&&required!=='webnn')try{worker.postMessage?.({type:'iscribe:gpu-power-preference',preference:gpuPowerPreference(this.gpuChoice?.high)})}catch{/* Optional adapter hint. */}
     worker.postMessage?.({type:'iscribe:wasm-threads',requested:targetThreads});
     return worker;
    });
@@ -362,7 +365,7 @@ export class ModelManager{
    if(required&&report.active!==required)throw new Error('Запрошенный backend '+required.toUpperCase()+' недоступен.');
    if(!report.active)throw new Error('Вычислительный backend не инициализирован.');
    this.active=id;this.capabilities=report;
-   if(report.active!=='webgpu'&&this.gpuBinding?.state==='failed')this.gpuFallback={reason:'gpu-init-failed-wasm',probe:this.gpuChoice,binding:this.gpuBinding};
+   if(report.active==='wasm'&&required!=='wasm')this.gpuFallback={reason:this.gpuBinding?.state==='failed'?'gpu-init-failed-wasm':'gpu-provider-not-selected',probe:this.gpuChoice,binding:this.gpuBinding};
    progress('checking');
    const cached=await recordWhisperCache(repos[id]);
    if(generation!==this.generation)throw new Error('Операция отменена.');
