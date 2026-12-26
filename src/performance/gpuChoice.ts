@@ -15,7 +15,11 @@ export function describeGpu(a:GPUAdapter){
 export function gpuPowerPreference(high=false):GPUPowerPreference{
  return high?'high-performance':'low-power';
 }
-type Info=ReturnType<typeof describeGpu>;
+export type GpuAdapterDescription=ReturnType<typeof describeGpu>;
+type Info=GpuAdapterDescription;
+export type GpuBindingObservation={preference:GPUPowerPreference;actualPreference?:GPUPowerPreference|'default';adapter?:Info;
+ physicalIdentity:'unconfirmed';binding:'explicit-device'|'none';state:'device-created'|'session-ready'|'lost'|'failed';
+ reason?:'adapter-unavailable'|'software-adapter'|'device-create-failed'|'gpu-session-failed'|'gpu-device-lost'};
 export type AdapterEvidence={physicalIdentity:'unconfirmed',comparison:'unknown'|'matching-reported-info'|'different-reported-info',gpuType:'unknown',lowPowerRequested:true,highPerformanceRequested:boolean};
 export function adapterEvidence(low?:Info,high?:Info,highRequested=false):AdapterEvidence{
  const fields=(a:Info)=>[a.vendor,a.architecture,a.device,a.description].map(v=>v?.trim()||'');
@@ -35,6 +39,7 @@ export function faster(a:Timing,b:Timing){
 }
 export async function chooseGpu(model:string,gpu:GPU|undefined,refresh=false,compareHigh=true):Promise<Choice>{
  const choice:Choice={model,high:false,reason:'unavailable'};
+ choice.evidence=adapterEvidence(undefined,undefined,false);
  if(!gpu)return choice;
  const controller=new AbortController();
  const signal=controller.signal;
@@ -51,7 +56,12 @@ export async function chooseGpu(model:string,gpu:GPU|undefined,refresh=false,com
   choice.candidate=describeGpu(high);
   choice.evidence=adapterEvidence(choice.standard,choice.candidate,true);
   if(choice.candidate.fallback)return {...choice,reason:'software'};
-  const key='iscribe.gpu.v1.'+model;
+  // Hints do not enumerate physical GPUs. If the low-power adapter works and
+  // the browser cannot distinguish the reported identities, keep the same
+  // device policy as medium and do not allocate two benchmark devices.
+  if(base&&!choice.standard?.fallback&&choice.evidence.comparison!=='different-reported-info')
+   return {...choice,reason:'physical-adapter-unconfirmed'};
+  const key='iscribe.gpu.v2.'+model;
   const signature=JSON.stringify([navigator.userAgent,choice.standard,choice.candidate]);
   if(!refresh)try{
    const saved=JSON.parse(localStorage.getItem(key)??'null');
