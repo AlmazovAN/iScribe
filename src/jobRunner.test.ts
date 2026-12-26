@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import {IDBFactory} from 'fake-indexeddb';
-import {beforeEach,expect,it,vi} from 'vitest';
+import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 vi.mock('./ml/worker?worker',()=>({default:class{}}));
 import {JobRunner} from './jobRunner';
 import {JobStore} from './jobStore';
@@ -17,6 +17,9 @@ beforeEach(async()=>{
  globalThis.indexedDB=new IDBFactory();
  await new JobStore().saveLogging([]);
 });
+afterEach(()=>{vi.unstubAllGlobals()});
+// Pool tests must provide capacity hints explicitly; a missing hint is not free RAM.
+function admitGigaPool(){vi.stubGlobal('navigator',{hardwareConcurrency:8,deviceMemory:8})}
 function setup(){
  const fake={active:null as string|null,onProgress:(status:string,percent:number|null)=>{void status;void percent},recover:vi.fn(async(id:string,wasmOnly:boolean)=>{fake.active=id;return {cached:true,backend:wasmOnly?'wasm':'webgpu'}}),prepare:vi.fn(async(id:string)=>{fake.active=id;return {cached:true,backend:'wasm'}}),transcribe:vi.fn(async()=>[{start:3,end:4,text:'текст'}]),diarize:vi.fn(async()=>[{start:0,end:60,speaker:'A'}]),cancel:vi.fn(()=>{})};
  const store=new JobStore(),download=vi.fn(),diagnosticDownload=vi.fn((_report:ReturnType<typeof combinedDiagnostics>,_filename:string)=>{void _report;void _filename}),decode=vi.fn(async()=>new Float32Array(60*16000));
@@ -1755,6 +1758,7 @@ it('GigaAM v4 eco keeps the working CPU fallback after failed GPU lookahead when
 });
 
 it('GigaAM eco runs one GPU and one CPU lane, preserving ordered commits',async()=>{
+ admitGigaPool();
  const {fake,store,decode}=setup(),cpu=setup().fake;
  Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
  fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
@@ -1785,6 +1789,7 @@ it('GigaAM eco runs one GPU and one CPU lane, preserving ordered commits',async(
 });
 
 it.each([['gigaam-v4-rnnt',true],['gigaam-v4-rnnt',false],['gigaam-multilingual-v2',false]] as const)('%s runs two persistent WASM workers with optional WebGPU (%s), publishing in order',async (model,gpu)=>{
+ admitGigaPool();
  const {fake,store,decode}=setup(),cpuA=setup().fake,cpuB=setup().fake;
  Object.assign(fake,{gigaGpu:gpu,cached:vi.fn(async()=>true)});
  fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:gpu?'webgpu':'wasm'}});
@@ -1816,6 +1821,7 @@ it.each([['gigaam-v4-rnnt',true],['gigaam-v4-rnnt',false],['gigaam-multilingual-
 });
 
 it('v4 hands a failed GPU window to a pooled CPU and restarts the GPU for the next window',async()=>{
+ admitGigaPool();
  const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake;
  Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
  fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
@@ -1826,7 +1832,7 @@ it('v4 hands a failed GPU window to a pooled CPU and restarts the GPU for the ne
  let releaseA=()=>{},releaseB=()=>{};
  a.transcribe.mockImplementationOnce(()=>new Promise(resolve=>{releaseA=()=>resolve(segment(2))})).mockResolvedValueOnce(segment(1));
  b.transcribe.mockImplementationOnce(()=>new Promise(resolve=>{releaseB=()=>resolve(segment(3))}));
- fake.transcribe.mockRejectedValueOnce(Object.assign(new Error('GPU lost'),{code:'worker-failed'})).mockResolvedValueOnce(segment(4));
+ fake.transcribe.mockRejectedValueOnce(Object.assign(new Error('worker failed'),{code:'worker-failed'})).mockResolvedValueOnce(segment(4));
  await runner.init();await runner.add([new File(['a'],'failure-pool.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
  const id=runner.snapshot().jobs[0].id;
  runner.enqueue(id);
@@ -1841,6 +1847,7 @@ it('v4 hands a failed GPU window to a pooled CPU and restarts the GPU for the ne
 });
 
 it('v4 cancels both CPU workers and resumes without replaying their saved windows',async()=>{
+ admitGigaPool();
  const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake;
  Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
  fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
@@ -1864,6 +1871,27 @@ it('v4 cancels both CPU workers and resumes without replaying their saved window
  expect(job.segments.map(x=>x.text)).toEqual(['1','2','3']);
  expect(job.asrQueue).toBeUndefined();
  expect(fake.transcribe).toHaveBeenCalledOnce();
+});
+
+it('PERF-06 drains the pool after device loss and finishes on the main WASM worker',async()=>{
+ admitGigaPool();
+ const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake;
+ const capabilities={active:'webgpu' as 'webgpu'|'wasm'};
+ Object.assign(fake,{capabilities,gigaGpu:true,cached:vi.fn(async()=>true)});
+ fake.prepare.mockImplementation(async model=>{fake.active=model;capabilities.active='webgpu';return {cached:true,backend:'webgpu'}});
+ fake.recover.mockImplementation(async (model,wasmOnly)=>{fake.active=model;capabilities.active=wasmOnly?'wasm':'webgpu';return {cached:true,backend:capabilities.active}});
+ fake.transcribe.mockRejectedValueOnce(Object.assign(new Error('GPU device lost'),{code:'gpu-device-lost'}));
+ decode.mockResolvedValue(new Float32Array(105*16000));
+ const extras=[a,b];
+ const runner=new JobRunner({store,manager:fake as unknown as ModelManager,createRecoveryManager:()=>(extras.shift()??setup().fake) as unknown as ModelManager,decode,download:()=>{}});
+ await runner.init();await runner.add([new File(['a'],'gpu-lost.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ const id=runner.snapshot().jobs[0].id;
+ runner.enqueue(id);await finished(runner);
+ const saved=(await store.get(id,false))!;
+ expect(saved).toMatchObject({stage:'done',nextWindow:4,asrComplete:true});
+ expect(saved.asrQueue).toBeUndefined();
+ expect(fake.recover).toHaveBeenCalledWith('gigaam-v4-rnnt',true);
+ expect(fake.recover.mock.calls.every(([,only])=>only)).toBe(true);
 });
 
 it('restores a stalled committed stream window into the countdown without losing transcript or retry budget',async()=>{

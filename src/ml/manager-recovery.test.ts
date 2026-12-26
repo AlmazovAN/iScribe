@@ -235,5 +235,5 @@ it('requests high-performance adapter only when creating a maximum-mode session'
  expect(state.powerRequests).toEqual(['high-performance']);
  probe.mockRestore();manager.resourcePolicy=null;
  await manager.prepare('whisper-small');
- expect(state.powerRequests).toEqual(['high-performance']);manager.cancel();
+ expect(state.powerRequests).toEqual(['high-performance','low-power']);manager.cancel();
 });

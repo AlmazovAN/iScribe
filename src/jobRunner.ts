@@ -1721,10 +1721,15 @@ export class JobRunner{
   let cpuReady=(cpuOnly||this.asrCpuPoolDisabled||Boolean(pool&&!pool.lanes.includes('webgpu')))&&this.manager.capabilities?.active==='wasm';
   const createWasm=this.createRecoveryManager??(()=>new ModelManager());
   const totalWindows=windows.length;
-  if(!pool&&this.asrGpuDisabled&&!cpuReady){
+  const ensureMainCpu=async()=>{
+   if(cpuReady)return;
    this.manager.forceSingleWasmThread=true;
-   await this.manager.recover(params.model,true);this.check();cpuReady=true;
-  }
+   const prepared=await this.manager.recover(params.model,true);this.check();
+   if(prepared.backend!=='wasm')throw new Error('Резервный WASM не инициализирован.');
+   cpuReady=true;gpuReady=false;
+   this.set({backend:'wasm'});this.patch(id,{backend:'wasm'});
+  };
+  if(!pool&&this.asrGpuDisabled)await ensureMainCpu();
   const ensureGpu=async()=>{
    if(this.asrGpuDisabled)throw Object.assign(new Error('WebGPU unavailable'),{code:'gpu-unavailable'});
    if(!gpuReady){
@@ -1791,9 +1796,10 @@ export class JobRunner{
     this.check();
    },
    infer:async(i,pcm,attempt,ahead,lane)=>{
+    if(!lane&&this.asrGpuDisabled)await ensureMainCpu();
     const wasm=lane?lane!=='webgpu':this.asrGpuDisabled||cpuOnly||cpuReady||(!this.asrCpuPoolDisabled||!gpuReady)&&attempt%2===0,backend=wasm?'wasm':'webgpu';
     const fields={window:i+1,totalWindows,attempt,backend} as const;
-    const reuseMainCpu=!lane&&wasm&&cpuReady&&this.manager.capabilities?.active==='wasm';
+    const reuseMainCpu=!lane&&wasm&&cpuReady;
     const worker=lane?this.gigaWorkers.get(lane)??this.manager:wasm&&!reuseMainCpu?createWasm():this.manager;
     if(wasm&&!lane&&!reuseMainCpu)this.recoveryManager=worker;
     let started:number|undefined;
@@ -1866,7 +1872,7 @@ export class JobRunner{
     if(!this.asrGpuDisabled&&!gpuReady&&!cpuReady&&pool.lanes.includes('webgpu')){
      if(cursor===totalWindows)this.manager.cancel();
      else if(!this.job(id).asrQueue){
-       try{await ensureGpu()}catch{this.check();if(this.manager.resourceBlocked)throw new WorkerDisposalError();this.asrGpuDisabled=true;await this.manager.recover(params.model,true);this.check()}
+       try{await ensureGpu()}catch{this.check();if(this.manager.resourceBlocked)throw new WorkerDisposalError();this.asrGpuDisabled=true;await ensureMainCpu()}
       }
     }
     return cursor;
@@ -1877,10 +1883,10 @@ export class JobRunner{
   const pending=this.job(id).asrQueue;
   if(pending)throw new MissingAsrWindows(Object.values(pending).filter(r=>r.gap).length);
   if(cursor<totalWindows&&!gpuReady&&!cpuReady){
-   try{if(this.asrGpuDisabled){await this.manager.recover(params.model,true);cpuReady=true}else await ensureGpu()}
+   try{if(this.asrGpuDisabled)await ensureMainCpu();else await ensureGpu()}
    catch{
     this.check();if(this.manager.resourceBlocked)throw new WorkerDisposalError();
-    if(!cpuReady){this.asrGpuDisabled=true;await this.manager.recover(params.model,true)}
+    if(!cpuReady){this.asrGpuDisabled=true;await ensureMainCpu()}
    }
   }
   const backend=gpuReady?'webgpu':'wasm';

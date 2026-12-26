@@ -19,7 +19,10 @@ it('compares adapters, caches per model and allows a fresh probe',async()=>{
  vi.stubGlobal('navigator',{userAgent:'test'});
  const store=new Map();
  vi.stubGlobal('localStorage',{getItem:store.get.bind(store),setItem:store.set.bind(store)});
- const requestAdapter=vi.fn().mockResolvedValue({features:new Set(['shader-f16']),limits:{maxBufferSize:123}});
+ const requestAdapter=vi.fn(async (options?:GPURequestAdapterOptions)=>({
+  info:{vendor:'test',device:options?.powerPreference==='high-performance'?'high':'low'},
+  features:new Set(['shader-f16']),limits:{maxBufferSize:123}
+ }));
  const gpu={requestAdapter} as unknown as GPU;
  const run=vi.spyOn(bench,'benchmark').mockResolvedValue(timing);
  expect(await chooseGpu('a',gpu)).toMatchObject({high:false,standard:{fp16:true,limits:{maxBufferSize:123}}});
@@ -29,4 +32,11 @@ it('compares adapters, caches per model and allows a fresh probe',async()=>{
  await chooseGpu('b',gpu);
  await chooseGpu('a',gpu,true);
  expect(run).toHaveBeenCalledTimes(6);
+});
+it('does not benchmark indistinguishable reported adapters',async()=>{
+ const adapter={info:{vendor:'test',device:'same'},features:new Set(),limits:{}};
+ const requestAdapter=vi.fn().mockResolvedValue(adapter);
+ const run=vi.spyOn(bench,'benchmark').mockResolvedValue(timing);
+ expect(await chooseGpu('a',{requestAdapter} as unknown as GPU)).toMatchObject({high:false,reason:'physical-adapter-unconfirmed',evidence:{comparison:'matching-reported-info'}});
+ expect(run).not.toHaveBeenCalled();
 });
