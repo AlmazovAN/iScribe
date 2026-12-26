@@ -1574,7 +1574,7 @@ export class JobRunner{
       if(gpuProfile)this.bench(id,b=>({...b,profiler:{...(b.profiler??emptyPerformanceProfile()),gpuProfile:mergeGpuProfile(b.profiler?.gpuProfile,gpuProfile.sample,index+1)}}));
       this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',successfulAttemptMs),attempts:b.attempts+1}));
       this.observeAsrResources(id,attemptBackend,'success');
-       this.traceEvent(id,'window-result','asr',{window:index+1,totalWindows:windows.length,attempt,workerGeneration,elapsedMs:Date.now()-attemptStarted,segmentCount:Array.isArray(result)?result.length:undefined,backend:traceBackend(attemptBackend)});
+       this.traceEvent(id,'window-result','asr',{window:index+1,totalWindows:windows.length,attempt,workerGeneration,elapsedMs:Date.now()-attemptStarted,segmentCount:Array.isArray(result)?result.length:undefined,backend:traceBackend(attemptBackend),gigaCompute:worker.lastGigaCompute});
       break;
      }catch(error){
       // A timed-out or rejected request may still own its dispatch buffer.
@@ -1932,7 +1932,7 @@ export class JobRunner{
      this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',elapsedMs),attempts:b.attempts+1}));
      if(lane)this.resources.observePoolLane(lane,elapsedMs,pcm.length);
      this.observeAsrResources(id,lane??backend,'success');
-     this.traceEvent(id,'window-result','asr',{...fields,elapsedMs,segmentCount:segments.length});
+     this.traceEvent(id,'window-result','asr',{...fields,elapsedMs,segmentCount:segments.length,gigaCompute:worker.lastGigaCompute});
      return {segments,elapsedMs};
     }catch(error){
      this.check();

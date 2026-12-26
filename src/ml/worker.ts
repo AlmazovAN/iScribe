@@ -322,9 +322,9 @@ receiveGiga(data=>{
     wasm.wasmBinary=await response.arrayBuffer();
    }
    giga=await loadGiga(data.id,data.gpu,data.high);
-   return [];
+   return {segments:[],profile:undefined};
   }
   if(!giga)throw new Error('GigaAM не готова');
   return giga.run(data.audio,data.language);
- })().then(segments=>postMessage({type:'giga-result',segments,backend:giga?.backend}),error=>postMessage({type:'giga-error',message:String(error)}));
+ })().then(({segments,profile})=>postMessage({type:'giga-result',segments,profile,backend:giga?.backend}),error=>postMessage({type:'giga-error',message:String(error)}));
 });

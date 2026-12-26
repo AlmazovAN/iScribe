@@ -1,4 +1,5 @@
 import {getModelCapabilities} from './performance/modelCapabilities';
+import type {GigaComputeObservation} from './performance/gigaCompute';
 import type {GpuKernelSample} from './performance/gpuProfile';
 import {summarizeDecoderTrace} from './performance/decoderTrace';
 import {memoryReport} from './performance/memoryProfiler';
@@ -55,6 +56,7 @@ export type TraceEvent={
  segmentationMode?:'fixed'|'pause-aware';
  adjustedCuts?:number;
  asrQuality?:AsrWindowQuality;
+ gigaCompute?:GigaComputeObservation;
  finalQuality?:FinalQualityReport;
  vadFrames?:number;
  vadSpeechSamples?:number;

@@ -443,3 +443,7 @@ The existing diagnostic export now records observed simultaneous logical CPU/GPU
 Shared CPU/GPU pool now prepares one validated PCM window while inference runs, consumes it through the existing durable reservation, and records PCM wait and actual auxiliary lane. ResourceManager controls lookahead admission and orders simultaneously free lanes using measured duration per PCM second; no lane-count increase or speaker change.
 
 Idle auxiliary model sessions are retired at the pool tail when no more fresh windows remain, while preserving a CPU for a possible in-flight GPU retry. The primary is never retired by this rule.
+
+
+## RM-04.1 — GigaAM phase observability (candidate)
+Diagnostic-only per-window numeric phase breakdown (Mel, encoder, frame copy, predictor, Joint, argmax, formatting), call counts and tensor element counts; plan in docs/performance/RM-GPU-ARCHITECTURE.md. No changes to DFT, models, lane admission or algorithm.
