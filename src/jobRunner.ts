@@ -1800,6 +1800,20 @@ export class JobRunner{
    }
   };
   let lastCommit:number|undefined;
+  // One bounded speculative PCM buffer, owned by this pool only. It never
+  // mutates the ledger or storage and cannot cross a decoder rotation.
+  type PoolPrepared={ok:true;value:PreparedStreamWindow}|{ok:false;error:unknown};
+  let lookahead:{index:number;queuedAt:number;readyAt?:number;task:Promise<PoolPrepared>}|undefined;
+  const prefetch=(i:number)=>{
+   if(!session||lookahead||session.closed||session.windows>=this.streamRotateWindows||!this.resources.poolPrefetchAllowed())return;
+   const decoder=session.audio;
+   const entry={index:i,queuedAt:Date.now(),readyAt:undefined as number|undefined,task:prepareStreamWindow(decoder,windows[i],i,signal,{decode:this.streamDecodeIdleMs,resample:this.streamResampleIdleMs,pcm:this.streamPcmIdleMs}).then(
+    value=>({ok:true,value} as const),error=>({ok:false,error} as const))};
+   lookahead=entry;
+   void entry.task.then(()=>{entry.readyAt=Date.now()});
+   this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...b,audioPipeline:{...prev,scheduled:prev.scheduled+1,peakQueued:Math.max(prev.peakQueued,1)}}});
+  };
+  const settleLookahead=async()=>{await lookahead?.task;lookahead=undefined};
   const host:QueueHost={
    windows,first,prior:this.job(id).asrQueue,check:()=>this.check(),
    canAhead:async i=>{
@@ -1819,8 +1833,35 @@ export class JobRunner{
     if(audio instanceof Float32Array)return audio.subarray(w.start,w.end);
     if(!session)throw new CheckpointIntegrityError();
     if(session.windows>=this.streamRotateWindows)await this.replaceStream(id,session,file,'rotation');
+    if(lookahead?.index===i){
+     const entry=lookahead;lookahead=undefined;
+     const started=benchmarkNow(),ready=entry.readyAt!==undefined;
+     const prepared=await entry.task;this.check();
+     const waitMs=benchmarkNow()-started;
+     this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...b,audioPipeline:{...prev,consumed:prev.consumed+(prepared.ok?1:0),readyHits:prev.readyHits+(ready&&prepared.ok?1:0),failed:prev.failed+(prepared.ok?0:1),waitMs:prev.waitMs+waitMs}}});
+     this.perf(id,'prefetchWait',waitMs);
+     if(prepared.ok){
+      const value=prepared.value;
+      if(value.decoderId!==session.audio.decoderId)throw new CheckpointIntegrityError();
+      this.resources.observePrefetch(ready,waitMs);
+      this.reserveAttempt(id,'stream-window',i+1);await this.persist(id);this.check();
+      this.finishAttempt(id,'stream-window',i+1);
+      const fields={window:i+1,totalWindows,startSample:w.start,endSample:w.end,decoderId:value.decoderId,attempt:1,committedWindows:this.job(id).nextWindow,strategy:'whole' as const};
+      this.traceEvent(id,'stream-read-start','audio',{...fields,streamStage:'decode',queuedAt:entry.queuedAt});
+      for(const event of value.events){const {code,...detail}=event;this.traceEvent(id,code,'audio',{...fields,...detail})}
+      this.traceEvent(id,'stream-pcm-check-start','audio',{...fields,streamStage:'pcm-check',pcmSamples:value.pcm.length});
+      this.traceEvent(id,'stream-pcm-check-end','audio',{...fields,streamStage:'pcm-check',pcmSamples:value.pcm.length,elapsedMs:value.validationMs,pcmQuality:value.report.quality});
+      this.traceEvent(id,'window-pcm-ready','audio',{window:i+1,totalWindows,queuedAt:entry.queuedAt,pcmReadyAt:entry.readyAt,pcmWaitMs:waitMs});
+      this.bench(id,b=>{const prev=b.audioPipeline??emptyPipeline();return {...addBenchmarkTiming(addBenchmarkTiming(b,'decodeMs',value.decodeMs),'pcmCheckMs',value.validationMs),audioPipeline:{...prev,preparedMs:prev.preparedMs+value.decodeMs+value.validationMs}}});
+      session.windows++;return value.pcm;
+     }
+     const {pcm}=await this.readRecoverableStreamWindow(id,session,file,w,i,totalWindows,{error:prepared.error});
+     session.windows++;return pcm;
+    }
+    const requested=benchmarkNow();
     const {pcm}=pool?await this.readRecoverableStreamWindow(id,session,file,w,i,totalWindows)
      :await this.readCheckedStreamWindow(id,session.audio,w,i,totalWindows);
+    if(pool)this.traceEvent(id,'window-pcm-ready','audio',{window:i+1,totalWindows,pcmReadyAt:Date.now(),pcmWaitMs:benchmarkNow()-requested});
     session.windows++;
     return pcm;
    },
@@ -1854,7 +1895,7 @@ export class JobRunner{
    infer:async(i,pcm,attempt,ahead,lane)=>{
     if(!lane&&this.asrGpuDisabled)await ensureMainCpu();
     const wasm=lane?!isGpuLane(lane):this.asrGpuDisabled||cpuOnly||cpuReady||(!this.asrCpuPoolDisabled||!gpuReady)&&attempt%2===0,backend=wasm?'wasm':'webgpu';
-    const fields={window:i+1,totalWindows,attempt,backend,...(lane==='webgpu2'?{poolLane:'webgpu2' as const}:{})} as const;
+    const fields={window:i+1,totalWindows,attempt,backend,...(lane&&lane!=='webgpu'?{poolLane:lane}:{})} as const;
     const reuseMainCpu=!lane&&wasm&&cpuReady;
     const worker=lane?this.gigaWorkers.get(lane)??this.manager:wasm&&!reuseMainCpu?createWasm():this.manager;
     if(wasm&&!lane&&!reuseMainCpu)this.recoveryManager=worker;
@@ -1889,6 +1930,7 @@ export class JobRunner{
      if(profile)this.bench(id,b=>({...b,profiler:{...(b.profiler??emptyPerformanceProfile()),
       gpuProfile:mergeGpuProfile(b.profiler?.gpuProfile,profile.sample,i+1)}}));
      this.bench(id,b=>({...addBenchmarkTiming(b,'asrAttemptMs',elapsedMs),attempts:b.attempts+1}));
+     if(lane)this.resources.observePoolLane(lane,elapsedMs,pcm.length);
      this.observeAsrResources(id,lane??backend,'success');
      this.traceEvent(id,'window-result','asr',{...fields,elapsedMs,segmentCount:segments.length});
      return {segments,elapsedMs};
@@ -1930,7 +1972,18 @@ export class JobRunner{
   if(pool){
    const canStart=pool.canStart;
    try{
-    const cursor=await runGigaPool(host,{...pool,canStart:()=>canStart()&&!this.asrCpuPoolDisabled&&(!pool.lanes.includes('webgpu')||!cpuReady&&!this.asrGpuDisabled)});
+    const cursor=await runGigaPool(host,{...pool,order:lanes=>this.resources.orderPoolLanes(lanes),prefetch,retire:(idle,busy)=>{
+     const retired=this.resources.idleTailLanes(idle,busy,pool.lanes[0]);
+     for(const lane of retired){
+      const auxiliary=this.gigaWorkers.get(lane);if(!auxiliary)continue;
+      auxiliary.cancel();
+      if(auxiliary.resourceBlocked){this.blockResources();throw new WorkerDisposalError()}
+      this.gigaWorkers.delete(lane);
+      if(lane==='webgpu2')this.gpuAuxReady=false;
+      if(lane!=='webgpu')this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'cancel-requested'});
+     }
+     return retired;
+    },canStart:()=>canStart()&&!this.asrCpuPoolDisabled&&(!pool.lanes.includes('webgpu')||!cpuReady&&!this.asrGpuDisabled)});
     // The failed GPU may have had no later window on which to restart.
     if(!this.asrGpuDisabled&&!gpuReady&&!cpuReady&&pool.lanes.includes('webgpu')){
      if(cursor===totalWindows)this.manager.cancel();
@@ -1941,6 +1994,7 @@ export class JobRunner{
     return cursor;
    }
    catch(error){this.manager.cancel();throw error}
+   finally{await settleLookahead()}
   }
   const cursor=await recoverAsrQueue(host);
   const pending=this.job(id).asrQueue;

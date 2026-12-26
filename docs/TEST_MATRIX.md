@@ -575,3 +575,9 @@ JobRow проверяет расположение номеров окон, от
 | Mixed modes / incomplete / warnings / legacy | No false coverage, missing metrics remain unknown | NOT TESTED |
 | Privacy | Only bounded numeric/allowlisted fields in JSON/CSV | NOT TESTED |
 | Actual hardware | Operator performs 15 cases and reliability checks | NOT TESTED |
+
+
+## RM-01–03 — pooled ASR optimization (candidate)
+RM-01–03: pool lookahead during inference, durable reservation before dispatch, bounded buffer/rotation and pressure restrictions, lane timing and stable throughput-based dispatch order. Local full CI and actual device acceptance NOT TESTED; run BAT then repeat same track.
+
+Idle auxiliary model sessions are retired at the pool tail when no more fresh windows remain, while preserving a CPU for a possible in-flight GPU retry. The primary is never retired by this rule.

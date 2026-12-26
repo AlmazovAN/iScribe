@@ -18,6 +18,28 @@ export class ResourceManager{
  private readonly budget=new AdaptiveBudget();
  private maxTrial:'observe'|'expanded'|'locked-one'|'locked-two'='observe';
  private misses=0;
+ private laneRates=new Map<string,{samples:number;rate:number}>();
+ // Use only measured inference duration per second of PCM; this is not GPU
+ // occupancy. A free lane stays eligible even if another lane is faster.
+ observePoolLane(lane:string,elapsedMs:number,pcmSamples:number):void{
+  if(!Number.isFinite(elapsedMs)||elapsedMs<=0||!Number.isFinite(pcmSamples)||pcmSamples<=0)return;
+  const rate=elapsedMs*16000/pcmSamples,old=this.laneRates.get(lane);
+  this.laneRates.set(lane,{samples:(old?.samples??0)+1,rate:old?old.rate*0.75+rate*0.25:rate});
+ }
+ orderPoolLanes<T extends string>(lanes:T[]):T[]{
+  if(lanes.some(lane=>(this.laneRates.get(lane)?.samples??0)<2))return lanes;
+  return [...lanes].sort((a,b)=>this.laneRates.get(a)!.rate-this.laneRates.get(b)!.rate);
+ }
+ idleTailLanes<T extends string>(idle:T[],busy:T[],primary:T):T[]{
+  const gpu=(lane:T)=>lane==='webgpu'||lane==='webgpu2';
+  // If a GPU might fail, preserve one CPU for its existing in-pool retry.
+  const keepCpu=busy.some(gpu)&&!busy.some(lane=>!gpu(lane))?idle.find(lane=>!gpu(lane)):undefined;
+  return idle.filter(lane=>lane!==primary&&lane!==keepCpu);
+ }
+ poolPrefetchAllowed():boolean{
+  const policy=this.policy();
+  return policy.effective==='max'&&policy.targetPrefetchWindows>0&&policy.adaptiveBudget?.auxiliaryAllowed!==false;
+ }
  private resetTrial(){this.maxTrial='observe';this.misses=0}
  private canTrial(){const m=this.hints.deviceMemoryGiB;return executionProfile(this.mode)==='max'&&this.cap==='max'&&m!==null&&Number.isFinite(m)&&m>=8&&this.hints.webGpuApi===true}
  constructor(private readonly storage:ModeStorage|null=browserStorage(),hints:DeviceHints=collectDeviceHints(),private readonly readHeap:()=>number|null=readMainThreadHeapRatio){
@@ -31,7 +53,7 @@ export class ResourceManager{
   this.mode=mode;
   try{this.storage?.setItem(RESOURCE_MODE_KEY,mode)}catch{/* Keep session preference. */}
  }
- beginRun():void{this.gpuAuxiliaryDisabled=false;this.budget.reset();this.adaptive.reset();this.resetTrial();this.cap='max';this.hints=collectDeviceHints()}
+ beginRun():void{this.laneRates.clear();this.gpuAuxiliaryDisabled=false;this.budget.reset();this.adaptive.reset();this.resetTrial();this.cap='max';this.hints=collectDeviceHints()}
  // Only existing retryable worker/GPU failure handling invokes this. It does
  // not add retries or interpret unknown failures as proof of memory pressure.
  restrictAfterRecovery():void{this.cap=this.cap==='max'?'medium':'eco';this.maxTrial='locked-one';this.misses=0}
