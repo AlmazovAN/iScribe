@@ -320,22 +320,48 @@ it.each([true,false])('commits recovery and lookahead in order (GPU available: %
   decode:async()=>new Float32Array(60*16000),download:()=>{},asrIdleMs:1500});
  fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
  if(!gpuAvailable)fake.recover.mockRejectedValueOnce(new Error('WebGPU unavailable'));
- fake.transcribe.mockRejectedValueOnce(Object.assign(new Error('Worker crashed'),{code:'worker-failed'}))
-  .mockResolvedValueOnce([{start:3,end:4,text:'следующее'}])
-  .mockResolvedValueOnce([{start:3,end:4,text:'последнее'}]);
+ fake.transcribe.mockRejectedValueOnce(Object.assign(new Error('Worker crashed'),{code:'worker-failed'}));
  let release:(value:{start:number;end:number;text:string}[])=>void=()=>{};
- wasm.transcribe.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve}));
+ const recovery=vi.fn(()=>new Promise<{start:number;end:number;text:string}[]>(resolve=>{release=resolve}));
+ if(gpuAvailable){
+  wasm.transcribe.mockImplementationOnce(recovery);
+  fake.transcribe.mockResolvedValueOnce([{start:3,end:4,text:'следующее'}])
+   .mockResolvedValueOnce([{start:3,end:4,text:'последнее'}]);
+ }else{
+  // The GPU probe can fail before the durable retry reservation finishes.
+  // PERF-06 then reuses the primary worker on WASM instead of creating an
+  // auxiliary. Both interleavings must preserve the same checkpoint barrier.
+  const cpuInference=vi.fn().mockImplementationOnce(recovery)
+   .mockResolvedValueOnce([{start:3,end:4,text:'следующее'}])
+   .mockResolvedValueOnce([{start:3,end:4,text:'последнее'}]);
+  fake.transcribe.mockImplementation(cpuInference);
+  wasm.transcribe.mockImplementation(cpuInference);
+ }
  await runner.init();await runner.add([new File(['a'],'parallel-recovery.wav')],{model:'whisper-small',language:'ru',diarize:false});
  const id=runner.snapshot().jobs.at(-1)!.id;
  runner.enqueue(id);
- await vi.waitFor(()=>{expect(fake.transcribe).toHaveBeenCalledTimes(gpuAvailable?3:1);expect(wasm.transcribe).toHaveBeenCalledOnce()});
+ await vi.waitFor(()=>{
+  expect(recovery).toHaveBeenCalledOnce();
+  if(gpuAvailable){
+   expect(fake.transcribe).toHaveBeenCalledTimes(3);
+   expect(wasm.transcribe).toHaveBeenCalledOnce();
+  }else expect(fake.transcribe.mock.calls.length+wasm.transcribe.mock.calls.length).toBe(2);
+ });
  expect((await store.get(id,false))?.nextWindow).toBe(0);
  release([{start:3,end:4,text:'восстановлено'}]);
  await finished(runner);
  const saved=(await store.get(id,false))!;
  expect(saved.nextWindow).toBe(3);
  expect(saved.segments.map(s=>s.text)).toEqual(['восстановлено','следующее','последнее']);
- expect(fake.transcribe).toHaveBeenCalledTimes(3);
+ expect(saved.asrComplete).toBe(true);
+ expect(saved.asrQueue).toBeUndefined();
+ expect(fake.transcribe.mock.calls.length+wasm.transcribe.mock.calls.length).toBe(4);
+ if(gpuAvailable)expect(fake.transcribe).toHaveBeenCalledTimes(3);
+ else{
+  expect(fake.recover).toHaveBeenCalledWith('whisper-small',true);
+  expect(fake.recover).toHaveBeenCalledTimes(2);
+  expect(saved.trace?.filter(e=>e.code==='window-dispatch').map(e=>[e.window,e.backend])).toEqual([[1,'webgpu'],[1,'wasm'],[2,'wasm'],[3,'wasm']]);
+ }
  expect(saved.trace?.filter(e=>e.code==='checkpoint-committed').map(e=>e.window)).toEqual([1,2,3]);
  expect(saved.trace?.some(e=>e.code===(gpuAvailable?'asr-lookahead-reused':'asr-lookahead-error'))).toBe(true);
 });
@@ -1750,11 +1776,15 @@ it('GigaAM v4 eco keeps the working CPU fallback after failed GPU lookahead when
  const job=(await store.get(id,false))!;
  expect(job.nextWindow).toBe(3);
  expect(fake.recover).toHaveBeenCalledOnce();
- expect(wasm.transcribe).toHaveBeenCalledOnce();
+ // The failed GPU probe can return a ready primary WASM session before
+ // the retry dispatch. Reuse it rather than requiring an auxiliary worker.
  expect(fake.prepare).toHaveBeenCalledOnce();
- expect(fake.transcribe).toHaveBeenCalledTimes(3);
+ expect(fake.transcribe.mock.calls.length+wasm.transcribe.mock.calls.length).toBe(4);
+ expect(wasm.transcribe.mock.calls.length).toBeLessThanOrEqual(1);
  expect(job.asrComplete).toBe(true);
+ expect(job.asrQueue).toBeUndefined();
  expect(job.trace?.filter(e=>e.code==='window-dispatch').map(e=>[e.window,e.backend])).toEqual([[1,'webgpu'],[1,'wasm'],[2,'wasm'],[3,'wasm']]);
+ expect(job.trace?.filter(e=>e.code==='checkpoint-committed').map(e=>e.window)).toEqual([1,2,3]);
 });
 
 it('GigaAM eco runs one GPU and one CPU lane, preserving ordered commits',async()=>{
