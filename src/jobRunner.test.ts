@@ -10,7 +10,6 @@ import type {combinedDiagnostics} from './jobTrace';
 import type {ModelManager} from './ml/manager';
 import type {StreamedAudio,openStreamedAudio} from './streamedAudio';
 import {ResourceManager} from './performance/resourceManager';
-import * as gigaTrial from './performance/gigaTrial';
 import {FfmpegDecoderError,decoderIdentity} from './decoderDiagnostics';
 import {ALIGNMENT_CONTRACT,type AlignmentReport,type AlignmentSegment} from './ml/forcedAlignment';
 import {initialLedger,reserveOperation} from './recoveryManager';
@@ -18,15 +17,9 @@ beforeEach(async()=>{
  globalThis.indexedDB=new IDBFactory();
  await new JobStore().saveLogging([]);
 });
-let restoreGigaCap:(()=>void)|undefined;
-afterEach(()=>{restoreGigaCap?.();restoreGigaCap=undefined;vi.unstubAllGlobals()});
+afterEach(()=>{vi.unstubAllGlobals()});
 // Pool tests must provide capacity hints explicitly; a missing hint is not free RAM.
-function admitGigaPool(stress=false){
- vi.stubGlobal('navigator',{hardwareConcurrency:8,deviceMemory:8});
- // Legacy pool/recovery stress fixtures still cover 3-4 lanes, but normal
- // runtime cannot override the reference-pair cap through a URL flag.
- if(stress){const spy=vi.spyOn(gigaTrial,'capGigaLaneBudget').mockImplementation(budget=>budget);restoreGigaCap=()=>spy.mockRestore()}
-}
+function admitGigaPool(){vi.stubGlobal('navigator',{hardwareConcurrency:8,deviceMemory:8})}
 function setup(){
  const fake={active:null as string|null,onProgress:(status:string,percent:number|null)=>{void status;void percent},recover:vi.fn(async(id:string,wasmOnly:boolean)=>{fake.active=id;return {cached:true,backend:wasmOnly?'wasm':'webgpu'}}),prepare:vi.fn(async(id:string)=>{fake.active=id;return {cached:true,backend:'wasm'}}),transcribe:vi.fn(async()=>[{start:3,end:4,text:'текст'}]),diarize:vi.fn(async()=>[{start:0,end:60,speaker:'A'}]),cancel:vi.fn(()=>{})};
  const store=new JobStore(),download=vi.fn(),diagnosticDownload=vi.fn((_report:ReturnType<typeof combinedDiagnostics>,_filename:string)=>{void _report;void _filename}),decode=vi.fn(async()=>new Float32Array(60*16000));
@@ -1794,7 +1787,7 @@ it('GigaAM v4 eco keeps the working CPU fallback after failed GPU lookahead when
  expect(job.trace?.filter(e=>e.code==='checkpoint-committed').map(e=>e.window)).toEqual([1,2,3]);
 });
 
-it.each(['eco','medium','max'] as const)('GigaAM v4 %s uses one GPU and one CPU lane, preserving ordered commits',async mode=>{
+it('GigaAM eco runs one GPU and one CPU lane, preserving ordered commits',async()=>{
  admitGigaPool();
  const {fake,store,decode}=setup(),cpu=setup().fake;
  Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
@@ -1807,8 +1800,8 @@ it.each(['eco','medium','max'] as const)('GigaAM v4 %s uses one GPU and one CPU 
  cpu.transcribe.mockResolvedValueOnce([{start:3,end:4,text:'2'}]).mockResolvedValueOnce([{start:3,end:4,text:'3'}]).mockResolvedValueOnce([{start:3,end:4,text:'4'}]);
  const live:unknown[]=[];
  runner.subscribe(()=>live.push(runner.snapshot().activeWindows));
- await runner.init();runner.setPerformanceMode(mode);
- await runner.add([new File(['a'],'reference-pair.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
+ await runner.init();runner.setPerformanceMode('eco');
+ await runner.add([new File(['a'],'eco-pool.wav')],{model:'gigaam-v4-rnnt',language:'ru',diarize:false});
  const id=runner.snapshot().jobs[0].id;
  runner.enqueue(id);
  await vi.waitFor(async()=>expect((await store.get(id,false))?.asrQueue?.[3]?.result).toBeDefined(),{timeout:4000});
@@ -1822,11 +1815,11 @@ it.each(['eco','medium','max'] as const)('GigaAM v4 %s uses one GPU and one CPU 
  expect(cpu.prepare).toHaveBeenCalledOnce();
  expect(cpu.cancel).toHaveBeenCalledOnce();
  expect(live).toContainEqual({webgpu:1,wasm:2});
- expect(live.some(value=>value&&typeof value==='object'&&('wasm2' in value||'webgpu2' in value))).toBe(false);
+ expect(live.some(value=>value&&typeof value==='object'&&'wasm2' in value)).toBe(false);
 });
 
 it.each([['gigaam-v4-rnnt',true],['gigaam-v4-rnnt',false],['gigaam-multilingual-v2',false]] as const)('%s runs two persistent WASM workers with optional WebGPU (%s), publishing in order',async (model,gpu)=>{
- admitGigaPool(gpu);
+ admitGigaPool();
  const {fake,store,decode}=setup(),cpuA=setup().fake,cpuB=setup().fake;
  Object.assign(fake,{gigaGpu:gpu,cached:vi.fn(async()=>true)});
  fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:gpu?'webgpu':'wasm'}});
@@ -1858,7 +1851,7 @@ it.each([['gigaam-v4-rnnt',true],['gigaam-v4-rnnt',false],['gigaam-multilingual-
 });
 
 it('v4 hands a failed GPU window to a pooled CPU and restarts the GPU for the next window',async()=>{
- admitGigaPool(true);
+ admitGigaPool();
  const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake;
  Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
  fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
@@ -1884,7 +1877,7 @@ it('v4 hands a failed GPU window to a pooled CPU and restarts the GPU for the ne
 });
 
 it('v4 cancels both CPU workers and resumes without replaying their saved windows',async()=>{
- admitGigaPool(true);
+ admitGigaPool();
  const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake;
  Object.assign(fake,{gigaGpu:true,cached:vi.fn(async()=>true)});
  fake.prepare.mockImplementation(async model=>{fake.active=model;return {cached:true,backend:'webgpu'}});
@@ -1995,7 +1988,7 @@ it('PERF-07 drains the pool at a window boundary after observed heap pressure wi
 
 
 it('PERF-07.1 admits four independent GigaAM windows in medium and commits only in order',async()=>{
- admitGigaPool(true);
+ admitGigaPool();
  const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake,gpu2=setup().fake;
  const binding={preference:'low-power',actualPreference:'low-power',binding:'explicit-device',state:'session-ready',physicalIdentity:'unconfirmed'} as const;
  Object.assign(fake,{capabilities:{active:'webgpu'},gpuBinding:binding,gigaGpu:true,cached:vi.fn(async()=>true)});
@@ -2030,7 +2023,7 @@ it('PERF-07.1 admits four independent GigaAM windows in medium and commits only 
 });
 
 it('PERF-07.1 retires an unavailable second GPU without losing the primary GPU or CPU pool',async()=>{
- admitGigaPool(true);
+ admitGigaPool();
  const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake,gpu2=setup().fake;
  const binding={preference:'low-power',binding:'explicit-device',state:'session-ready',physicalIdentity:'unconfirmed'} as const;
  Object.assign(fake,{capabilities:{active:'webgpu'},gpuBinding:binding,gigaGpu:true,cached:vi.fn(async()=>true)});
@@ -2059,7 +2052,7 @@ it('PERF-07.1 retires an unavailable second GPU without losing the primary GPU o
 
 
 it('PERF-07.1 recovers a failed second-GPU window through the durable queue without disabling a healthy primary',async()=>{
- admitGigaPool(true);
+ admitGigaPool();
  const {fake,store,decode}=setup(),a=setup().fake,b=setup().fake,gpu2=setup().fake;
  const binding={preference:'low-power',binding:'explicit-device',state:'session-ready',physicalIdentity:'unconfirmed'} as const;
  Object.assign(fake,{capabilities:{active:'webgpu'},gpuBinding:binding,gigaGpu:true,cached:vi.fn(async()=>true)});

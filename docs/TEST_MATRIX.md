@@ -598,3 +598,6 @@ Unit tests cover flags/defaults, lane cap (never increases policy admission), in
 
 ## RM-04.8 — reference pair (candidate)
 Tests verify GigaAM v4 normal cap in eco/medium/max, ordered commits, no wasm2/webgpu2 lanes, adaptive budget, unchanged Whisper/CPU-only policy. Existing 3/4-lane recovery tests use a test-only cap override to retain generic stress coverage. User runs one ordinary HTML (no hash), one fresh GigaAM v4 job, logging on, speakers off for ASR timing. Inspect latest build revision, actual encoderPrecision=int8, rnntPath=cpu, peak CPU/GPU windows <=1 when using the WebGPU pool and zero inference failures. Full CI and actual device acceptance pending.
+
+## RM-04.9 — stabilization and expanded logging (candidate)
+Restore existing 2+2 pool/recovery regressions and eco 1+1 test. Add validator and callback summary tests (bounds, invalid events, no-events, fence status, output/timing fields); verify manager logging flag reaches Worker. On ordinary iScribe.html use medium, logging enabled, one job, no hash flags; inspect 2+2 admission/window counts (if memory permits), encoderPrecision=int8, rnntPath=cpu, phase fields and one ortSample per GPU Worker. Do not compare sampled-window latency to uninstrumented windows as an exact benchmark. Full local CI and actual ORT callback/GPU acceptance NOT TESTED by author.

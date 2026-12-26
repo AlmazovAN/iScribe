@@ -81,6 +81,7 @@ export class ModelManager{
  private readonly encoderGpuOutput=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-gpu')==='1';
  private readonly encoderCapture=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-capture')==='1';
  lastGpuProfile:{sample:GpuKernelSample|null}|null=null;
+ gigaDetailedLogging=false;
  lastGigaCompute:GigaComputeObservation|undefined;
  lastGigaGpuProbe:GigaGpuProbeReport|undefined;
  private gigaGpuProbeAttempted=false;
@@ -505,7 +506,7 @@ export class ModelManager{
   this.lastDecoderSnapshot=null;
   if(isGiga(this.active)){
    try{
-    const {segments,profile}=await this.withGpuLoss(()=>this.gigaRequest(this.asrWorker!,{type:'giga-run',audio,language}));
+    const {segments,profile}=await this.withGpuLoss(()=>this.gigaRequest(this.asrWorker!,{type:'giga-run',audio,language,diagnostics:this.gigaDetailedLogging}));
     if(generation!==this.generation)throw new Error('Операция отменена.');
     this.lastGigaCompute=readGigaCompute(profile);
     this.phase('ready');return segments;
