@@ -25,8 +25,7 @@ async function loadEncoder(bytes:Uint8Array,gpu:boolean,high:boolean){
     return {encoder,backend:'webgpu' as const,checkDevice:owner.check};
    }catch{
     if(owner){
-     owner.release();
-     notify({preference,physicalIdentity:'unconfirmed',binding:'explicit-device',state:'failed',reason:'gpu-session-failed'});
+     owner.fail();owner.release();
     }
    }
   }
