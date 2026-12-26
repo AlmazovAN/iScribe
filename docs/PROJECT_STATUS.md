@@ -447,3 +447,7 @@ Idle auxiliary model sessions are retired at the pool tail when no more fresh wi
 
 ## RM-04.1 — GigaAM phase observability (candidate)
 Diagnostic-only per-window numeric phase breakdown (Mel, encoder, frame copy, predictor, Joint, argmax, formatting), call counts and tensor element counts; plan in docs/performance/RM-GPU-ARCHITECTURE.md. No changes to DFT, models, lane admission or algorithm.
+
+
+## RM-04.2 — opt-in GigaAM WebGPU compatibility probe (candidate)
+Isolated cache-only synthetic probe before ordinary primary GigaAM v4 initialization (`#giga-gpu-probe=1`, fresh tab). Encoder/decoder/Joint graph execution with fallback disabled requested before ordinary WebGPU retry; tensor output location, GPU frame extraction, recurrent state/vector, GPU input chaining and WGSL argmax/readback equality. No production graph or lane change.

@@ -391,3 +391,7 @@ Idle auxiliary model sessions are retired at the pool tail when no more fresh wi
 
 ## RM-04.1 — GigaAM phase observability (candidate)
 Durations are wall-time, not operator assignment, GPU utilization or isolated CPU execution. Missing/failed windows are not inferred. The current GigaAM GPU worker still runs predictor and Joint on WASM; GPU residency and compatibility are future trials.
+
+
+## RM-04.2 — opt-in GigaAM WebGPU compatibility probe (candidate)
+A successful WebGPU session or requested strict option is not a verified operator placement map. Callbacks may be absent or delayed; graph failure can have shape/device/runtime causes and is not automatically an unsupported operator. Probe time is included in initialization and not comparable to normal ASR timing. Not tested on actual GPU.

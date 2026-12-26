@@ -1244,7 +1244,7 @@ export class JobRunner{
      this.bench(id,b=>addBenchmarkTiming(b,'modelInitMs',benchmarkNow()-modelMeasured));
     }
     this.check();this.set({backend:prepared.backend});
-    this.traceEvent(id,'model-ready','model',{elapsedMs:Date.now()-modelStarted,backend:traceBackend(prepared.backend)});
+    this.traceEvent(id,'model-ready','model',{elapsedMs:Date.now()-modelStarted,backend:traceBackend(prepared.backend),gigaGpuProbe:this.manager.lastGigaGpuProbe});
    }
    this.observeAsrResources(id);
    this.set({operation:'Распознавание'});
