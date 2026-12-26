@@ -1192,7 +1192,12 @@ export class JobRunner{
   const streamed=!(audio instanceof Float32Array);
   const {windows,initial}=plan;
    this.manager.resourcePolicy=this.resources.policy();
-   const preferred=getModelCapabilities(params.model)?.family==='gigaam'?undefined:this.backendPolicy.preferred(params.model,params.language,this.resources.selected,collectDeviceHints(),this.manager.targetWasmThreads??1);
+   const modelCapabilities=getModelCapabilities(params.model),hints=collectDeviceHints();
+   // A GPU-capable model enters the common ASR resource policy before an
+   // earlier CPU-only calibration can suppress its GPU lane. CPU fallback
+   // remains available and is isolated to the current job.
+   const preferred=modelCapabilities?.family==='gigaam'?undefined:
+    modelCapabilities?.webgpu&&hints.webGpuApi===true?'webgpu':this.backendPolicy.preferred(params.model,params.language,this.resources.selected,hints,this.manager.targetWasmThreads??1);
    if(this.manager.active!==params.model||(preferred!==undefined&&this.manager.capabilities?.active!==preferred)||this.manager.needsWasmThreadRefresh?.()||this.manager.needsGpuPolicyRefresh?.()){
     this.traceEvent(id,'model-start','model');await this.persist(id);
     const modelStarted=Date.now(),modelMeasured=benchmarkNow();
@@ -1202,7 +1207,9 @@ export class JobRunner{
      catch(error){
       this.check();if(!preferred||resourceFailure(error)&&preferred!=='webgpu')throw error;
       this.backendPolicy.invalidate(params.model,params.language,preferred);
-      prepared=await this.manager.prepare(params.model,preferred==='webgpu'&&gpuFailureReason(error)?{wasmOnly:true}:{}); // One bounded return to original engine auto policy.
+      const gpuFailed=preferred==='webgpu'&&(gpuFailureReason(error)||this.manager.gpuBinding?.state==='failed'||this.manager.gpuChoice?.reason==='unavailable');
+      if(gpuFailed){this.asrGpuDisabled=true;this.observeAsrResources(id,undefined,undefined,gpuFailureReason(error))}
+      prepared=await this.manager.prepare(params.model,gpuFailed?{wasmOnly:true}:{}); // One bounded return to original engine auto policy.
      }
     }finally{
      this.bench(id,b=>addBenchmarkTiming(b,'modelInitMs',benchmarkNow()-modelMeasured));
@@ -1264,6 +1271,7 @@ export class JobRunner{
      const prepared=await this.manager.prepare(params.model);this.check();
      this.set({backend:prepared.backend});this.patch(id,{backend:prepared.backend});
      this.traceEvent(id,'model-ready','model',{backend:traceBackend(prepared.backend)});
+     if(prepared.backend==='wasm'&&this.manager.gpuFallback)this.asrGpuDisabled=true;
     }
     this.set({activeResourcePolicy:policy});
     if(this.overlapRetirementFailed||this.overlapManager?.resourceBlocked)throw new WorkerDisposalError();
