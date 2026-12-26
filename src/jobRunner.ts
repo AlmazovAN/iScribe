@@ -181,6 +181,17 @@ export class JobRunner{
  }
  private patch(id:string,patch:Partial<Job>){this.set({jobs:this.state.jobs.map(j=>j.id===id?{...j,...patch,updated:Date.now()}:j)})}
  private job(id:string){const job=this.state.jobs.find(j=>j.id===id);if(!job)throw new Error('Задание не найдено.');return job}
+ // Check only at scheduling boundaries, not in UI callbacks or polling loops.
+ private sampleAdaptiveBudget(id:string,allocationFailure=false){
+  const changed=allocationFailure?this.resources.noteAllocationFailure():this.resources.sampleMemoryPressure();
+  const policy=this.resources.policy();
+  if(changed){
+   this.set({activeResourcePolicy:policy});
+   this.bench(id,b=>({...b,resources:b.resources?{...b.resources,lastPolicy:policy}:undefined}));
+   this.observeAsrResources(id,undefined,undefined,undefined,policy.adaptiveBudget?.reason==='allocation-failure'?'allocation-failure':'heap-limit');
+  }
+  return policy;
+ }
  private observeAsrResources(id:string,lane?:string,outcome?:'success'|'failure',failure?:ReturnType<typeof gpuFailureReason>,poolRestriction?:string){
   const policy=this.resources.policy(),manager=this.manager;
   this.bench(id,b=>({...b,asrCompute:observeAsrCompute(b.asrCompute,{
@@ -1191,7 +1202,7 @@ export class JobRunner{
  private async runAsr(id:string,audio:Float32Array|StreamedAudio,file:File,params:JobParams,plan:SpeechPlan,session?:StreamSession,checkpoints?:CheckpointManager,fullPcmReadyAt?:number){
   const streamed=!(audio instanceof Float32Array);
   const {windows,initial}=plan;
-   this.manager.resourcePolicy=this.resources.policy();
+   this.manager.resourcePolicy=this.sampleAdaptiveBudget(id);
    const modelCapabilities=getModelCapabilities(params.model),hints=collectDeviceHints();
    // A GPU-capable model enters the common ASR resource policy before an
    // earlier CPU-only calibration can suppress its GPU lane. CPU fallback
@@ -1205,7 +1216,8 @@ export class JobRunner{
     try{
      try{prepared=preferred?await this.manager.prepare(params.model,{backend:preferred}):await this.manager.prepare(params.model)}
      catch(error){
-      this.check();if(!preferred||resourceFailure(error)&&preferred!=='webgpu')throw error;
+      this.check();if(resourceFailure(error)||gpuFailureReason(error)==='resource')this.sampleAdaptiveBudget(id,true);
+      if(!preferred||resourceFailure(error)&&preferred!=='webgpu')throw error;
       this.backendPolicy.invalidate(params.model,params.language,preferred);
       const gpuFailed=preferred==='webgpu'&&(gpuFailureReason(error)||this.manager.gpuBinding?.state==='failed'||this.manager.gpuChoice?.reason==='unavailable');
       if(gpuFailed){this.asrGpuDisabled=true;this.observeAsrResources(id,undefined,undefined,gpuFailureReason(error))}
@@ -1265,7 +1277,7 @@ export class JobRunner{
     this.check();const window=windows[index];
     // Apply the chosen profile only before a new, uncommitted window.
     // WASM sessions are replaced only if their thread target changes.
-    const policy=this.resources.policy();this.manager.resourcePolicy=policy;
+    const policy=this.sampleAdaptiveBudget(id);this.manager.resourcePolicy=policy;
     if(!this.asrGpuDisabled&&this.manager.needsGpuPolicyRefresh?.()){
      await this.stopSpeakerOverlap('смена режима GPU');this.check();
      const prepared=await this.manager.prepare(params.model);this.check();
@@ -1275,7 +1287,7 @@ export class JobRunner{
     }
     this.set({activeResourcePolicy:policy});
     if(this.overlapRetirementFailed||this.overlapManager?.resourceBlocked)throw new WorkerDisposalError();
-    if(this.overlapManager&&(policy.effective!=='max'||this.manager.capabilities?.active!=='webgpu')){
+    if(this.overlapManager&&(policy.effective!=='max'||policy.adaptiveBudget?.auxiliaryAllowed===false||this.manager.capabilities?.active!=='webgpu')){
      this.traceEvent(id,'speaker-overlap-stop','speaker',{overlapStopReason:'policy',window:index+1});await this.stopSpeakerOverlap('смена режима');this.check();
     }
     this.bench(id,b=>({...b,resources:observeWindowPolicy(b.resources,policy)}));
@@ -1284,7 +1296,7 @@ export class JobRunner{
     const auxiliaryLimit=this.asrCpuPoolDisabled?0:asrAuxiliaryLimit(params.model,policy,collectDeviceHints(),mainBackend);
     const poolReason:TraceEvent['poolReason']=!allowPool?'model-or-factory':
      !(policy.effective!=='eco'||(policy.requested==='eco'&&mainBackend==='webgpu'))?'mode':
-     auxiliaryLimit===0?'resource-budget':windows.length-index<2?'remaining-windows':previous&&!previous.done?'recovery':
+     policy.adaptiveBudget?.auxiliaryAllowed===false?'adaptive-budget':auxiliaryLimit===0?'resource-budget':windows.length-index<2?'remaining-windows':previous&&!previous.done?'recovery':
      !(mainBackend==='webgpu'||!gigaGpu||this.asrGpuDisabled||retryInterval-cpuWindows>2)?'retry-interval':'allowed';
     this.traceEvent(id,'pool-admission','asr',{window:index+1,poolReason});
     this.observeAsrResources(id,undefined,undefined,undefined,poolReason==='allowed'?undefined:poolReason);
@@ -1300,7 +1312,7 @@ export class JobRunner{
       this.traceEvent(id,'pool-admission','asr',{window:index+1,poolReason:'allowed',poolRequestedAuxiliaries:count});
       if(await this.manager.cached(params.model)){
        for(let n=0;n<count;n++){
-        this.check();
+        this.check();if(this.sampleAdaptiveBudget(id).adaptiveBudget?.auxiliaryAllowed===false)break;
         const lane=lanes.includes('wasm')?'wasm2':'wasm';
         const auxiliary=this.createRecoveryManager!();
         this.gigaWorkers.set(lane,auxiliary);
@@ -1313,8 +1325,8 @@ export class JobRunner{
          if(prepared.backend!=='wasm'){this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'failed'});break}
          lanes.push(lane);
          this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'ready'});
-        }catch{
-         this.check();
+        }catch(error){
+         this.check();if(resourceFailure(error)||gpuFailureReason(error)==='resource')this.sampleAdaptiveBudget(id,true);
          this.traceEvent(id,'pool-worker-state','asr',{poolLane:lane,poolWorkerState:'failed'});
          this.observeAsrResources(id,undefined,undefined,undefined,'auxiliary-init-failed');
          this.asrCpuPoolDisabled=true;
@@ -1327,7 +1339,7 @@ export class JobRunner{
       this.check();
       if(lanes.length>1){
        const pool:GigaPool={lanes,end:limit,canStart:()=>{
-        const current=this.resources.policy();
+        const current=this.sampleAdaptiveBudget(id);
         return !this.asrCpuPoolDisabled&&(!this.asrGpuDisabled||mainBackend==='wasm')&&asrAuxiliaryLimit(params.model,current,collectDeviceHints(),mainBackend)>=lanes.length-1&&
           !(mainBackend==='webgpu'&&current.requested!==policy.requested);
        }};
@@ -1547,6 +1559,7 @@ export class JobRunner{
       const errorKind=traceErrorKind(error);
       const deviceLost=typeof error==='object'&&error!==null&&'code' in error&&(error.code==='gpu-device-lost'||error.code==='webgpu-device-lost');
       const resourceError=resourceFailure(error);
+      if(resourceError||gpuFailureReason(error)==='resource')this.sampleAdaptiveBudget(id,true);
       if(attemptBackend==='webgpu'&&gpuFailureReason(error))this.asrGpuDisabled=true;
       if(resourceError||errorKind==='worker'||deviceLost)this.resources.restrictAfterRecovery();
       if(attemptBackend==='webgpu'&&this.createRecoveryManager){
@@ -1714,6 +1727,9 @@ export class JobRunner{
  }
  private async recoverGpuQueue(id:string,params:JobParams,windows:AudioWindow[],audio:Float32Array|StreamedAudio,file:File,session?:StreamSession,firstPcm?:Float32Array,checkpoints?:CheckpointManager,pool?:GigaPool){
   const first=this.job(id).nextWindow,signal=this.abort!.signal;
+  // In a constrained recovery, retire the failed GPU and reuse the primary
+  // WASM session rather than staging a second model beside it.
+  if(!pool&&this.sampleAdaptiveBudget(id).adaptiveBudget?.auxiliaryAllowed===false)this.asrGpuDisabled=true;
   let gpuReady=pool?.lanes.includes('webgpu')??(this.asrCpuPoolDisabled&&!this.asrGpuDisabled&&this.manager.capabilities?.active==='webgpu');
   // A v4 initialization may already have returned a working WASM session.
   // Avoid a second full reload when lookahead and queue exit both need a backend.
@@ -1748,10 +1764,11 @@ export class JobRunner{
   const host:QueueHost={
    windows,first,prior:this.job(id).asrQueue,check:()=>this.check(),
    canAhead:async i=>{
-    if(cpuOnly||cpuReady||this.asrGpuDisabled||this.asrCpuPoolDisabled)return false;
+    if(cpuOnly||cpuReady||this.asrGpuDisabled||this.asrCpuPoolDisabled||this.resources.policy().adaptiveBudget?.auxiliaryAllowed===false)return false;
     try{await ensureGpu();return true}
     catch(error){
      this.check();if(this.manager.resourceBlocked)throw new WorkerDisposalError();
+     if(gpuFailureReason(error)==='resource')this.sampleAdaptiveBudget(id,true);
      if(gpuFailureReason(error)){this.asrGpuDisabled=true;this.resources.restrictAfterRecovery();this.observeAsrResources(id,undefined,undefined,gpuFailureReason(error))}
      this.traceEvent(id,'asr-lookahead-error','asr',{window:i+1,totalWindows,backend:'webgpu',errorKind:traceErrorKind(error),recoveryReason:gpuFailureReason(error)??undefined});
      return false;
@@ -1838,6 +1855,7 @@ export class JobRunner{
      return {segments,elapsedMs};
     }catch(error){
      this.check();
+     if(resourceFailure(error)||gpuFailureReason(error)==='resource')this.sampleAdaptiveBudget(id,true);
      this.observeAsrResources(id,lane??backend,'failure',wasm?null:gpuFailureReason(error));
      if(!wasm){
       gpuReady=false;
@@ -1914,11 +1932,13 @@ export class JobRunner{
    this.set({speakerOverlap:{state:'fallback',percent:null,reason:explanations[reason]}});
   };
   if(decision!=='admitted')return defer(decision);
+  if(this.sampleAdaptiveBudget(id).adaptiveBudget?.auxiliaryAllowed===false)return defer('headroom');
   const auxiliary=this.overlapOptions?.createManager()??new ModelManager();
   let cached=false;
   try{const c=await auxiliary.speakersCached();cached=c.segmentation&&c.embedding}catch{/* Missing/unreadable cache: normal sequential path. */}
   this.check();
   if(!cached)return defer('cache');
+  if(this.sampleAdaptiveBudget(id).adaptiveBudget?.auxiliaryAllowed===false)return defer('headroom');
   if(this.resources.policy().effective!=='max')return defer('mode');
   this.traceEvent(id,'speaker-overlap-decision','speaker',{...fields,overlapReason:'admitted'});
   // A deliberately preempted pass still owns its reservation. An actual

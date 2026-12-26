@@ -55,15 +55,16 @@ export function resourceReport(value:ResourceObservations|undefined,wasmThreadPo
  return {version:1,windowCounts:{eco:value.windowCounts.eco,medium:value.windowCounts.medium,max:value.windowCounts.max},
  requestedWindowCounts:{eco:value.requestedWindowCounts.eco,medium:value.requestedWindowCounts.medium,max:value.requestedWindowCounts.max},
  lastPolicy:{requested:p.requested,effective:p.effective,gpuIntent:gpuIntent(p.requested),targetWasmThreads:p.targetWasmThreads,targetPrefetchWindows:p.targetPrefetchWindows,
- pauseRatio:p.pauseRatio,maxPauseMs:p.maxPauseMs,reasons:p.reasons,prefetchAdaptation:p.prefetchAdaptation??null,maxPrefetchTrial:p.maxPrefetchTrial??null},
+ pauseRatio:p.pauseRatio,maxPauseMs:p.maxPauseMs,reasons:p.reasons,adaptiveBudget:p.adaptiveBudget??null,prefetchAdaptation:p.prefetchAdaptation??null,maxPrefetchTrial:p.maxPrefetchTrial??null},
  pauseCount:value.pauseCount,pauseMs:Math.round(value.pauseMs*100)/100,
  applied:{boundaryPacing:true,wasmThreadPolicy,prefetchPolicy,backendSelectionPolicy:true},
- limitation:'WASM thread policy is confirmed only for observed WASM attempts with a Worker configuration message; prefetch is confirmed when at least one streamed window was scheduled. Counts refer to windows admitted to processing, including interrupted windows. Pause time is observed wall time; not measured CPU/GPU utilization. Adaptive prefetch trials use host readiness and wait observations; no measured memory pressure or guaranteed speedup.'};
+ limitation:'WASM thread policy is confirmed only for observed WASM attempts with a Worker configuration message; prefetch is confirmed when at least one streamed window was scheduled. Counts refer to windows admitted to processing, including interrupted windows. Pause time is observed wall time; not measured CPU/GPU utilization. Adaptive prefetch trials use host readiness and wait observations; no guaranteed speedup. Adaptive budget uses only observed main-thread JS heap ratio or allocation failures, not total RAM, VRAM or free memory.'};
 }
 
  // PERF-05: conservative admission for additional ASR sessions.
  // Memory hints are device capacity estimates, not measured free memory.
  export function whisperAuxiliaryLimit(model:string,policy:ResourcePolicy,hints:DeviceHints,backend:string):number{
+  if(policy.adaptiveBudget?.auxiliaryAllowed===false)return 0;
   if(!['whisper-base','whisper-small','whisper-large-v3'].includes(model))return 0;
   if(backend!=='webgpu'&&backend!=='wasm')return 0;
   const memory=hints.deviceMemoryGiB??0;
@@ -80,6 +81,7 @@ export function resourceReport(value:ResourceObservations|undefined,wasmThreadPo
 // reliable physical identifier for independent multi-adapter admission.
 // Additional lanes are CPU-only and share the existing resource budget.
 export function asrAuxiliaryLimit(model:string,policy:ResourcePolicy,hints:DeviceHints,backend:string):number{
+ if(policy.adaptiveBudget?.auxiliaryAllowed===false)return 0;
  const capabilities=getModelCapabilities(model);
  if(!capabilities?.parallelWasm)return 0;
  if(capabilities.family==='whisper')return whisperAuxiliaryLimit(model,policy,hints,backend);

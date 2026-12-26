@@ -1,4 +1,5 @@
 import {collectDeviceHints,type DeviceHints} from './profiler';
+import {AdaptiveBudget,readMainThreadHeapRatio} from './adaptiveBudget';
 import {AdaptivePrefetch} from './adaptivePrefetch';
 import {DEFAULT_PERFORMANCE_MODE} from './profiles';
 import {executionProfile,resolveResourcePolicy} from './resourcePolicy';
@@ -13,11 +14,12 @@ export class ResourceManager{
  private cap:PerformanceMode='max';
  private hints:DeviceHints;
  private readonly adaptive=new AdaptivePrefetch();
+ private readonly budget=new AdaptiveBudget();
  private maxTrial:'observe'|'expanded'|'locked-one'|'locked-two'='observe';
  private misses=0;
  private resetTrial(){this.maxTrial='observe';this.misses=0}
  private canTrial(){const m=this.hints.deviceMemoryGiB;return executionProfile(this.mode)==='max'&&this.cap==='max'&&m!==null&&Number.isFinite(m)&&m>=8&&this.hints.webGpuApi===true}
- constructor(private readonly storage:ModeStorage|null=browserStorage(),hints:DeviceHints=collectDeviceHints()){
+ constructor(private readonly storage:ModeStorage|null=browserStorage(),hints:DeviceHints=collectDeviceHints(),private readonly readHeap:()=>number|null=readMainThreadHeapRatio){
   this.hints=hints;
   try{const saved=storage?.getItem(RESOURCE_MODE_KEY);if(isPerformanceMode(saved))this.mode=saved}catch{/* Storage optional. */}
  }
@@ -28,11 +30,14 @@ export class ResourceManager{
   this.mode=mode;
   try{this.storage?.setItem(RESOURCE_MODE_KEY,mode)}catch{/* Keep session preference. */}
  }
- beginRun():void{this.adaptive.reset();this.resetTrial();this.cap='max';this.hints=collectDeviceHints()}
+ beginRun():void{this.budget.reset();this.adaptive.reset();this.resetTrial();this.cap='max';this.hints=collectDeviceHints()}
  // Only existing retryable worker/GPU failure handling invokes this. It does
  // not add retries or interpret unknown failures as proof of memory pressure.
  restrictAfterRecovery():void{this.cap=this.cap==='max'?'medium':'eco';this.maxTrial='locked-one';this.misses=0}
+ sampleMemoryPressure():boolean{return this.budget.observe(this.readHeap())}
+ noteAllocationFailure():boolean{return this.budget.allocationFailure()}
  observePrefetch(ready:boolean,waitMs:number):void{
+  if(!this.budget.snapshot().auxiliaryAllowed)return;
   if(this.canTrial()&&this.maxTrial==='observe'){
    this.misses=!ready&&Number.isFinite(waitMs)&&waitMs>=100?this.misses+1:0;
    if(this.misses>=3){this.maxTrial='expanded';this.misses=0}
@@ -46,8 +51,10 @@ export class ResourceManager{
   const base=resolveResourcePolicy(this.mode,this.hints,this.cap);
   const expanded=this.canTrial()&&this.maxTrial==='expanded';
   const target=expanded?4:this.canTrial()?2:this.adaptive.target(base.targetPrefetchWindows);
-  return {...base,targetPrefetchWindows:target,maxPrefetchTrial:this.maxTrial,prefetchAdaptation:this.adaptive.snapshot(),
-   reasons:expanded?[...base.reasons,'prefetch-max-trial']:target!==base.targetPrefetchWindows?[...base.reasons,'prefetch-adaptive']:base.reasons};
+  const adaptiveBudget=this.budget.snapshot();
+  const reasons:ResourcePolicy['reasons']=expanded?[...base.reasons,'prefetch-max-trial']:target!==base.targetPrefetchWindows?[...base.reasons,'prefetch-adaptive']:base.reasons;
+  return {...base,targetPrefetchWindows:adaptiveBudget.auxiliaryAllowed?target:0,maxPrefetchTrial:this.maxTrial,prefetchAdaptation:this.adaptive.snapshot(),adaptiveBudget,
+   reasons:adaptiveBudget.auxiliaryAllowed?reasons:[...reasons,'adaptive-budget']};
  }
 }
 export function waitAtBoundary(ms:number,signal:AbortSignal):Promise<void>{

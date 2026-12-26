@@ -40,7 +40,7 @@ export type TraceErrorKind='worker'|'timeout'|'inference'|'network'|'storage'|'c
 export type TraceBackend='webgpu'|'webnn'|'wasm'|'unknown';
 export type StreamStage='open'|'decode'|'resample'|'pcm-check';
 export type TraceEvent={
- poolReason?:'model-or-factory'|'resource-budget'|'mode'|'remaining-windows'|'recovery'|'retry-interval'|'allowed'|'cache-unavailable';
+ poolReason?:'model-or-factory'|'resource-budget'|'adaptive-budget'|'mode'|'remaining-windows'|'recovery'|'retry-interval'|'allowed'|'cache-unavailable';
  poolLane?:'wasm'|'wasm2';
  poolWorkerState?:'registered'|'ready'|'failed'|'cancel-requested';
  poolRequestedAuxiliaries?:number;

@@ -91,3 +91,26 @@ it('runs the default selection like maximum through both recovery steps',()=>{
   medium.restrictAfterRecovery();max.restrictAfterRecovery();
  }
 });
+
+ 
+it('PERF-07 keeps normal budgets on unknown heap and restricts optional work on observed pressure',()=>{
+ let ratio:number|null=null;
+ const manager=new ResourceManager(null,device,()=>ratio);
+ manager.select('max');
+ expect(manager.sampleMemoryPressure()).toBe(false);
+ expect(manager.policy()).toMatchObject({targetPrefetchWindows:2,adaptiveBudget:{auxiliaryAllowed:true,reason:null,observedHeapRatio:null}});
+ ratio=.89;expect(manager.sampleMemoryPressure()).toBe(false);
+ ratio=.90;expect(manager.sampleMemoryPressure()).toBe(true);
+ expect(manager.policy()).toMatchObject({requested:'max',effective:'max',targetPrefetchWindows:0,
+  adaptiveBudget:{auxiliaryAllowed:false,reason:'heap-limit',observedHeapRatio:.9,peakHeapRatio:.9},
+  reasons:expect.arrayContaining(['adaptive-budget'])});
+ ratio=.4;expect(manager.sampleMemoryPressure()).toBe(false);
+ manager.select('eco');manager.select('max');
+ expect(manager.policy().adaptiveBudget).toMatchObject({auxiliaryAllowed:false,observedHeapRatio:.4,peakHeapRatio:.9});
+ expect(manager.noteAllocationFailure()).toBe(true);
+ expect(manager.noteAllocationFailure()).toBe(false);
+ expect(manager.policy().adaptiveBudget?.reason).toBe('allocation-failure');
+ expect(resourceReport(observeWindowPolicy(undefined,manager.policy()))?.lastPolicy.adaptiveBudget?.reason).toBe('allocation-failure');
+ manager.beginRun();
+ expect(manager.policy().adaptiveBudget).toMatchObject({auxiliaryAllowed:true,reason:null,peakHeapRatio:null});
+});

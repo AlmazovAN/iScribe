@@ -546,3 +546,13 @@ JobRow проверяет расположение номеров окон, от
 - JobRow: порядок GigaAM → Окна → Time codes; реальные номера WASM/WASM2/WebGPU с разделителями, отсутствие №, пустое состояние при отсутствии активных окон, обе модели GigaAM во всех стадиях, без чужих или устаревших окон.
 - Playwright acceptance: видимость на активной и ожидающей записи RNN-T; Multilingual v2 — активное окно WASM, сброс при отмене, сохранение строки после завершения. Синтетическая запись и mock ML, не аппаратная приёмка.
 - Полная локальная проверка и реальная запись — обязательны перед приёмкой.
+
+## Current PERF-07 — adaptive budgets
+| Case | Expected | Status |
+| --- | --- | --- |
+| Unknown/invalid heap | Existing capacity-based admission, no fabricated measurement | NOT TESTED |
+| Heap >= 90% of browser JS heap limit | No new auxiliary ASR/PCM/overlap admission, sticky across mode changes | NOT TESTED |
+| Explicit allocation failure | Primary-session recovery, no extra speculative model | NOT TESTED |
+| Pool pressure mid-job | Drain in-flight work, ordered commits, no replay | NOT TESTED |
+| New run | Reset restriction and re-evaluate | NOT TESTED |
+| Real device under system memory pressure | Collect diagnostics and compare completion/RTF, not inferred RAM/VRAM | NOT TESTED |
