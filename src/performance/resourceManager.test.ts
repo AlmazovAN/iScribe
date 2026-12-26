@@ -133,3 +133,25 @@ it('PERF-07.1 manager admits two CPU and two GPU sessions in both fast modes und
  ratio=.95;manager.sampleMemoryPressure();
  expect(manager.asrLaneBudget('gigaam-v4-rnnt','webgpu',true)).toEqual({cpu:0,gpu:0});
 });
+
+it('RM admits only bounded fast-mode lookahead and prioritizes measured free lanes',()=>{
+ let ratio=0.1;
+ const manager=new ResourceManager(null,device,()=>ratio);
+ expect(manager.poolPrefetchAllowed()).toBe(true);
+ expect(manager.orderPoolLanes(['wasm','webgpu'])).toEqual(['wasm','webgpu']);
+ for(let i=0;i<2;i++){
+  manager.observePoolLane('wasm',2000,16000);
+  manager.observePoolLane('webgpu',1000,16000);
+ }
+ expect(manager.orderPoolLanes(['wasm','webgpu'])).toEqual(['webgpu','wasm']);
+ manager.select('eco');expect(manager.poolPrefetchAllowed()).toBe(false);
+ manager.select('medium');ratio=0.95;manager.sampleMemoryPressure();
+ expect(manager.poolPrefetchAllowed()).toBe(false);
+ ratio=0.1;manager.sampleMemoryPressure();expect(manager.poolPrefetchAllowed()).toBe(false);
+});
+
+it('RM releases idle tail sessions but reserves a CPU for possible GPU retry',()=>{
+ const manager=new ResourceManager(null,device);
+ expect(manager.idleTailLanes(['webgpu2','wasm','wasm2'],['webgpu'],'webgpu')).toEqual(['webgpu2','wasm2']);
+ expect(manager.idleTailLanes(['webgpu','wasm2'],['wasm'],'webgpu')).toEqual(['wasm2']);
+});

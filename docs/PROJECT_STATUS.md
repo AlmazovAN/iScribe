@@ -437,3 +437,9 @@ GPU включён по умолчанию для энкодера v4. Деко�
 
 ## Current PERF-08 — acceptance reporting
 The existing diagnostic export now records observed simultaneous logical CPU/GPU windows, independently of peak initialized GPU sessions. A dependency-free local aggregator creates a 5-model × 3-mode matrix and per-observation CSV from existing diagnostics v1/v2. No performance ranking or hardware PASS; prior unobserved metrics remain unknown, mixed modes are excluded. See [protocol](performance/PERF-08-ACCEPTANCE.md). Local CI and actual hardware trials remain NOT TESTED.
+
+
+## RM-01–03 — pooled ASR optimization (candidate)
+Shared CPU/GPU pool now prepares one validated PCM window while inference runs, consumes it through the existing durable reservation, and records PCM wait and actual auxiliary lane. ResourceManager controls lookahead admission and orders simultaneously free lanes using measured duration per PCM second; no lane-count increase or speaker change.
+
+Idle auxiliary model sessions are retired at the pool tail when no more fresh windows remain, while preserving a CPU for a possible in-flight GPU retry. The primary is never retired by this rule.
