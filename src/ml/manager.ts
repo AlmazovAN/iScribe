@@ -2,6 +2,7 @@ import {chooseGpu,gpuPowerPreference,type Choice,type GpuBindingObservation} fro
 import {removeGigaFiles,gigaInfo,isGiga,type GigaId} from './giga';
 import {memoryEnabled,memoryMark,memoryWorkerCreated,memoryWorkerMessage} from '../performance/memoryProfiler';
 import {gpuProfileRequested,readGpuKernelSample,type GpuKernelSample} from '../performance/gpuProfile';
+import {emptyGigaGpuProbe,gigaGpuProbeRequested,readGigaGpuProbe,type GigaGpuProbeReport} from '../performance/gigaGpuProbe';
 import {readGigaCompute,type GigaComputeObservation} from '../performance/gigaCompute';
 import {timestampFastRequested} from '../performance/engineTuning';
 import {computeTrialEnabled,readSpeakerCompute,supportsWhisperOptimizations} from '../performance/computePolicy';
@@ -81,6 +82,8 @@ export class ModelManager{
  private readonly encoderCapture=typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).get('encoder-capture')==='1';
  lastGpuProfile:{sample:GpuKernelSample|null}|null=null;
  lastGigaCompute:GigaComputeObservation|undefined;
+ lastGigaGpuProbe:GigaGpuProbeReport|undefined;
+ private gigaGpuProbeAttempted=false;
  private gpuProfileId=0;
  private activeProfileId:number|null=null;
  lastDecoderSnapshot:GpuKernelSample|null=null;
@@ -100,7 +103,7 @@ export class ModelManager{
  gigaGpu=true;
  private cancelGiga?:()=>void;
  private gigaRequest(worker:Worker,message:object,progress?:(loaded:number,total:number,requests:number)=>void){
-  return new Promise<{segments:TranscriptSegment[];backend:'webgpu'|'wasm';profile?:unknown}>((resolve,reject)=>{
+  return new Promise<{segments:TranscriptSegment[];backend:'webgpu'|'wasm';profile?:unknown;gpuProbe?:unknown}>((resolve,reject)=>{
    const cleanup=()=>{
     worker.removeEventListener('message',receive);
     worker.removeEventListener('error',failed);
@@ -123,6 +126,27 @@ export class ModelManager{
    worker.addEventListener('message',receive);
    try{worker.postMessage(message)}catch{failed()}
   });
+ }
+ private async runGigaGpuProbe(generation:number,high:boolean,cached:boolean){
+  this.gigaGpuProbeAttempted=true;
+  const preference=high?'high-performance':'low-power';
+  if(!cached){this.lastGigaGpuProbe=emptyGigaGpuProbe(preference,'cache-missing');return}
+  if(this.resourcePolicy?.adaptiveBudget?.auxiliaryAllowed===false){this.lastGigaGpuProbe=emptyGigaGpuProbe(preference,'budget-blocked');return}
+  let worker:Worker|undefined,timedOut=false;
+  try{
+   this.onProgress('Диагностика совместимости GigaAM / WebGPU…',null);
+   worker=createEngineWorker(this.retirement);this.asrWorker=worker;
+   const {gpuProbe}=await withActivityWatchdog(()=>this.gigaRequest(worker!,{type:'giga-gpu-probe',high}),{
+    timeoutMs:120000,wallLimitMs:120000,pollMs:1000,onTimeout:()=>{timedOut=true;this.cancelGiga?.();this.retirement.terminate(worker)}
+   });
+   if(generation!==this.generation)throw new Error('Операция отменена.');
+   this.lastGigaGpuProbe=readGigaGpuProbe(gpuProbe)??emptyGigaGpuProbe(preference,'error');
+  }catch(error){
+   if(generation!==this.generation||this.resourceBlocked)throw error;
+   this.lastGigaGpuProbe=emptyGigaGpuProbe(preference,timedOut?'timeout':'error');
+  }finally{
+   try{this.retirement.terminate(worker)}finally{if(this.asrWorker===worker)this.asrWorker=null}
+  }
  }
  private rejectGpuLoss:((error:Error)=>void)|null=null;
  gpuBinding:GpuBindingObservation|null=null;
@@ -293,6 +317,10 @@ export class ModelManager{
    progress('initializing');
    this.onProgress(cachedBefore?'Инициализация модели из сохранённых файлов…':'Подготовка и проверка файлов модели…',null);
    if(isGiga(id)){
+    if(id==='gigaam-v4-rnnt'&&required==='webgpu'&&!options.auxiliaryGpuPreference&&!options.recovery&&!this.gigaGpuProbeAttempted&&typeof location!=='undefined'&&gigaGpuProbeRequested(location.hash)){
+     await this.runGigaGpuProbe(generation,this.gpuChoice?.high===true,cachedBefore);
+     if(generation!==this.generation)throw new Error('Операция отменена.');
+    }
     const worker=createEngineWorker(this.retirement);this.asrWorker=worker;this.observeGpu(worker,generation);
     let startingGpu=false;
     const {backend}=await withActivityWatchdog((heartbeat,beginStage)=>this.gigaRequest(worker,{type:'giga-init',id,gpu:required==='webgpu',high:this.gpuChoice?.high},(n,total,count)=>{

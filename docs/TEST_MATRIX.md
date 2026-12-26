@@ -585,3 +585,7 @@ Idle auxiliary model sessions are retired at the pool tail when no more fresh wi
 
 ## RM-04.1 — GigaAM phase observability (candidate)
 Added numeric validated observation regression; syntax checks only. Full local CI and real hardware measurements NOT TESTED. Export with logging enabled and verify per-window GigaAM phase totals for both backends.
+
+
+## RM-04.2 — opt-in GigaAM WebGPU compatibility probe (candidate)
+Validation tests cover opt-in, numeric report, worker retirement before primary initialization. Syntax check only; full local CI and actual WebGPU hardware NOT TESTED. In logging-enabled fresh HTML, use a short GigaAM v4 run with cached weights and `#giga-gpu-probe=1`; export and inspect `model-ready.gigaGpuProbe`.

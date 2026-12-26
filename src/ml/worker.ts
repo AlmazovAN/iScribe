@@ -311,20 +311,22 @@ addEventListener('message',(event:MessageEvent<unknown>)=>{
 });
 
 import {loadGiga} from './gigaRuntime';
+import {probeGigaGpu} from './gigaGpuProbe';
 let giga:Awaited<ReturnType<typeof loadGiga>>|undefined;
 receiveGiga(data=>{
  void (async()=>{
-  if(data.type==='giga-init'){
+  if(data.type==='giga-init'||data.type==='giga-gpu-probe'){
    if(!wasm)throw new Error('WASM недоступен');
    if(import.meta.env.MODE!=='standalone'){
     const response=await env.fetch(new URL(wasmUrl,import.meta.url).href);
     if(!response.ok)throw new Error('WASM не загружен');
     wasm.wasmBinary=await response.arrayBuffer();
    }
+   if(data.type==='giga-gpu-probe')return {segments:[],gpuProbe:await probeGigaGpu(data.high===true)};
    giga=await loadGiga(data.id,data.gpu,data.high);
    return {segments:[],profile:undefined};
   }
   if(!giga)throw new Error('GigaAM не готова');
   return giga.run(data.audio,data.language);
- })().then(({segments,profile})=>postMessage({type:'giga-result',segments,profile,backend:giga?.backend}),error=>postMessage({type:'giga-error',message:String(error)}));
+ })().then(result=>postMessage({type:'giga-result',...result,backend:giga?.backend}),error=>postMessage({type:'giga-error',message:String(error)}));
 });
